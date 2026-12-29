@@ -279,7 +279,7 @@ impl EngineClient {
                 }
             }
         }
-        Ok(AnalysisRun { queued, events })
+        Ok(AnalysisRun { events })
     }
 
     fn request_payload<T: DeserializeOwned>(

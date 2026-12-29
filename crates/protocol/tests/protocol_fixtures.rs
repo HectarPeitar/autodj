@@ -1,22 +1,8 @@
-use std::fs;
-use std::path::PathBuf;
+mod common;
+use common::fixture_lines;
 
 use autodj_protocol::Message;
 use serde_json::Value;
-
-fn fixture_path(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/protocol")
-        .join(name)
-}
-
-fn fixture_lines(name: &str) -> Vec<String> {
-    fs::read_to_string(fixture_path(name))
-        .unwrap_or_else(|error| panic!("read fixture {name}: {error}"))
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
 
 #[test]
 fn sample_messages_round_trip_through_json_lines() {

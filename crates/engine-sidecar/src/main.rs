@@ -6,7 +6,6 @@ use autodj_protocol::Message;
 use opendj_engine as _;
 use opendj_library::Library;
 
-mod analysis;
 mod control;
 mod features;
 mod import;

@@ -12,8 +12,9 @@ use autodj_engine_sidecar::fixtures::{
     ORDER_NAMES, OrderingCase, OrderingFixture, PlanCase, PlansFixture, compute_order,
     compute_plan, write_fixture,
 };
-use opendj_engine::track::{MarkerKind, Waveform};
-use opendj_engine::{BeatGrid, cache, loader, scan};
+use autodj_engine_sidecar::pipeline::{analyse_fresh, sound_end, sound_start};
+use opendj_engine::track::MarkerKind;
+use opendj_engine::{BeatGrid, scan};
 use sha2::{Digest, Sha256};
 
 fn fixture_dir() -> PathBuf {
@@ -344,37 +345,6 @@ fn synthetic_plans() -> PlansFixture {
     }
 }
 
-/// openDJ's Automix silence threshold in waveform slices (see app's automix.rs).
-const SILENCE: u8 = 8;
-
-fn sound_start(waveform: &Waveform) -> f64 {
-    let Some(bins) = waveform.levels.first() else {
-        return 0.0;
-    };
-    let rate = waveform.bins_per_second;
-    if rate <= 0.0 {
-        return 0.0;
-    }
-    match bins.iter().position(|b| b[3] >= SILENCE) {
-        Some(i) => i as f64 / rate,
-        None => 0.0,
-    }
-}
-
-fn sound_end(waveform: &Waveform, duration: f64) -> f64 {
-    let Some(bins) = waveform.levels.first() else {
-        return duration;
-    };
-    let rate = waveform.bins_per_second;
-    if rate <= 0.0 || (bins.len() as f64 / rate) < duration - 0.5 {
-        return duration;
-    }
-    match bins.iter().rposition(|b| b[3] >= SILENCE) {
-        Some(i) => ((i + 1) as f64 / rate).min(duration),
-        None => duration,
-    }
-}
-
 fn file_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -397,10 +367,7 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 
 fn record_track(index: usize, hash: &str, path: &Path) -> Result<FixtureTrack, String> {
     let base = scan::read_track(index, path);
-    let analysed = loader::analyse_file(&base, true)?;
-    let mut analysis =
-        cache::load(path).ok_or_else(|| format!("{}: no cached analysis", path.display()))?;
-    cache::restore_file_waveform_detail(&mut analysis, path)?;
+    let (analysed, analysis) = analyse_fresh(&base)?;
     let start = sound_start(&analysis.waveform);
     let end = sound_end(&analysis.waveform, analysed.duration);
     let markers = analysed

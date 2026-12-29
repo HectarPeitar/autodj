@@ -1,32 +1,8 @@
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "autodj-terminal-analysis-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
+mod common;
+use common::*;
 
 /// A 4-second 120 BPM kick pulse WAV, synthetic and generated on the fly.
 fn write_pulse_wav(path: &Path) {
@@ -62,26 +38,6 @@ fn write_pulse_wav(path: &Path) {
     fs::write(path, bytes).expect("write wav");
 }
 
-fn run_driver(library: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_autodj-terminal-driver"))
-        .env("AUTODJ_LIBRARY_PATH", library)
-        .env_remove("OPENDJ_CONFIG")
-        .env_remove("OPENDJ_MUSIC")
-        .args(args)
-        .output()
-        .expect("run terminal driver")
-}
-
-fn imported_track_id(stdout: &str) -> usize {
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("Imported track "))
-        .expect("printed track id")
-        .trim()
-        .parse()
-        .expect("numeric track id")
-}
-
 #[test]
 fn terminal_driver_analyses_track_and_prints_progress_and_features() {
     let temp = TempDir::new("analyse");
@@ -91,16 +47,17 @@ fn terminal_driver_analyses_track_and_prints_progress_and_features() {
     let library = root.join("library.sqlite");
 
     let wav_arg = wav.to_string_lossy().into_owned();
-    let imported = run_driver(&library, &["import", &wav_arg]);
+    let imported = run_driver(root, &library, &["import", &wav_arg]);
     assert!(
         imported.status.success(),
         "stderr: {}",
         String::from_utf8_lossy(&imported.stderr)
     );
-    let track_id = imported_track_id(&String::from_utf8_lossy(&imported.stdout));
+    let imported_stdout = String::from_utf8_lossy(&imported.stdout);
+    let track_id = imported_track_ids(&imported_stdout)[0];
     let id_arg = track_id.to_string();
 
-    let analysed = run_driver(&library, &["analyse", &id_arg]);
+    let analysed = run_driver(root, &library, &["analyse", &id_arg]);
     let stdout = String::from_utf8_lossy(&analysed.stdout);
     let stderr = String::from_utf8_lossy(&analysed.stderr);
     assert!(
@@ -130,7 +87,7 @@ fn terminal_driver_analyse_unknown_track_reports_engine_error() {
     let temp = TempDir::new("unknown");
     let root = temp.path();
     let library = root.join("library.sqlite");
-    let output = run_driver(&library, &["analyse", "999999999"]);
+    let output = run_driver(root, &library, &["analyse", "999999999"]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("track_not_found"), "stderr: {stderr}");

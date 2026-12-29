@@ -49,16 +49,21 @@ pub fn compute(
             automix_phrases::Start::Paired => MixPlanStart::Paired,
         },
         in_point,
-        from_phrase: phrase_at(&from_features.phrases, plan.start),
-        to_phrase: phrase_at(&to_features.phrases, in_point),
+        from_phrase: phrase_at(&from_features.phrases, plan.start, 1e-3),
+        to_phrase: phrase_at(&to_features.phrases, in_point, 1e-3),
     })
 }
 
-fn phrase_at(phrases: &[PhraseFeatures], seconds: f64) -> Option<PhraseFeatures> {
+/// The phrase of `phrases` sounding at `seconds`, within `tolerance`.
+pub fn phrase_at(
+    phrases: &[PhraseFeatures],
+    seconds: f64,
+    tolerance: f64,
+) -> Option<PhraseFeatures> {
     phrases
         .iter()
-        .rev()
-        .find(|phrase| phrase.start <= seconds + 1e-3)
+        .filter(|phrase| phrase.start <= seconds + tolerance)
+        .max_by(|a, b| a.start.total_cmp(&b.start))
         .cloned()
 }
 

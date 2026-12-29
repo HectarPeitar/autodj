@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::features::FeatureStore;
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
-use crate::transition::{ArmContext, resolve_arm, resolve_next};
+use crate::transition::{ArmContext, resolve_arm, resolve_next, unanalysed_message};
 use crate::worker::{AnalysisWorker, WorkerEvent, WorkerTask};
 
 const TICK: Duration = Duration::from_millis(10);
@@ -46,6 +46,14 @@ enum PendingKind {
 struct PendingRequest {
     id: RequestId,
     kind: PendingKind,
+}
+
+struct ArmMaterial {
+    context: ArmContext,
+    from_track: Track,
+    to_track: Track,
+    from_features: Option<TrackFeatures>,
+    to_features: Option<TrackFeatures>,
 }
 
 enum RequestResult {
@@ -404,12 +412,7 @@ impl<W: Write> Server<W> {
             missing.push(request.to_track_id);
         }
         if !missing.is_empty() {
-            let message = if missing.len() == 1 {
-                format!("track {} has not been analysed", missing[0])
-            } else {
-                let ids: Vec<String> = missing.iter().map(usize::to_string).collect();
-                format!("tracks {} have not been analysed", ids.join(", "))
-            };
+            let message = unanalysed_message(&missing).expect("missing is non-empty");
             return Ok(MixPlanResponse::Fallback {
                 from_track_id: request.from_track_id,
                 to_track_id: request.to_track_id,
@@ -434,59 +437,27 @@ impl<W: Write> Server<W> {
         }
     }
 
-    fn handle_arm(&mut self, id: RequestId, params: ArmRequest) -> RequestResult {
-        let Some((from_track_id, outgoing_duration)) =
-            self.playback.as_ref().and_then(Playback::active_track)
-        else {
-            return RequestResult::Respond(Message::response_error(
-                id,
-                "not_playing",
-                "no track is playing to transition from",
-            ));
-        };
-        let to_track = match find_track(&self.library, params.track_id) {
-            Ok(track) => track,
-            Err(message) => {
-                return RequestResult::Respond(Message::response_error(
-                    id,
-                    "track_not_found",
-                    message,
-                ));
-            }
-        };
-        let from_track = match find_track(&self.library, from_track_id) {
-            Ok(track) => track,
-            Err(message) => {
-                return RequestResult::Respond(Message::response_error(
-                    id,
-                    "track_not_found",
-                    message,
-                ));
-            }
-        };
-        let from_features = match self.features.load(from_track_id) {
-            Ok(features) => features,
-            Err(message) => {
-                return RequestResult::Respond(Message::response_error(
-                    id,
-                    "library_failed",
-                    message,
-                ));
-            }
-        };
-        let to_features = match self.features.load(params.track_id) {
-            Ok(features) => features,
-            Err(message) => {
-                return RequestResult::Respond(Message::response_error(
-                    id,
-                    "library_failed",
-                    message,
-                ));
-            }
-        };
+    fn load_arm_material(
+        &self,
+        outgoing_track_id: usize,
+        outgoing_duration: f64,
+        incoming_track_id: usize,
+    ) -> Result<ArmMaterial, (&'static str, String)> {
+        let from_track = find_track(&self.library, outgoing_track_id)
+            .map_err(|message| ("track_not_found", message))?;
+        let to_track = find_track(&self.library, incoming_track_id)
+            .map_err(|message| ("track_not_found", message))?;
+        let from_features = self
+            .features
+            .load(outgoing_track_id)
+            .map_err(|message| ("library_failed", message))?;
+        let to_features = self
+            .features
+            .load(incoming_track_id)
+            .map_err(|message| ("library_failed", message))?;
         let context = ArmContext {
-            outgoing_track_id: from_track_id,
-            incoming_track_id: params.track_id,
+            outgoing_track_id,
+            incoming_track_id,
             outgoing_duration,
             incoming_duration: to_track.duration,
             outgoing_bpm: from_features
@@ -498,12 +469,38 @@ impl<W: Write> Server<W> {
             outgoing_analysed: from_features.is_some(),
             incoming_analysed: to_features.is_some(),
         };
-        let resolved = resolve_arm(params.plan.as_ref(), &context);
+        Ok(ArmMaterial {
+            context,
+            from_track,
+            to_track,
+            from_features,
+            to_features,
+        })
+    }
+
+    fn handle_arm(&mut self, id: RequestId, params: ArmRequest) -> RequestResult {
+        let Some((from_track_id, outgoing_duration)) =
+            self.playback.as_ref().and_then(Playback::active_track)
+        else {
+            return RequestResult::Respond(Message::response_error(
+                id,
+                "not_playing",
+                "no track is playing to transition from",
+            ));
+        };
+        let material =
+            match self.load_arm_material(from_track_id, outgoing_duration, params.track_id) {
+                Ok(material) => material,
+                Err((code, message)) => {
+                    return RequestResult::Respond(Message::response_error(id, code, message));
+                }
+            };
+        let resolved = resolve_arm(params.plan.as_ref(), &material.context);
         if let Some(warning) = &resolved.warning {
             eprintln!("autodj-engine-sidecar: transition warning: {warning}");
         }
         let result = match self.playback.as_mut() {
-            Some(playback) => playback.arm(to_track, resolved),
+            Some(playback) => playback.arm(material.to_track, resolved),
             None => {
                 return RequestResult::Respond(Message::response_error(
                     id,
@@ -534,79 +531,37 @@ impl<W: Write> Server<W> {
         };
         let resolved = match target.outgoing {
             Some(outgoing) => {
-                let to_track = match find_track(&self.library, target.track_id) {
-                    Ok(track) => track,
-                    Err(message) => {
-                        return RequestResult::Respond(Message::response_error(
-                            id,
-                            "track_not_found",
-                            message,
-                        ));
+                let material = match self.load_arm_material(
+                    outgoing.track_id,
+                    outgoing.duration,
+                    target.track_id,
+                ) {
+                    Ok(material) => material,
+                    Err((code, message)) => {
+                        return RequestResult::Respond(Message::response_error(id, code, message));
                     }
                 };
-                let from_track = match find_track(&self.library, outgoing.track_id) {
-                    Ok(track) => track,
-                    Err(message) => {
-                        return RequestResult::Respond(Message::response_error(
-                            id,
-                            "track_not_found",
-                            message,
-                        ));
-                    }
-                };
-                let from_features = match self.features.load(outgoing.track_id) {
-                    Ok(features) => features,
-                    Err(message) => {
-                        return RequestResult::Respond(Message::response_error(
-                            id,
-                            "library_failed",
-                            message,
-                        ));
-                    }
-                };
-                let to_features = match self.features.load(target.track_id) {
-                    Ok(features) => features,
-                    Err(message) => {
-                        return RequestResult::Respond(Message::response_error(
-                            id,
-                            "library_failed",
-                            message,
-                        ));
-                    }
-                };
-                let context = ArmContext {
-                    outgoing_track_id: outgoing.track_id,
-                    incoming_track_id: target.track_id,
-                    outgoing_duration: outgoing.duration,
-                    incoming_duration: to_track.duration,
-                    outgoing_bpm: from_features
-                        .as_ref()
-                        .map_or(from_track.bpm, |features| features.bpm),
-                    incoming_bpm: to_features
-                        .as_ref()
-                        .map_or(to_track.bpm, |features| features.bpm),
-                    outgoing_analysed: from_features.is_some(),
-                    incoming_analysed: to_features.is_some(),
-                };
-                let (pair_plan, plan_unavailable) =
-                    match (from_features.as_ref(), to_features.as_ref()) {
-                        (Some(from_features), Some(to_features)) => {
-                            match crate::mix_plan::compute(
-                                &from_track,
-                                from_features,
-                                &to_track,
-                                to_features,
-                            ) {
-                                Ok(plan) => (Some(plan), None),
-                                Err(fallback) => (None, Some(fallback.message)),
-                            }
+                let (pair_plan, plan_unavailable) = match (
+                    material.from_features.as_ref(),
+                    material.to_features.as_ref(),
+                ) {
+                    (Some(from_features), Some(to_features)) => {
+                        match crate::mix_plan::compute(
+                            &material.from_track,
+                            from_features,
+                            &material.to_track,
+                            to_features,
+                        ) {
+                            Ok(plan) => (Some(plan), None),
+                            Err(fallback) => (None, Some(fallback.message)),
                         }
-                        _ => (None, None),
-                    };
+                    }
+                    _ => (None, None),
+                };
                 let resolved = resolve_next(
                     outgoing.position,
-                    &context,
-                    from_features.as_ref(),
+                    &material.context,
+                    material.from_features.as_ref(),
                     pair_plan.as_ref(),
                     plan_unavailable.as_deref(),
                 );
@@ -732,7 +687,8 @@ impl<W: Write> Server<W> {
                                     RequestResult::Respond(Message::response_error(
                                         id,
                                         "not_analysed",
-                                        format!("track {track_id} has not been analysed"),
+                                        unanalysed_message(&[track_id])
+                                            .expect("one unanalysed track"),
                                     ))
                                 } else {
                                     RequestResult::Respond(Message::response_error(

@@ -1,3 +1,6 @@
+mod common;
+use common::fixture_lines;
+
 use autodj_protocol::{
     ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
     AnalyseRequest, AnalyseResponse, AnalysisFailure, AnalysisProgress, BeatGridFeatures,
@@ -148,12 +151,8 @@ fn feature_record_and_analysis_events_round_trip() {
 
 #[test]
 fn existing_analysis_progress_fixture_matches_typed_event() {
-    let line = std::fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/protocol/event.jsonl"),
-    )
-    .expect("read event fixture");
-    let parsed = Message::from_json_line(line.trim()).expect("parse fixture");
+    let lines = fixture_lines("event.jsonl");
+    let parsed = Message::from_json_line(&lines[0]).expect("parse fixture");
     let Message::Event(event) = parsed else {
         panic!("expected event");
     };
@@ -165,12 +164,7 @@ fn existing_analysis_progress_fixture_matches_typed_event() {
 
 #[test]
 fn analysis_fixture_lines_match_typed_messages() {
-    let lines = std::fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/protocol/analysis.jsonl"),
-    )
-    .expect("read analysis fixture");
-    let lines: Vec<&str> = lines.lines().collect();
+    let lines = fixture_lines("analysis.jsonl");
     assert_eq!(lines.len(), 7);
     for line in &lines {
         let expected: serde_json::Value =
@@ -185,7 +179,7 @@ fn analysis_fixture_lines_match_typed_messages() {
         );
     }
 
-    let feature_line = lines[3];
+    let feature_line = &lines[3];
     let Message::Response(response) = Message::from_json_line(feature_line).unwrap() else {
         panic!("expected feature response");
     };
@@ -193,7 +187,7 @@ fn analysis_fixture_lines_match_typed_messages() {
         serde_json::from_value(response.ok.expect("feature payload")).expect("typed features");
     assert_eq!(features, sample_features());
     assert!(matches!(
-        Message::from_json_line(lines[4]).unwrap(),
+        Message::from_json_line(&lines[4]).unwrap(),
         Message::Event(ref event)
             if serde_json::from_value::<AnalysisProgress>(event.data.clone()).unwrap()
                 == AnalysisProgress {
@@ -202,11 +196,11 @@ fn analysis_fixture_lines_match_typed_messages() {
                 }
     ));
     assert!(matches!(
-        Message::from_json_line(lines[5]).unwrap(),
+        Message::from_json_line(&lines[5]).unwrap(),
         Message::Event(_)
     ));
     assert!(matches!(
-        Message::from_json_line(lines[6]).unwrap(),
+        Message::from_json_line(&lines[6]).unwrap(),
         Message::Event(_)
     ));
 }

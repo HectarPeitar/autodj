@@ -4,15 +4,8 @@ use autodj_protocol::{
     TransitionProgressEvent,
 };
 
-fn transition_fixture_lines() -> Vec<String> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/protocol/transition.jsonl");
-    std::fs::read_to_string(path)
-        .expect("read transition fixture")
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
+mod common;
+use common::fixture_lines;
 
 fn sample_plan() -> MixPlan {
     MixPlan {
@@ -38,7 +31,7 @@ fn sample_plan() -> MixPlan {
 
 #[test]
 fn transition_fixture_lines_round_trip_through_json_lines() {
-    let lines = transition_fixture_lines();
+    let lines = fixture_lines("transition.jsonl");
     assert_eq!(lines.len(), 6);
     for line in &lines {
         let expected: serde_json::Value =
@@ -52,7 +45,7 @@ fn transition_fixture_lines_round_trip_through_json_lines() {
 
 #[test]
 fn arm_requests_decode_phrase_plan_and_default_fade() {
-    let lines = transition_fixture_lines();
+    let lines = fixture_lines("transition.jsonl");
     let Message::Request(planned) = Message::from_json_line(&lines[0]).unwrap() else {
         panic!("expected arm request");
     };
@@ -81,7 +74,7 @@ fn arm_requests_decode_phrase_plan_and_default_fade() {
 
 #[test]
 fn arm_response_fixtures_decode_phrase_and_default_fade() {
-    let lines = transition_fixture_lines();
+    let lines = fixture_lines("transition.jsonl");
     let Message::Response(planned) = Message::from_json_line(&lines[2]).unwrap() else {
         panic!("expected arm response");
     };
@@ -118,7 +111,7 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
 
 #[test]
 fn transition_events_remain_valid_after_arming() {
-    let lines = transition_fixture_lines();
+    let lines = fixture_lines("transition.jsonl");
     let Message::Event(progress) = Message::from_json_line(&lines[4]).unwrap() else {
         panic!("expected progress event");
     };

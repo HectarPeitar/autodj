@@ -1,238 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 
 use autodj_protocol::{
-    ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
-    AnalyseRequest, AnalyseResponse, AnalysisFailure, AnalysisProgress, IMPORT_METHOD,
-    ImportRequest, ImportResponse, Message, Response, TRACK_FEATURES_METHOD, TrackFeatures,
-    TrackFeaturesRequest,
+    ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT, AnalysisFailure,
+    AnalysisProgress, Message, TrackFeatures,
 };
 
-const ENGINE_SENDER: &str = "autodj-engine-sidecar";
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "autodj-engine-analysis-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-struct EngineProcess {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    stderr: ChildStderr,
-}
-
-struct EngineOutput {
-    status: std::process::ExitStatus,
-    stderr: String,
-}
-
-impl EngineProcess {
-    fn spawn(library_path: &Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_autodj-engine-sidecar"));
-        command
-            .env("AUTODJ_LIBRARY_PATH", library_path)
-            .env_remove("OPENDJ_CONFIG")
-            .env_remove("OPENDJ_MUSIC")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn engine sidecar");
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let stderr = child.stderr.take().expect("piped stderr");
-        let mut engine = Self {
-            child,
-            stdin,
-            stdout,
-            stderr,
-        };
-        match engine.receive() {
-            Message::Handshake(handshake) => assert_eq!(handshake.sender.name, ENGINE_SENDER),
-            other => panic!("expected engine handshake, got {other:?}"),
-        }
-        engine.send(&Message::handshake("test-client", "0.1.0"));
-        engine
-    }
-
-    fn send(&mut self, message: &Message) {
-        self.stdin
-            .write_all(message.to_json_line().as_bytes())
-            .expect("write stdin");
-        self.stdin.flush().expect("flush stdin");
-    }
-
-    fn receive(&mut self) -> Message {
-        let mut line = String::new();
-        let read = self.stdout.read_line(&mut line).expect("read stdout");
-        assert!(read > 0, "engine closed stdout before sending a message");
-        Message::from_json_line(&line).unwrap_or_else(|error| {
-            panic!("engine stdout line is not protocol JSON: {line:?}: {error}")
-        })
-    }
-
-    fn request(&mut self, id: u64, method: &str, params: serde_json::Value) -> Response {
-        self.send(&Message::request(id, method, params));
-        match self.receive() {
-            Message::Response(response) => {
-                assert_eq!(response.id, id);
-                response
-            }
-            other => panic!("expected response, got {other:?}"),
-        }
-    }
-
-    fn import(&mut self, id: u64, paths: &[&Path]) -> ImportResponse {
-        let params = serde_json::to_value(ImportRequest {
-            paths: paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-        })
-        .expect("encode import params");
-        let response = self.request(id, IMPORT_METHOD, params);
-        assert!(
-            response.error.is_none(),
-            "import error: {:?}",
-            response.error
-        );
-        serde_json::from_value(response.ok.expect("import ok")).expect("import response")
-    }
-
-    fn analyse_request(&mut self, id: u64, track_ids: &[usize]) -> AnalyseResponse {
-        let params = serde_json::to_value(AnalyseRequest {
-            track_ids: track_ids.to_vec(),
-        })
-        .expect("encode analyse params");
-        let response = self.request(id, ANALYSE_METHOD, params);
-        assert!(
-            response.error.is_none(),
-            "analyse error: {:?}",
-            response.error
-        );
-        serde_json::from_value(response.ok.expect("analyse ok")).expect("analyse response")
-    }
-
-    fn wait_for_analysis(&mut self, requested: &[usize]) -> Vec<Message> {
-        let remaining: BTreeSet<usize> = requested.iter().copied().collect();
-        let mut remaining = remaining;
-        let mut events = Vec::new();
-        while !remaining.is_empty() {
-            let message = self.receive();
-            if let Message::Event(event) = &message {
-                match event.event.as_str() {
-                    ANALYSIS_FINISHED_EVENT => {
-                        if let Ok(features) =
-                            serde_json::from_value::<TrackFeatures>(event.data.clone())
-                        {
-                            remaining.remove(&features.track_id);
-                        }
-                    }
-                    ANALYSIS_FAILED_EVENT => {
-                        if let Ok(failure) =
-                            serde_json::from_value::<AnalysisFailure>(event.data.clone())
-                        {
-                            remaining.remove(&failure.track_id);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            events.push(message);
-        }
-        events
-    }
-
-    fn query_features(&mut self, id: u64, track_id: usize) -> Response {
-        let params = serde_json::to_value(TrackFeaturesRequest { track_id })
-            .expect("encode features params");
-        self.request(id, TRACK_FEATURES_METHOD, params)
-    }
-
-    fn finish(mut self) -> EngineOutput {
-        drop(self.stdin);
-        let status = self.child.wait().expect("wait for engine");
-        let mut stdout = String::new();
-        self.stdout
-            .read_to_string(&mut stdout)
-            .expect("read remaining stdout");
-        assert!(
-            stdout.is_empty(),
-            "stdout must carry protocol lines only: {stdout:?}"
-        );
-        let mut stderr = String::new();
-        self.stderr
-            .read_to_string(&mut stderr)
-            .expect("read stderr");
-        EngineOutput { status, stderr }
-    }
-}
-
-/// Writes a Pcm16 WAV from any decoded audio.
-fn write_audio_wav(path: &Path, audio: &opendj_engine::track::Audio) {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).expect("create wav parent");
-    }
-    let mut samples = Vec::new();
-    for chunk in audio.decoded_chunks() {
-        for frame in chunk {
-            for channel in *frame {
-                let s = (channel.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-                samples.extend_from_slice(&s.to_le_bytes());
-            }
-        }
-    }
-    let channels = 2u16;
-    let rate = audio.sample_rate;
-    let block = channels * 2;
-    let data_len = samples.len() as u32;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&rate.to_le_bytes());
-    bytes.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
-    bytes.extend_from_slice(&block.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    bytes.extend_from_slice(&samples);
-    fs::write(path, bytes).expect("write wav");
-}
-
-/// A deterministic 120 BPM, 4/4 dance fixture of `bars` bars.
-fn write_fixture_wav(path: &Path, bars: usize) -> f64 {
-    let fixture = opendj_engine::fixtures::odd_meter(4, 120.0, bars);
-    write_audio_wav(path, &fixture.audio);
-    fixture.audio.duration()
-}
+mod common;
+use common::*;
 
 fn features_from_events(events: &[Message]) -> BTreeMap<usize, TrackFeatures> {
     let mut out = BTreeMap::new();
@@ -288,10 +63,9 @@ fn analysis_emits_progress_and_finished_feature_record_and_query_returns_it() {
     let root = temp.path();
     let wav = root.join("fixture.wav");
     let expected_duration = write_fixture_wav(&wav, 24);
-    let library = root.join("library.sqlite");
 
-    let mut engine = EngineProcess::spawn(&library);
-    let imported = engine.import(1, &[&wav]);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&wav]);
     assert_eq!(imported.tracks.len(), 1, "errors: {:?}", imported.errors);
     let track_id = imported.tracks[0].track_id;
 
@@ -385,7 +159,7 @@ fn analysis_emits_progress_and_finished_feature_record_and_query_returns_it() {
         serde_json::from_value(response.ok.expect("query ok")).expect("query features");
     assert_eq!(queried, features);
 
-    let output = engine.finish();
+    let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }
 
@@ -395,10 +169,9 @@ fn feature_query_returns_stored_record_after_restart() {
     let root = temp.path();
     let wav = root.join("fixture.wav");
     write_fixture_wav(&wav, 2);
-    let library = root.join("library.sqlite");
 
-    let mut engine = EngineProcess::spawn(&library);
-    let imported = engine.import(1, &[&wav]);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&wav]);
     let track_id = imported.tracks[0].track_id;
     let accepted = engine.analyse_request(2, &[track_id]);
     assert_eq!(accepted.queued, [track_id]);
@@ -406,10 +179,10 @@ fn feature_query_returns_stored_record_after_restart() {
     let features = features_from_events(&events)
         .remove(&track_id)
         .expect("finished feature record");
-    let output = engine.finish();
+    let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 
-    let mut restarted = EngineProcess::spawn(&library);
+    let mut restarted = EngineProcess::spawn(root);
     let response = restarted.query_features(1, track_id);
     assert!(
         response.error.is_none(),
@@ -432,14 +205,10 @@ fn undecodable_track_fails_individually_and_other_tracks_continue() {
     let good = root.join("good.wav");
     write_fixture_wav(&good, 2);
     let unanalysed = root.join("unanalysed.wav");
-    write_audio_wav(
-        &unanalysed,
-        &opendj_engine::fixtures::odd_meter(4, 120.0, 2).audio,
-    );
-    let library = root.join("library.sqlite");
+    write_fixture_wav(&unanalysed, 2);
 
-    let mut engine = EngineProcess::spawn(&library);
-    let imported = engine.import(1, &[&bad, &good, &unanalysed]);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&bad, &good, &unanalysed]);
     assert_eq!(imported.tracks.len(), 3, "errors: {:?}", imported.errors);
     let ids: Vec<usize> = imported.tracks.iter().map(|t| t.track_id).collect();
     let (bad_id, good_id, unanalysed_id) = (ids[0], ids[1], ids[2]);
@@ -476,6 +245,6 @@ fn undecodable_track_fails_individually_and_other_tracks_continue() {
 
     let good_query = engine.query_features(6, good_id);
     assert!(good_query.error.is_none());
-    let output = engine.finish();
+    let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }
