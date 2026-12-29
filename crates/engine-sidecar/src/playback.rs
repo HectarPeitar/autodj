@@ -7,14 +7,14 @@
 use std::sync::Arc;
 
 use autodj_protocol::{
-    AudioErrorEvent, PlaybackPositionEvent, PlaybackStateEvent, SeekResponse, TrackFinishedEvent,
-    TransitionFinishedEvent, TransitionProgressEvent, TransportState,
+    ArmResponse, AudioErrorEvent, PlaybackPositionEvent, PlaybackStateEvent, SeekResponse,
+    TrackFinishedEvent, TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
 use opendj_control::{ControlHandle, ControlRegistry};
 use opendj_engine::{AudioEngine, AudioSetup, LoadedTracks, Track, deck_group, loader};
 
-/// Default fade used when no phrase plan is armed.
-pub const DEFAULT_FADE_SECONDS: f64 = 2.0;
+use crate::transition::{DriverPhase, DriverTick, ResolvedArm, TransitionDriver, TransitionPlan};
+
 /// Slight fade for pause and resume.
 pub const PAUSE_FADE_SECONDS: f64 = 0.08;
 /// Fade out when Stop ends the Session.
@@ -23,7 +23,6 @@ pub const STOP_FADE_SECONDS: f64 = 1.5;
 pub const LINK_LOSS_FADE_SECONDS: f64 = 0.2;
 
 const POSITION_EVENT_INTERVAL_SECONDS: f64 = 0.1;
-const PROGRESS_EVENT_INTERVAL_SECONDS: f64 = 0.1;
 const DURATION_TOLERANCE_SECONDS: f64 = 0.05;
 const DECKS: usize = 2;
 
@@ -53,6 +52,10 @@ fn busy() -> PlaybackError {
     PlaybackError::new("busy", "another playback operation is still in progress")
 }
 
+fn not_playing() -> PlaybackError {
+    PlaybackError::new("not_playing", "no track is playing to transition from")
+}
+
 /// A request that finishes on a later tick and then gets its response.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Completion {
@@ -61,6 +64,7 @@ pub enum Completion {
     Pause(PlaybackStateEvent),
     Resume(PlaybackStateEvent),
     Stop(PlaybackStateEvent),
+    Arm(ArmResponse),
     LoadFailed { code: &'static str, message: String },
 }
 
@@ -82,6 +86,7 @@ struct Deck {
     track_loaded: ControlHandle,
     volume: ControlHandle,
     eject: ControlHandle,
+    beatsync: ControlHandle,
 }
 
 impl Deck {
@@ -99,6 +104,7 @@ impl Deck {
             track_loaded: get("track_loaded")?,
             volume: get("volume")?,
             eject: get("eject")?,
+            beatsync: get("beatsync")?,
         })
     }
 }
@@ -124,10 +130,11 @@ struct PreloadedTrack {
     duration: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum LoadPurpose {
     Play,
     Preload,
+    Arm(Box<ResolvedArm>),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -166,14 +173,12 @@ struct AllRamp {
     duration: f64,
 }
 
-struct Transition {
-    from: Option<ActiveTrack>,
+struct ActiveTransition {
+    driver: TransitionDriver,
+    from: ActiveTrack,
     to: PreloadedTrack,
     from_x: f64,
     to_x: f64,
-    elapsed: f64,
-    last_emit: f64,
-    duration: f64,
 }
 
 /// The built-in deck/mixer controller around openDJ's `AudioEngine`.
@@ -191,7 +196,8 @@ pub struct Playback {
     quick_fade: Option<AllRamp>,
     link_loss_active: bool,
     link_loss_done: bool,
-    transition: Option<Transition>,
+    transition: Option<ActiveTransition>,
+    armed: Option<TransitionDriver>,
     events: Vec<PlaybackEvent>,
     clock: f64,
     last_position_emit: f64,
@@ -229,6 +235,7 @@ impl Playback {
             link_loss_active: false,
             link_loss_done: false,
             transition: None,
+            armed: None,
             events: Vec::new(),
             clock: 0.0,
             last_position_emit: 0.0,
@@ -241,11 +248,22 @@ impl Playback {
         std::mem::take(&mut self.events)
     }
 
+    /// The track currently on air and its duration in seconds.
+    pub fn active_track(&self) -> Option<(usize, f64)> {
+        let active = self.active?;
+        let duration = active
+            .duration
+            .max(self.decks[active.deck].duration.get())
+            .max(0.0);
+        Some((active.track_id, duration))
+    }
+
     pub fn play(&mut self, track: Track) -> Result<(), PlaybackError> {
         if self.load_op.is_some() {
             return Err(busy());
         }
         self.transition = None;
+        self.armed = None;
         self.pause_ramp = None;
         self.stop_fade = None;
         for deck in &self.decks {
@@ -266,12 +284,43 @@ impl Playback {
         if self.transition.is_some() {
             return Err(transition_in_progress());
         }
+        self.armed = None;
         let deck = match self.active {
             Some(active) => 1 - active.deck,
             None => self.preloaded.map_or(0, |pre| pre.deck),
         };
         self.preloaded = None;
         self.begin_load(LoadPurpose::Preload, deck, track);
+        Ok(())
+    }
+
+    /// Preloads `track` on the idle deck and arms its transition plan.
+    pub fn arm(&mut self, track: Track, resolved: ResolvedArm) -> Result<(), PlaybackError> {
+        if self.load_op.is_some() {
+            return Err(busy());
+        }
+        if self.transition.is_some() {
+            return Err(transition_in_progress());
+        }
+        let Some(active) = self.active else {
+            return Err(not_playing());
+        };
+        let deck = 1 - active.deck;
+        if self
+            .preloaded
+            .is_some_and(|pre| pre.deck == deck && pre.track_id == track.id)
+        {
+            let driver =
+                TransitionDriver::new(Some(active.track_id), track.id, resolved.plan.clone());
+            self.armed = Some(driver);
+            let response = arm_response(deck, track.id, resolved);
+            self.events
+                .push(PlaybackEvent::Completed(Completion::Arm(response)));
+            return Ok(());
+        }
+        self.armed = None;
+        self.preloaded = None;
+        self.begin_load(LoadPurpose::Arm(Box::new(resolved)), deck, track);
         Ok(())
     }
 
@@ -390,10 +439,8 @@ impl Playback {
                 "no track is preloaded",
             ));
         };
+        self.armed = None;
         let incoming = pre.deck;
-        self.decks[incoming].volume.set(1.0);
-        self.decks[incoming].playposition.set(0.0);
-        self.decks[incoming].play.set_bool(true);
         let outgoing = self.active.filter(|active| {
             active.deck != incoming
                 && self.transport == Transport::Playing
@@ -401,24 +448,15 @@ impl Playback {
         });
         let from_track_id = self.active.map(|active| active.track_id);
         if let Some(outgoing) = outgoing {
-            let from_x = self.crossfader.get();
-            let to_x = side(incoming);
-            self.events
-                .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
-                    from_track_id: Some(outgoing.track_id),
-                    to_track_id: pre.track_id,
-                    progress: 0.0,
-                }));
-            self.transition = Some(Transition {
-                from: Some(outgoing),
-                to: pre,
-                from_x,
-                to_x,
-                elapsed: 0.0,
-                last_emit: 0.0,
-                duration: DEFAULT_FADE_SECONDS,
-            });
+            let position = self.deck_position(outgoing);
+            let plan = TransitionPlan::immediate_default_fade(position, outgoing.duration);
+            let mut driver = TransitionDriver::new(Some(outgoing.track_id), pre.track_id, plan);
+            let tick = driver.update(position, true, 0.0);
+            self.begin_mix(driver, outgoing, pre, tick);
         } else {
+            self.decks[incoming].volume.set(1.0);
+            self.decks[incoming].playposition.set(0.0);
+            self.decks[incoming].play.set_bool(true);
             if let Some(active) = self.active
                 && active.deck != incoming
             {
@@ -454,6 +492,7 @@ impl Playback {
             return Err(busy());
         }
         self.transition = None;
+        self.armed = None;
         self.pause_ramp = None;
         let from = [self.decks[0].volume.get(), self.decks[1].volume.get()];
         let audible =
@@ -472,6 +511,7 @@ impl Playback {
         self.link_loss_active = true;
         self.link_loss_done = false;
         self.transition = None;
+        self.armed = None;
         self.pause_ramp = None;
         self.stop_fade = None;
         self.load_op = None;
@@ -525,6 +565,7 @@ impl Playback {
         self.advance_pause_ramp(dt);
         self.advance_stop_fade(dt);
         self.advance_transition(dt);
+        self.advance_armed(dt);
         self.advance_load();
         self.detect_track_finished();
         self.emit_position_if_due();
@@ -604,6 +645,7 @@ impl Playback {
 
     fn finish_load(&mut self, op: LoadOp, duration: f64) {
         let deck = op.deck;
+        let track_id = op.track_id;
         self.decks[deck].volume.set(1.0);
         self.decks[deck].playposition.set(0.0);
         match op.purpose {
@@ -611,7 +653,7 @@ impl Playback {
                 self.decks[deck].play.set_bool(true);
                 self.active = Some(ActiveTrack {
                     deck,
-                    track_id: op.track_id,
+                    track_id,
                     duration,
                 });
                 self.transport = Transport::Playing;
@@ -621,14 +663,14 @@ impl Playback {
                 self.events.push(PlaybackEvent::State(snapshot));
                 self.events.push(PlaybackEvent::Completed(Completion::Play {
                     deck,
-                    track_id: op.track_id,
+                    track_id,
                 }));
             }
             LoadPurpose::Preload => {
                 self.decks[deck].play.set_bool(false);
                 self.preloaded = Some(PreloadedTrack {
                     deck,
-                    track_id: op.track_id,
+                    track_id,
                     duration,
                 });
                 let snapshot = self.snapshot();
@@ -636,14 +678,33 @@ impl Playback {
                 self.events
                     .push(PlaybackEvent::Completed(Completion::Preload {
                         deck,
-                        track_id: op.track_id,
+                        track_id,
                     }));
+            }
+            LoadPurpose::Arm(resolved) => {
+                self.decks[deck].play.set_bool(false);
+                self.preloaded = Some(PreloadedTrack {
+                    deck,
+                    track_id,
+                    duration,
+                });
+                let from_track_id = self.active.map(|active| active.track_id);
+                self.armed = Some(TransitionDriver::new(
+                    from_track_id,
+                    track_id,
+                    resolved.plan.clone(),
+                ));
+                let response = arm_response(deck, track_id, *resolved);
+                let snapshot = self.snapshot();
+                self.events.push(PlaybackEvent::State(snapshot));
+                self.events
+                    .push(PlaybackEvent::Completed(Completion::Arm(response)));
             }
         }
     }
 
     fn fail_load(&mut self, op: LoadOp, message: String) {
-        if op.purpose == LoadPurpose::Play {
+        if matches!(&op.purpose, LoadPurpose::Play) {
             self.transport = Transport::Stopped;
             self.active = None;
             self.preloaded = None;
@@ -710,58 +771,138 @@ impl Playback {
         }
     }
 
+    fn deck_position(&self, active: ActiveTrack) -> f64 {
+        let duration = active.duration.max(0.0);
+        (self.decks[active.deck].playposition.get().clamp(0.0, 1.0) * duration).clamp(0.0, duration)
+    }
+
+    fn begin_mix(
+        &mut self,
+        driver: TransitionDriver,
+        from: ActiveTrack,
+        to: PreloadedTrack,
+        tick: DriverTick,
+    ) {
+        let in_point = driver.plan().in_point;
+        let beat_match = driver.plan().beat_match;
+        let to_duration = to.duration.max(0.0);
+        let cue = if to_duration > 0.0 {
+            (in_point / to_duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.decks[to.deck].volume.set(1.0);
+        self.decks[to.deck].playposition.set(cue);
+        self.decks[to.deck].play.set_bool(true);
+        if beat_match {
+            self.decks[to.deck].beatsync.set(1.0);
+        }
+        let from_x = self.crossfader.get();
+        let to_x = side(to.deck);
+        self.crossfader
+            .force(from_x + (to_x - from_x) * tick.progress);
+        if tick.emit_progress && !tick.finished {
+            self.events
+                .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
+                    from_track_id: driver.outgoing_track_id().or(Some(from.track_id)),
+                    to_track_id: driver.incoming_track_id(),
+                    progress: tick.progress,
+                }));
+        }
+        let transition = ActiveTransition {
+            driver,
+            from,
+            to,
+            from_x,
+            to_x,
+        };
+        if tick.finished {
+            self.finish_transition(transition);
+        } else {
+            self.transition = Some(transition);
+        }
+    }
+
+    fn advance_armed(&mut self, dt: f64) {
+        if self.transition.is_some() {
+            return;
+        }
+        let Some(active) = self.active else {
+            self.armed = None;
+            return;
+        };
+        let Some(pre) = self.preloaded else {
+            self.armed = None;
+            return;
+        };
+        if active.deck == pre.deck {
+            self.armed = None;
+            return;
+        }
+        let position = self.deck_position(active);
+        let playing = self.transport == Transport::Playing;
+        let Some(driver) = self.armed.as_mut() else {
+            return;
+        };
+        let tick = driver.update(position, playing, dt);
+        if driver.phase() == DriverPhase::Waiting || !tick.started {
+            return;
+        }
+        let driver = self.armed.take().expect("armed transition driver");
+        let to = self.preloaded.take().expect("preloaded transition track");
+        self.begin_mix(driver, active, to, tick);
+        if self.transition.is_some() {
+            let snapshot = self.snapshot();
+            self.events.push(PlaybackEvent::State(snapshot));
+        }
+    }
+
     fn advance_transition(&mut self, dt: f64) {
         let Some(mut transition) = self.transition.take() else {
             return;
         };
-        let Some(outgoing) = transition.from else {
-            self.finish_transition(transition);
-            return;
-        };
-        if !self.decks[outgoing.deck].play.get_bool() {
-            self.finish_transition(transition);
-            return;
-        }
-        transition.elapsed += dt;
-        let progress = if transition.duration <= 0.0 {
-            1.0
-        } else {
-            (transition.elapsed / transition.duration).clamp(0.0, 1.0)
-        };
-        let x = transition.from_x + (transition.to_x - transition.from_x) * progress;
+        let outgoing = transition.from;
+        let position = self.deck_position(outgoing);
+        let playing = self.decks[outgoing.deck].play.get_bool();
+        let tick = transition.driver.update(position, playing, dt);
+        let x = transition.from_x + (transition.to_x - transition.from_x) * tick.progress;
         self.crossfader.force(x);
-        if progress >= 1.0 {
-            self.finish_transition(transition);
-            return;
-        }
-        if transition.elapsed - transition.last_emit >= PROGRESS_EVENT_INTERVAL_SECONDS {
-            transition.last_emit = transition.elapsed;
+        if tick.emit_progress && !tick.finished {
             self.events
                 .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
-                    from_track_id: Some(outgoing.track_id),
-                    to_track_id: transition.to.track_id,
-                    progress,
+                    from_track_id: transition
+                        .driver
+                        .outgoing_track_id()
+                        .or(Some(outgoing.track_id)),
+                    to_track_id: transition.driver.incoming_track_id(),
+                    progress: tick.progress,
                 }));
+        }
+        if tick.finished {
+            self.finish_transition(transition);
+            return;
         }
         self.transition = Some(transition);
     }
 
-    fn finish_transition(&mut self, transition: Transition) {
+    fn finish_transition(&mut self, transition: ActiveTransition) {
         self.crossfader.force(transition.to_x);
-        if let Some(outgoing) = transition.from {
-            self.decks[outgoing.deck].play.set_bool(false);
-        }
-        let from_track_id = transition.from.map(|active| active.track_id);
+        self.decks[transition.from.deck].play.set_bool(false);
+        let from_track_id = transition
+            .driver
+            .outgoing_track_id()
+            .or(Some(transition.from.track_id));
+        let to_track_id = transition.driver.incoming_track_id();
         self.events
             .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
                 from_track_id,
-                to_track_id: transition.to.track_id,
+                to_track_id,
                 progress: 1.0,
             }));
         self.events
             .push(PlaybackEvent::TransitionFinished(TransitionFinishedEvent {
                 from_track_id,
-                to_track_id: transition.to.track_id,
+                to_track_id,
             }));
         self.active = Some(ActiveTrack {
             deck: transition.to.deck,
@@ -769,6 +910,8 @@ impl Playback {
             duration: transition.to.duration,
         });
         self.transport = Transport::Playing;
+        self.preloaded = None;
+        self.armed = None;
         self.last_position_emit = self.clock - POSITION_EVENT_INTERVAL_SECONDS;
         let snapshot = self.snapshot();
         self.events.push(PlaybackEvent::State(snapshot));
@@ -794,6 +937,7 @@ impl Playback {
             .max(0.0);
         self.transport = Transport::Stopped;
         self.active = None;
+        self.armed = None;
         self.events
             .push(PlaybackEvent::TrackFinished(TrackFinishedEvent {
                 deck: active.deck,
@@ -855,6 +999,18 @@ impl Playback {
             duration,
             preloaded_track_id: self.preloaded.map(|pre| pre.track_id),
         }
+    }
+}
+
+fn arm_response(deck: usize, track_id: usize, resolved: ResolvedArm) -> ArmResponse {
+    ArmResponse {
+        deck,
+        track_id,
+        mode: resolved.plan.mode,
+        mix_point: resolved.plan.start,
+        mix_end: resolved.plan.end,
+        plan: resolved.mix_plan,
+        warning: resolved.warning,
     }
 }
 

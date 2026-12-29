@@ -10,6 +10,8 @@ mod analysis;
 pub use analysis::*;
 mod mix_plan;
 pub use mix_plan::*;
+mod transition;
+pub use transition::*;
 
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;

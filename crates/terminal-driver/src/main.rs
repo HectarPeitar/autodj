@@ -4,7 +4,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    Event, MixPlanFallbackReason, MixPlanResponse, MixPlanStart, PhraseFeatures, TransportState,
+    ArmMode, ArmResponse, Event, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
+    PhraseFeatures, TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, EngineClient, EngineError};
 
@@ -13,6 +14,8 @@ enum Command {
     Import(Vec<String>),
     Analyse(Vec<usize>),
     MixPlan(usize, usize),
+    Arm(usize),
+    ArmPlan(usize, usize),
     Play(usize),
     Preload(usize),
     Pause,
@@ -79,6 +82,22 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 .parse::<usize>()
                 .map_err(|error| format!("invalid to track id {:?}: {error}", args[2]))?;
             Ok(Command::MixPlan(from, to))
+        }
+        "arm" => {
+            let id = parse_track_id(args).ok_or_else(|| usage("arm <track-id>"))?;
+            Ok(Command::Arm(id))
+        }
+        "arm_plan" => {
+            if args.len() != 3 {
+                return Err(usage("arm_plan <from-track-id> <to-track-id>"));
+            }
+            let from = args[1]
+                .parse::<usize>()
+                .map_err(|error| format!("invalid from track id {:?}: {error}", args[1]))?;
+            let to = args[2]
+                .parse::<usize>()
+                .map_err(|error| format!("invalid to track id {:?}: {error}", args[2]))?;
+            Ok(Command::ArmPlan(from, to))
         }
         "play" => {
             let id = parse_track_id(args).ok_or_else(|| usage("play <track-id>"))?;
@@ -331,6 +350,26 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
             print_mix_plan(response);
             Ok(false)
         }
+        Command::Arm(track_id) => {
+            let response = client
+                .arm(*track_id, None)
+                .map_err(|error| error.to_string())?;
+            print_arm_response(&response);
+            Ok(false)
+        }
+        Command::ArmPlan(from, to) => {
+            let response = client
+                .mix_plan(*from, *to)
+                .map_err(|error| error.to_string())?;
+            let plan = match &response {
+                MixPlanResponse::Planned { plan, .. } => Some(plan.clone()),
+                MixPlanResponse::Fallback { .. } => None,
+            };
+            print_mix_plan(response);
+            let armed = client.arm(*to, plan).map_err(|error| error.to_string())?;
+            print_arm_response(&armed);
+            Ok(false)
+        }
         Command::Play(track_id) => {
             let response = client.play(*track_id).map_err(|error| error.to_string())?;
             println!(
@@ -420,6 +459,28 @@ fn print_mix_plan(response: MixPlanResponse) {
                 mix_plan_fallback_name(reason)
             );
         }
+    }
+}
+
+fn print_arm_response(response: &ArmResponse) {
+    let mode = match response.mode {
+        ArmMode::PhrasePlan => "phrase plan",
+        ArmMode::DefaultFade => "default fade",
+    };
+    println!(
+        "Armed track {} on deck {}: {} {:.3}..{:.3} s",
+        response.track_id,
+        response.deck + 1,
+        mode,
+        response.mix_point,
+        response.mix_end
+    );
+    if let Some(plan) = &response.plan {
+        print_plan_phrase("outgoing", plan.from_phrase.as_ref());
+        print_plan_phrase("incoming", plan.to_phrase.as_ref());
+    }
+    if let Some(warning) = &response.warning {
+        println!("Warning: {warning}");
     }
 }
 

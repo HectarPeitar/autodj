@@ -12,6 +12,7 @@ mod features;
 mod import;
 mod mix_plan;
 mod playback;
+mod transition;
 mod worker;
 
 use features::FeatureStore;
