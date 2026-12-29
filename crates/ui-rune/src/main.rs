@@ -10,7 +10,5 @@ fn view(_: &State, _: &mut Cx<State>) -> El {
 }
 
 fn main() {
-    rune::run(AppSpec::<State> {
-        ..AppSpec::new("autodj", (800.0, 600.0), State::default, view)
-    });
+    rune::run(AppSpec::new("autodj", (800.0, 600.0), State::default, view));
 }

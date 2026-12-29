@@ -8,7 +8,7 @@ Pinned upstream versions, local development overrides, and the policy for report
 | --- | --- | --- | --- |
 | Rune | MIT | `https://github.com/anomalyco/rune` dev rev `f8bb970ecb55b73fb1ff41a4cf7fc3c613368a6e` | `Cargo.toml`, `Cargo.lock`, `.rune-pin.json` |
 | Blood | MIT | `0.0.26` | `blood/brain/package.blood` |
-| openDJ | GPL-2.0-or-later | `https://github.com/openwave-studio/opendj` git rev `de162c35015e13c0ce53d83bda2cc0ffeb3a8451` (public/party builds) | `Cargo.toml` |
+| openDJ | GPL-2.0-or-later | `https://github.com/openwave-studio/opendj` git rev `de162c35015e13c0ce53d83bda2cc0ffeb3a8451` (public/party builds) | `Cargo.toml` (`[workspace.dependencies]` openDJ crates and `[patch.crates-io]` `signalsmith-stretch`), `crates/engine-sidecar/Cargo.toml`, `Cargo.lock` |
 
 Rune and Blood are pre-release, so Rune is pinned to a revision and Blood to a compiler version. autodj's own source is GPL-2.0-or-later; upstream Rune and Blood keep their own licences and notices.
 
@@ -24,7 +24,7 @@ paths = [
 ]
 ```
 
-Public and party builds use the pinned upstream git rev. The fork `HectarPeitar/opendj` is used only for an actual blocker that needs a patch, recorded below.
+Public and party builds use the pinned upstream git rev. The fork `HectarPeitar/opendj` is used only for an actual blocker that needs a patch, recorded below. Cargo may warn that a local checkout ahead of the pinned rev altered a git dependency's dependency list; that is expected local checkout drift.
 
 ## Upstream contribution policy
 
@@ -40,5 +40,4 @@ Rune and Blood currently do not take outside pull requests, and openDJ changes c
 
 | Component | Issue | Workaround / local patch |
 | --- | --- | --- |
-
-None yet.
+| openDJ `signalsmith-stretch` | openDJ's engine crates call `Stretch::preset_default_split`, which only exists in openDJ's patched wrapper (`third_party/signalsmith-stretch`, MIT), enabled through openDJ's workspace `[patch.crates-io]`; canonical `signalsmith-stretch` 0.1.3 lacks it. | Root `Cargo.toml` mirrors openDJ's `signalsmith-stretch` patch from the pinned upstream openDJ rev. Remove once the wrapper exposes `splitComputation` upstream (see `third_party/signalsmith-stretch/OPENDJ.md`). |
