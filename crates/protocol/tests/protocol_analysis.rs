@@ -162,3 +162,51 @@ fn existing_analysis_progress_fixture_matches_typed_event() {
     assert_eq!(progress.track_id, 7);
     assert_eq!(progress.progress, 0.5);
 }
+
+#[test]
+fn analysis_fixture_lines_match_typed_messages() {
+    let lines = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/protocol/analysis.jsonl"),
+    )
+    .expect("read analysis fixture");
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(lines.len(), 7);
+    for line in &lines {
+        let expected: serde_json::Value =
+            serde_json::from_str(line).expect("fixture line is valid JSON");
+        let message = Message::from_json_line(line).expect("fixture line is protocol JSON");
+        let encoded: serde_json::Value =
+            serde_json::from_str(&message.to_json_line()).expect("encoded fixture JSON");
+        assert_eq!(encoded, expected, "round-trip mismatch for {line}");
+        assert_eq!(
+            Message::from_json_line(&message.to_json_line()).expect("re-parse"),
+            message
+        );
+    }
+
+    let feature_line = lines[3];
+    let Message::Response(response) = Message::from_json_line(feature_line).unwrap() else {
+        panic!("expected feature response");
+    };
+    let features: TrackFeatures =
+        serde_json::from_value(response.ok.expect("feature payload")).expect("typed features");
+    assert_eq!(features, sample_features());
+    assert!(matches!(
+        Message::from_json_line(lines[4]).unwrap(),
+        Message::Event(ref event)
+            if serde_json::from_value::<AnalysisProgress>(event.data.clone()).unwrap()
+                == AnalysisProgress {
+                    track_id: 1_000_000,
+                    progress: 0.5,
+                }
+    ));
+    assert!(matches!(
+        Message::from_json_line(lines[5]).unwrap(),
+        Message::Event(_)
+    ));
+    assert!(matches!(
+        Message::from_json_line(lines[6]).unwrap(),
+        Message::Event(_)
+    ));
+}

@@ -6,8 +6,11 @@ license.workspace = true
 
 [dependencies]
 autodj-protocol = { path = "../protocol" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 opendj-app-core = { workspace = true }
+opendj-control = { workspace = true }
 opendj-engine = { workspace = true }
 opendj-library = { workspace = true }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
+sha2 = "0.10"

@@ -1,19 +1,28 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use autodj_protocol::{
-    ANALYSE_METHOD, AnalyseRequest, AnalyseResponse, Handshake, IMPORT_METHOD, ImportRequest,
-    ImportResponse, Message, RequestId,
+    ANALYSE_METHOD, AnalyseRequest, AnalyseResponse, Event, Handshake, IMPORT_METHOD,
+    ImportRequest, ImportResponse, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD,
+    PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId,
+    SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
 };
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::analysis::{AnalysisEvent, AnalysisRun};
 
 pub const ENGINE_BINARY_NAME: &str = "autodj-engine-sidecar";
 const SENDER_NAME: &str = "autodj-terminal-driver";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+type EngineMessages = Receiver<Result<Message, EngineError>>;
 
 #[derive(Debug)]
 pub enum EngineError {
@@ -44,9 +53,11 @@ impl std::error::Error for EngineError {
 pub struct EngineClient {
     child: Child,
     writer: BufWriter<ChildStdin>,
-    reader: BufReader<ChildStdout>,
+    messages: EngineMessages,
+    reader_thread: Option<JoinHandle<()>>,
     peer: Handshake,
     next_request_id: RequestId,
+    events: VecDeque<Event>,
 }
 
 impl EngineClient {
@@ -84,20 +95,31 @@ impl EngineClient {
         let stdout = child.stdout.take().expect("piped engine stdout");
         let mut writer = BufWriter::new(stdin);
         let mut reader = BufReader::new(stdout);
-        match receive_handshake(&mut reader, &mut writer, SENDER_NAME) {
-            Ok(peer) => Ok(Self {
-                child,
-                writer,
-                reader,
-                peer,
-                next_request_id: 1,
-            }),
+        let peer = match receive_handshake(&mut reader, &mut writer, SENDER_NAME) {
+            Ok(peer) => peer,
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                Err(error)
+                return Err(error);
             }
-        }
+        };
+        let (messages, reader_thread) = match spawn_reader(reader) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
+        Ok(Self {
+            child,
+            writer,
+            messages,
+            reader_thread: Some(reader_thread),
+            peer,
+            next_request_id: 1,
+            events: VecDeque::new(),
+        })
     }
 
     pub fn peer(&self) -> &Handshake {
@@ -111,9 +133,66 @@ impl EngineClient {
         .map_err(|error| {
             EngineError::Protocol(format!("failed to encode import request: {error}"))
         })?;
-        let payload = self.request(IMPORT_METHOD, params)?;
-        serde_json::from_value(payload)
-            .map_err(|error| EngineError::Protocol(format!("malformed import response: {error}")))
+        self.request_payload(IMPORT_METHOD, params)
+    }
+
+    pub fn play(&mut self, track_id: usize) -> Result<PlayResponse, EngineError> {
+        let params = serde_json::to_value(PlayRequest { track_id }).map_err(|error| {
+            EngineError::Protocol(format!("failed to encode play request: {error}"))
+        })?;
+        self.request_payload(PLAY_METHOD, params)
+    }
+
+    pub fn preload(&mut self, track_id: usize) -> Result<PreloadResponse, EngineError> {
+        let params = serde_json::to_value(PlayRequest { track_id }).map_err(|error| {
+            EngineError::Protocol(format!("failed to encode preload request: {error}"))
+        })?;
+        self.request_payload(PRELOAD_METHOD, params)
+    }
+
+    pub fn pause(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+        self.request_payload(PAUSE_METHOD, no_params())
+    }
+
+    pub fn resume(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+        self.request_payload(RESUME_METHOD, no_params())
+    }
+
+    pub fn seek(&mut self, position: f64) -> Result<SeekResponse, EngineError> {
+        let params = serde_json::to_value(SeekRequest { position }).map_err(|error| {
+            EngineError::Protocol(format!("failed to encode seek request: {error}"))
+        })?;
+        self.request_payload(SEEK_METHOD, params)
+    }
+
+    pub fn next_track(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+        self.request_payload(NEXT_METHOD, no_params())
+    }
+
+    pub fn stop(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+        self.request_payload(STOP_METHOD, no_params())
+    }
+
+    /// Returns the next Engine event, waiting up to `timeout`.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, EngineError> {
+        if let Some(event) = self.events.pop_front() {
+            return Ok(Some(event));
+        }
+        match self.messages.recv_timeout(timeout) {
+            Ok(Ok(Message::Event(event))) => Ok(Some(event)),
+            Ok(Ok(Message::Response(response))) => Err(EngineError::Protocol(format!(
+                "unexpected response id {} while waiting for an event",
+                response.id
+            ))),
+            Ok(Ok(other)) => Err(EngineError::Protocol(format!(
+                "unexpected message while waiting for an event: {other:?}"
+            ))),
+            Ok(Err(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(EngineError::Protocol("engine closed the link".into()))
+            }
+        }
     }
 
     pub fn analyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {
@@ -123,70 +202,67 @@ impl EngineClient {
         .map_err(|error| {
             EngineError::Protocol(format!("failed to encode analyse request: {error}"))
         })?;
-        let id = self.next_request_id;
-        self.next_request_id += 1;
-        Message::request(id, ANALYSE_METHOD, params)
-            .write_to(&mut self.writer)
-            .map_err(|source| io_error("failed to write request", source))?;
+        let response: AnalyseResponse = self.request_payload(ANALYSE_METHOD, params)?;
+        let queued = response.queued;
         let mut events = Vec::new();
         let mut done = BTreeSet::new();
-        let mut queued: Option<Vec<usize>> = None;
-        loop {
-            let line = read_line(&mut self.reader, "failed to read engine response")?;
-            let message = Message::from_json_line(&line).map_err(|error| {
-                EngineError::Protocol(format!(
-                    "malformed message from engine: {error}: offending line {:?}",
-                    trim_line(&line)
-                ))
-            })?;
-            match message {
-                Message::Response(response) if response.id == id => {
-                    if let Some(error) = response.error {
-                        return Err(EngineError::Remote {
-                            code: error.code,
-                            message: error.message,
-                        });
-                    }
-                    let payload: AnalyseResponse = serde_json::from_value(
-                        response.ok.unwrap_or(Value::Null),
-                    )
-                    .map_err(|error| {
-                        EngineError::Protocol(format!("malformed analyse response: {error}"))
-                    })?;
-                    queued = Some(payload.queued);
+        while let Some(event) = self.events.pop_front() {
+            if let Some(parsed) = AnalysisEvent::parse(&event).map_err(|error| {
+                EngineError::Protocol(format!("malformed analysis event: {error}"))
+            })? {
+                if parsed.is_terminal() {
+                    done.insert(parsed.track_id());
                 }
-                Message::Response(response) => {
-                    return Err(EngineError::Protocol(format!(
-                        "response id mismatch: expected {id}, got {}",
-                        response.id
-                    )));
-                }
-                Message::Event(event) => {
-                    let parsed = AnalysisEvent::parse(&event).map_err(|error| {
+                events.push(parsed);
+            }
+        }
+        while !queued.iter().all(|track_id| done.contains(track_id)) {
+            match self.messages.recv_timeout(REQUEST_TIMEOUT) {
+                Ok(Ok(Message::Event(event))) => {
+                    if let Some(parsed) = AnalysisEvent::parse(&event).map_err(|error| {
                         EngineError::Protocol(format!("malformed analysis event: {error}"))
-                    })?;
-                    if let Some(parsed) = parsed {
+                    })? {
                         if parsed.is_terminal() {
                             done.insert(parsed.track_id());
                         }
                         events.push(parsed);
                     }
                 }
-                other => {
+                Ok(Ok(Message::Response(response))) => {
                     return Err(EngineError::Protocol(format!(
-                        "unexpected message while waiting for analysis: {other:?}"
+                        "unexpected response id {} while waiting for analysis events",
+                        response.id
                     )));
                 }
-            }
-            if let Some(queued) = &queued
-                && queued.iter().all(|track_id| done.contains(track_id))
-            {
-                return Ok(AnalysisRun {
-                    queued: queued.clone(),
-                    events,
-                });
+                Ok(Ok(other)) => {
+                    return Err(EngineError::Protocol(format!(
+                        "unexpected message while waiting for analysis events: {other:?}"
+                    )));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(EngineError::Protocol(
+                        "timed out waiting for analysis events".into(),
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(EngineError::Protocol(
+                        "engine closed the link before analysis finished".into(),
+                    ));
+                }
             }
         }
+        Ok(AnalysisRun { queued, events })
+    }
+
+    fn request_payload<T: DeserializeOwned>(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, EngineError> {
+        let payload = self.request(method, params)?;
+        serde_json::from_value(payload)
+            .map_err(|error| EngineError::Protocol(format!("malformed {method} response: {error}")))
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, EngineError> {
@@ -196,15 +272,8 @@ impl EngineClient {
             .write_to(&mut self.writer)
             .map_err(|source| io_error("failed to write request", source))?;
         loop {
-            let line = read_line(&mut self.reader, "failed to read engine response")?;
-            let message = Message::from_json_line(&line).map_err(|error| {
-                EngineError::Protocol(format!(
-                    "malformed message from engine: {error}: offending line {:?}",
-                    trim_line(&line)
-                ))
-            })?;
-            match message {
-                Message::Response(response) if response.id == id => {
+            match self.messages.recv_timeout(REQUEST_TIMEOUT) {
+                Ok(Ok(Message::Response(response))) if response.id == id => {
                     if let Some(error) = response.error {
                         return Err(EngineError::Remote {
                             code: error.code,
@@ -213,17 +282,28 @@ impl EngineClient {
                     }
                     return Ok(response.ok.unwrap_or(Value::Null));
                 }
-                Message::Response(response) => {
+                Ok(Ok(Message::Response(response))) => {
                     return Err(EngineError::Protocol(format!(
                         "response id mismatch: expected {id}, got {}",
                         response.id
                     )));
                 }
-                Message::Event(_) => continue,
-                other => {
+                Ok(Ok(Message::Event(event))) => self.events.push_back(event),
+                Ok(Ok(other)) => {
                     return Err(EngineError::Protocol(format!(
                         "unexpected message while waiting for response: {other:?}"
                     )));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(EngineError::Protocol(format!(
+                        "timed out waiting for {method} response"
+                    )));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(EngineError::Protocol(
+                        "engine closed the link before sending a response".into(),
+                    ));
                 }
             }
         }
@@ -232,9 +312,49 @@ impl EngineClient {
     pub fn close(mut self) {
         let _ = self.writer.flush();
         drop(self.writer);
-        drop(self.reader);
+        self.events.clear();
         let _ = self.child.wait();
+        if let Some(thread) = self.reader_thread.take() {
+            let _ = thread.join();
+        }
     }
+}
+
+fn no_params() -> Value {
+    serde_json::json!({})
+}
+
+fn spawn_reader(
+    mut reader: BufReader<std::process::ChildStdout>,
+) -> Result<(EngineMessages, JoinHandle<()>), EngineError> {
+    let (tx, rx) = mpsc::channel();
+    let thread = thread::Builder::new()
+        .name("engine-reader".into())
+        .spawn(move || {
+            loop {
+                let mut line = String::new();
+                match reader.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let message = Message::from_json_line(&line).map_err(|error| {
+                            EngineError::Protocol(format!(
+                                "malformed message from engine: {error}: offending line {:?}",
+                                trim_line(&line)
+                            ))
+                        });
+                        if tx.send(message).is_err() {
+                            break;
+                        }
+                    }
+                    Err(source) => {
+                        let _ = tx.send(Err(io_error("failed to read engine output", source)));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|source| io_error("failed to start engine reader thread", source))?;
+    Ok((rx, thread))
 }
 
 fn receive_handshake(
