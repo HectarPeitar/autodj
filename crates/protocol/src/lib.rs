@@ -8,6 +8,8 @@ use serde_json::Value;
 
 mod analysis;
 pub use analysis::*;
+mod mix_plan;
+pub use mix_plan::*;
 
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;
