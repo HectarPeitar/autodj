@@ -6,7 +6,9 @@ license.workspace = true
 
 [dependencies]
 autodj-protocol = { path = "../protocol" }
+serde = { workspace = true }
 serde_json = { workspace = true }
 opendj-app-core = { workspace = true }
 opendj-engine = { workspace = true }
 opendj-library = { workspace = true }
+sha2 = "0.10"

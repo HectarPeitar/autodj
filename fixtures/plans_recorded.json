@@ -1,0 +1,490 @@
+{
+  "format_version": 1,
+  "tracks": [
+    {
+      "id": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "bpm": 122.0,
+      "key": "9A",
+      "duration": 551.962,
+      "first_beat": 0.3209823858542509,
+      "grid": "-1.154427450211323:122",
+      "sound_start": 0.292,
+      "sound_end": 551.025,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 63.763605336673926,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 128.68163812355917,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 173.92753976290342,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 236.87835943503458,
+          "name": "Verse"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 268.3537692711002,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 333.27180205798544,
+          "name": "Verse"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 394.25540861536246,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 425.73081845142804,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 488.6816381235592,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 520.1570479596247,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:05d464a42eb1ee8f5462df40a1337e0e40a10d12fd4843d8828d62689784a8fd",
+      "bpm": 126.0,
+      "key": "6A",
+      "duration": 313.841,
+      "first_beat": 0.055237179710754924,
+      "grid": "0.5314276559012311:126",
+      "sound_start": 0.248,
+      "sound_end": 312.88,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 53.86476098923457,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 114.81714194161552,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 160.53142765590124,
+          "name": "Breakdown"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 221.4838086082822,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 282.43618956066314,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:0ab92487bd99d727d90c1b333ecf9c5ae38ddff820391eb3af84c01237fb09e3",
+      "bpm": 172.0,
+      "key": "11A",
+      "duration": 296.38,
+      "first_beat": 0.15628761468929042,
+      "grid": "0.15628761468929042:172",
+      "sound_start": 0.142,
+      "sound_end": 296.219,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 44.807450405386966,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 61.551636451898595,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 89.45861319608464,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 111.78419459143348,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 178.76093877748,
+          "name": "Breakdown"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 223.41210156817766,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 256.9004736612009,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 290.3888457542242,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:0f6317cda645b0db076bd3ce77e84ef8612bc02f6db314853403703609a79270",
+      "bpm": 173.0,
+      "key": "7A",
+      "duration": 291.085,
+      "first_beat": 0.11167263846866149,
+      "grid": "-0.5819689800284483:173",
+      "sound_start": 0.085,
+      "sound_end": 290.93,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 39.64924489280392,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 122.8862391124571,
+          "name": "Breakdown"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 133.98450500841085,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 265.77641252286173,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:200fa688171d49f86aea68726adf719cafb7ea428eb069bb6706d6623ca18659",
+      "bpm": 128.0,
+      "key": "7A",
+      "duration": 287.858,
+      "first_beat": 0.07000732421875,
+      "grid": "0.07000732421875:128",
+      "sound_start": 0.08,
+      "sound_end": 286.408,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 30.07000732421875,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 60.07000732421875,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 180.07000732421875,
+          "name": "Breakdown"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 225.07000732421875,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 270.07000732421875,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:231ea80e43780a0b7a04c3f29280bc68ec0dc90edd9b4396b07baeff0d1d67ee",
+      "bpm": 174.0,
+      "key": "5A",
+      "duration": 246.503,
+      "first_beat": 0.30897101040542907,
+      "grid": "-0.035856575801467505:174",
+      "sound_start": 0.075,
+      "sound_end": 246.464,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 31.688281355233016,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 75.82621238971578,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 162.7227641138537,
+          "name": "Breakdown"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 208.24000549316406,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "sha256:2498845a03da28b4341cf911cee6d34087f55b5e502f52965ef1d6bcb37dfb31",
+      "bpm": 130.0,
+      "key": "4A",
+      "duration": 302.997,
+      "first_beat": 0.19999980926513672,
+      "grid": "0.19999980926513672:130",
+      "sound_start": 0.111,
+      "sound_end": 300.658,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 44.50769211695744,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 162.6615382708036,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 177.43076904003436,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 236.50769211695746,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "sha256:24b69e7401984ca5f8d17578d64fe8f26cb98043ce026fca72d45e45585eafcb",
+      "bpm": 134.85760898504103,
+      "key": "1A",
+      "duration": 319.019,
+      "first_beat": 0.39872524736760334,
+      "grid": "0.39872524736760334:134.85760898504103",
+      "sound_start": 0.373,
+      "sound_end": 316.595,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 14.635964172558502,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 57.3476809481312,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 114.2966366488948,
+          "name": "Build"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 142.7711144992766,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 199.72007020004017,
+          "name": "Chorus"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 242.43178697561288,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 299.3807426763765,
+          "name": "Outro"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "pair-01-00",
+      "out": "sha256:05d464a42eb1ee8f5462df40a1337e0e40a10d12fd4843d8828d62689784a8fd",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 282.43618956066314,
+        "end": 305.29333241780597,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-02-00",
+      "out": "sha256:0ab92487bd99d727d90c1b333ecf9c5ae38ddff820391eb3af84c01237fb09e3",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 256.9004736612009,
+        "end": 295.97024110306137,
+        "swap": 290.3888457542242,
+        "from": "phrase"
+      }
+    },
+    {
+      "name": "pair-03-00",
+      "out": "sha256:0f6317cda645b0db076bd3ce77e84ef8612bc02f6db314853403703609a79270",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 265.77641252286173,
+        "end": 287.9729443147693,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-04-00",
+      "out": "sha256:200fa688171d49f86aea68726adf719cafb7ea428eb069bb6706d6623ca18659",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 270.07000732421875,
+        "end": 285.07000732421875,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-05-00",
+      "out": "sha256:231ea80e43780a0b7a04c3f29280bc68ec0dc90edd9b4396b07baeff0d1d67ee",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 208.24000549316406,
+        "end": 241.34345376902613,
+        "from": "phrase"
+      }
+    },
+    {
+      "name": "pair-06-00",
+      "out": "sha256:2498845a03da28b4341cf911cee6d34087f55b5e502f52965ef1d6bcb37dfb31",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 236.50769211695746,
+        "end": 295.5846151938805,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-07-00",
+      "out": "sha256:24b69e7401984ca5f8d17578d64fe8f26cb98043ce026fca72d45e45585eafcb",
+      "inc": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "in_point": 0.8127856645427753,
+      "plan": {
+        "start": 299.3807426763765,
+        "end": 313.6179816015674,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-00-01",
+      "out": "sha256:02d11eb015b9afcc08436e11d40dabce84a7901cb2c7308b2b0aea634d4dc2bc",
+      "inc": "sha256:05d464a42eb1ee8f5462df40a1337e0e40a10d12fd4843d8828d62689784a8fd",
+      "in_point": 0.5314276559012311,
+      "plan": {
+        "start": 520.1570479596247,
+        "end": 543.7636053366738,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "pair-02-01",
+      "out": "sha256:0ab92487bd99d727d90c1b333ecf9c5ae38ddff820391eb3af84c01237fb09e3",
+      "inc": "sha256:05d464a42eb1ee8f5462df40a1337e0e40a10d12fd4843d8828d62689784a8fd",
+      "in_point": 0.5314276559012311,
+      "plan": {
+        "start": 256.9004736612009,
+        "end": 295.97024110306137,
+        "swap": 290.3888457542242,
+        "from": "phrase"
+      }
+    },
+    {
+      "name": "pair-03-01",
+      "out": "sha256:0f6317cda645b0db076bd3ce77e84ef8612bc02f6db314853403703609a79270",
+      "inc": "sha256:05d464a42eb1ee8f5462df40a1337e0e40a10d12fd4843d8828d62689784a8fd",
+      "in_point": 0.5314276559012311,
+      "plan": {
+        "start": 265.77641252286173,
+        "end": 287.9729443147693,
+        "from": "outro"
+      }
+    }
+  ]
+}
