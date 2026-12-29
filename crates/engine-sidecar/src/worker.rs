@@ -5,8 +5,8 @@ use autodj_protocol::TrackFeatures;
 use opendj_engine::Track;
 use opendj_engine::track::Marker;
 
-use crate::analysis;
 use crate::import::{self, ResolvedImport};
+use autodj_engine_sidecar::pipeline;
 
 pub enum WorkerTask {
     Import { request_id: u64, paths: Vec<String> },
@@ -75,7 +75,7 @@ fn run(tasks: Receiver<WorkerTask>, events: Sender<WorkerEvent>) {
             }
             WorkerTask::Analyse { track } => {
                 let track_id = track.id;
-                let result = analysis::analyse_track(&track, |progress| {
+                let result = pipeline::analyse_track(&track, |progress| {
                     let _ = events.send(WorkerEvent::Progress { track_id, progress });
                 });
                 let sent = match result {

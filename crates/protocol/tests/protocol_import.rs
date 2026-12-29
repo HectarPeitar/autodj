@@ -1,18 +1,7 @@
-use std::fs;
-use std::path::PathBuf;
-
 use autodj_protocol::{IMPORT_METHOD, ImportRequest, ImportResponse, ImportedTrack, Message};
 
-fn fixture_lines(name: &str) -> Vec<String> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/protocol")
-        .join(name);
-    fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("read fixture {name}: {error}"))
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
+mod common;
+use common::fixture_lines;
 
 #[test]
 fn import_request_fixture_matches_typed_params() {

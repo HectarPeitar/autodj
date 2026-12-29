@@ -7,6 +7,8 @@
 
 use autodj_protocol::{ArmMode, MixPlan, MixPlanStart, PhraseFeatures, TrackFeatures};
 
+use crate::mix_plan::phrase_at;
+
 /// Default fade used when no phrase plan is armed.
 pub const DEFAULT_FADE_SECONDS: f64 = 2.0;
 /// Minimum outgoing position change between progress events.
@@ -131,6 +133,19 @@ fn fallback(outgoing_duration: f64, warning: String) -> ResolvedArm {
     }
 }
 
+/// Message for one or more tracks without stored analysis, shared by the
+/// mix-plan query and arm/next resolution.
+pub fn unanalysed_message(track_ids: &[usize]) -> Option<String> {
+    match track_ids {
+        [] => None,
+        [track_id] => Some(format!("track {track_id} has not been analysed")),
+        ids => {
+            let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
+            Some(format!("tracks {} have not been analysed", ids.join(", ")))
+        }
+    }
+}
+
 fn missing_analysis_message(context: &ArmContext) -> Option<String> {
     let mut missing = Vec::new();
     if !context.outgoing_analysed {
@@ -139,14 +154,7 @@ fn missing_analysis_message(context: &ArmContext) -> Option<String> {
     if !context.incoming_analysed && context.incoming_track_id != context.outgoing_track_id {
         missing.push(context.incoming_track_id);
     }
-    match missing.as_slice() {
-        [] => None,
-        [track_id] => Some(format!("track {track_id} has not been analysed")),
-        ids => {
-            let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
-            Some(format!("tracks {} have not been analysed", ids.join(", ")))
-        }
-    }
+    unanalysed_message(&missing)
 }
 
 /// Resolves a Next request at `position` to a fresh transition. The chosen
@@ -262,17 +270,9 @@ fn next_phrase_plan(
         swap: swap_point(phrases, start, end),
         from,
         in_point: pair.in_point,
-        from_phrase: phrase_at(phrases, start),
+        from_phrase: phrase_at(phrases, start, PLAN_TOLERANCE_SECONDS),
         to_phrase: pair.to_phrase.clone(),
     })
-}
-
-fn phrase_at(phrases: &[PhraseFeatures], seconds: f64) -> Option<PhraseFeatures> {
-    phrases
-        .iter()
-        .filter(|phrase| phrase.start <= seconds + PLAN_TOLERANCE_SECONDS)
-        .max_by(|a, b| a.start.total_cmp(&b.start))
-        .cloned()
 }
 
 fn swap_point(phrases: &[PhraseFeatures], start: f64, end: f64) -> Option<f64> {

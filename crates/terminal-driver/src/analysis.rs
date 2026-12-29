@@ -37,9 +37,8 @@ impl AnalysisEvent {
     }
 }
 
-/// The analysis request's response and every analysis event received until each queued track finished or failed.
+/// Every analysis event received until each queued track finished or failed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnalysisRun {
-    pub queued: Vec<usize>,
     pub events: Vec<AnalysisEvent>,
 }

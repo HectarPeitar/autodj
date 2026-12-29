@@ -1,305 +1,20 @@
-use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::process::{ChildStdin, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     AUDIO_ERROR_EVENT, IMPORT_METHOD, ImportRequest, ImportResponse, Message, NEXT_METHOD,
-    PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD,
-    PlayRequest, PlayResponse, PlaybackPositionEvent, PlaybackStateEvent, PreloadResponse,
-    RESUME_METHOD, Response, SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
-    TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT,
-    TransitionFinishedEvent, TransitionProgressEvent, TransportState,
+    PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT, PlayRequest, PlayResponse,
+    PlaybackPositionEvent, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, SEEK_METHOD,
+    STOP_METHOD, SeekRequest, SeekResponse, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
+    TRANSITION_PROGRESS_EVENT, TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
 use autodj_protocol::{ArmMode, ArmResponse};
 
-const ENGINE_SENDER: &str = "autodj-engine-sidecar";
-
-struct TempDir {
-    path: PathBuf,
-}
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "autodj-engine-playback-{name}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create temp dir");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-fn write_wav(path: &Path, seconds: f64) {
-    let samples = vec![0i16; (44_100.0 * seconds) as usize];
-    let data_len = (samples.len() * 2) as u32;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&44_100u32.to_le_bytes());
-    bytes.extend_from_slice(&(44_100u32 * 2).to_le_bytes());
-    bytes.extend_from_slice(&2u16.to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data_len.to_le_bytes());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
-    fs::write(path, bytes).expect("write wav");
-}
-
-struct EngineProcess {
-    child: Child,
-    stdin: ChildStdin,
-    messages: Receiver<Message>,
-    events: VecDeque<Message>,
-    stderr: Option<std::process::ChildStderr>,
-}
-
-struct EngineOutput {
-    status: std::process::ExitStatus,
-    stderr: String,
-}
-
-impl EngineProcess {
-    fn spawn(root: &Path) -> Self {
-        let library = root.join("library.sqlite");
-        let home = root.join("home");
-        fs::create_dir_all(&home).expect("create home");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_autodj-engine-sidecar"))
-            .env("AUTODJ_LIBRARY_PATH", &library)
-            .env("OPENDJ_NO_AUDIO", "1")
-            .env("HOME", &home)
-            .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("XDG_CACHE_HOME", root.join("cache"))
-            .env_remove("OPENDJ_CONFIG")
-            .env_remove("OPENDJ_MUSIC")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn engine sidecar");
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let stderr = child.stderr.take();
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut stdout = stdout;
-            loop {
-                let mut line = String::new();
-                match stdout.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => match Message::from_json_line(&line) {
-                        Ok(message) => {
-                            if tx.send(message).is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            panic!("engine emitted invalid protocol line {line:?}: {error}")
-                        }
-                    },
-                }
-            }
-        });
-        let mut engine = Self {
-            child,
-            stdin,
-            messages: rx,
-            events: VecDeque::new(),
-            stderr,
-        };
-        engine.complete_handshake();
-        engine
-    }
-
-    fn complete_handshake(&mut self) {
-        match self.receive_timeout(Duration::from_secs(5)) {
-            Message::Handshake(handshake) => {
-                assert_eq!(handshake.sender.name, ENGINE_SENDER);
-            }
-            other => panic!("expected engine handshake, got {other:?}"),
-        }
-        self.send(&Message::handshake("test-client", "0.1.0"));
-    }
-
-    fn send(&mut self, message: &Message) {
-        self.stdin
-            .write_all(message.to_json_line().as_bytes())
-            .expect("write stdin");
-        self.stdin.flush().expect("flush stdin");
-    }
-
-    fn receive_timeout(&mut self, timeout: Duration) -> Message {
-        match self.messages.recv_timeout(timeout) {
-            Ok(message) => message,
-            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for engine message"),
-            Err(RecvTimeoutError::Disconnected) => {
-                panic!("engine closed stdout before sending a message")
-            }
-        }
-    }
-
-    fn next_event(&mut self, timeout: Duration) -> Option<Message> {
-        if let Some(event) = self.events.pop_front() {
-            return Some(event);
-        }
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return None;
-            }
-            match self.messages.recv_timeout(left) {
-                Ok(message @ Message::Event(_)) => return Some(message),
-                Ok(message) => {
-                    self.events.push_back(message);
-                }
-                Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => return None,
-            }
-        }
-    }
-
-    fn wait_for_event(
-        &mut self,
-        timeout: Duration,
-        predicate: impl Fn(&Message) -> bool,
-    ) -> Message {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for matching event");
-            let message = self
-                .next_event(left)
-                .unwrap_or_else(|| panic!("timed out waiting for matching event"));
-            if predicate(&message) {
-                return message;
-            }
-        }
-    }
-
-    fn request(&mut self, id: u64, method: &str, params: serde_json::Value) -> Response {
-        self.send(&Message::request(id, method, params));
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for response {id}");
-            let message = self
-                .messages
-                .recv_timeout(left)
-                .unwrap_or_else(|error| panic!("waiting for response {id}: {error}"));
-            match message {
-                Message::Response(response) => {
-                    assert_eq!(response.id, id, "response id mismatch");
-                    return response;
-                }
-                event @ Message::Event(_) => self.events.push_back(event),
-                other => panic!("unexpected message while waiting for response: {other:?}"),
-            }
-        }
-    }
-
-    fn import(&mut self, id: u64, paths: &[&Path]) -> ImportResponse {
-        let params = serde_json::to_value(ImportRequest {
-            paths: paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect(),
-        })
-        .expect("encode import params");
-        let response = self.request(id, IMPORT_METHOD, params);
-        assert!(
-            response.error.is_none(),
-            "import error: {:?}",
-            response.error
-        );
-        serde_json::from_value(response.ok.expect("ok payload")).expect("import response")
-    }
-
-    fn play(&mut self, id: u64, track_id: usize) -> Response {
-        let params = serde_json::to_value(PlayRequest { track_id }).expect("encode play");
-        self.request(id, PLAY_METHOD, params)
-    }
-
-    fn preload(&mut self, id: u64, track_id: usize) -> Response {
-        let params = serde_json::to_value(PlayRequest { track_id }).expect("encode preload");
-        self.request(id, PRELOAD_METHOD, params)
-    }
-
-    fn wait_for_state(
-        &mut self,
-        timeout: Duration,
-        predicate: impl Fn(&PlaybackStateEvent) -> bool,
-    ) -> PlaybackStateEvent {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "timed out waiting for playback state");
-            let message = self.next_event(left).expect("timed out waiting for state");
-            if let Message::Event(event) = &message
-                && event.event == PLAYBACK_STATE_EVENT
-            {
-                let state: PlaybackStateEvent =
-                    serde_json::from_value(event.data.clone()).expect("state payload");
-                if predicate(&state) {
-                    return state;
-                }
-            }
-        }
-    }
-
-    fn finish(mut self) -> EngineOutput {
-        drop(self.stdin);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            match self.child.try_wait().expect("try wait") {
-                Some(status) => {
-                    let mut stderr = String::new();
-                    if let Some(mut pipe) = self.stderr.take() {
-                        use std::io::Read;
-                        pipe.read_to_string(&mut stderr).expect("read stderr");
-                    }
-                    return EngineOutput { status, stderr };
-                }
-                None if Instant::now() >= deadline => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    panic!("engine did not exit within 10 s");
-                }
-                None => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    }
-}
-
-fn ok_payload<T: serde::de::DeserializeOwned>(response: Response) -> T {
-    assert!(
-        response.error.is_none(),
-        "unexpected error: {:?}",
-        response.error
-    );
-    serde_json::from_value(response.ok.expect("ok payload")).expect("response payload")
-}
+mod common;
+use common::*;
 
 #[test]
 fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
@@ -310,7 +25,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     write_wav(&track_a, 8.0);
     write_wav(&track_b, 8.0);
     let mut engine = EngineProcess::spawn(root);
-    let imported = engine.import(1, &[&track_a, &track_b]);
+    let imported = engine.import_ok(1, &[&track_a, &track_b]);
     assert_eq!(imported.tracks.len(), 2);
     let (a, b) = (imported.tracks[0].track_id, imported.tracks[1].track_id);
 
@@ -420,7 +135,7 @@ fn preload_does_not_interrupt_current_playback() {
     write_wav(&track_a, 8.0);
     write_wav(&track_b, 8.0);
     let mut engine = EngineProcess::spawn(root);
-    let imported = engine.import(1, &[&track_a, &track_b]);
+    let imported = engine.import_ok(1, &[&track_a, &track_b]);
     let (a, b) = (imported.tracks[0].track_id, imported.tracks[1].track_id);
     let _: PlayResponse = ok_payload(engine.play(2, a));
     engine.wait_for_state(Duration::from_secs(5), |s| {
@@ -460,7 +175,7 @@ fn closing_stdin_fades_quickly_logs_reason_and_exits_cleanly() {
     let track_a = root.join("a.wav");
     write_wav(&track_a, 8.0);
     let mut engine = EngineProcess::spawn(root);
-    let imported = engine.import(1, &[&track_a]);
+    let imported = engine.import_ok(1, &[&track_a]);
     let a = imported.tracks[0].track_id;
     let _: PlayResponse = ok_payload(engine.play(2, a));
     engine.wait_for_state(Duration::from_secs(5), |s| {
@@ -507,7 +222,7 @@ fn failed_track_load_returns_error_and_reports_audio_error() {
     let track_a = root.join("a.wav");
     write_wav(&track_a, 8.0);
     let mut engine = EngineProcess::spawn(root);
-    let imported = engine.import(1, &[&track_a]);
+    let imported = engine.import_ok(1, &[&track_a]);
     let a = imported.tracks[0].track_id;
     fs::remove_file(&track_a).expect("remove imported track");
     let response = engine.play(2, a);
@@ -531,7 +246,7 @@ fn track_finished_event_marks_transport_stopped() {
     let track_a = root.join("short.wav");
     write_wav(&track_a, 0.8);
     let mut engine = EngineProcess::spawn(root);
-    let imported = engine.import(1, &[&track_a]);
+    let imported = engine.import_ok(1, &[&track_a]);
     let a = imported.tracks[0].track_id;
     let _: PlayResponse = ok_payload(engine.play(2, a));
     let finished = engine.wait_for_event(Duration::from_secs(5), |message| {

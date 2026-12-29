@@ -1,6 +1,3 @@
-use std::fs;
-use std::path::PathBuf;
-
 use autodj_protocol::{
     AUDIO_ERROR_EVENT, AudioErrorEvent, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
     PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse,
@@ -11,14 +8,15 @@ use autodj_protocol::{
 };
 use serde_json::Value;
 
+mod common;
+use common::fixture_lines;
+
 fn playback_fixtures() -> Vec<(Value, Message)> {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/protocol/playback.jsonl");
-    let text = fs::read_to_string(path).expect("read playback fixtures");
-    text.lines()
+    fixture_lines("playback.jsonl")
+        .into_iter()
         .map(|line| {
-            let value: Value = serde_json::from_str(line).expect("fixture is JSON");
-            let message = Message::from_json_line(line).expect("fixture is a protocol message");
+            let value: Value = serde_json::from_str(&line).expect("fixture is JSON");
+            let message = Message::from_json_line(&line).expect("fixture is a protocol message");
             (value, message)
         })
         .collect()

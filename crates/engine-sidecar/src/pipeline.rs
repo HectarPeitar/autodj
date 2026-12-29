@@ -1,3 +1,5 @@
+//! openDJ-aligned analysis pipeline shared by the Engine worker and tools.
+
 use std::sync::Arc;
 
 use autodj_protocol::{
@@ -5,14 +7,16 @@ use autodj_protocol::{
 };
 use opendj_app_core::automix_phrases;
 use opendj_engine::BeatGrid;
-use opendj_engine::analysis::{Analyser, TempoHint};
+use opendj_engine::analysis::{Analyser, Analysis, TempoHint};
 use opendj_engine::beatphase;
+use opendj_engine::cache;
 use opendj_engine::decode::Decoder;
+use opendj_engine::loader;
 use opendj_engine::phrases::{self, Phrase};
-use opendj_engine::track::{Marker, MarkerKind, Source, Track};
+use opendj_engine::track::{Marker, MarkerKind, Source, Track, Waveform};
 
 /// Waveform peak threshold openDJ uses to find where a track's sound starts and ends.
-const SILENCE: u8 = 8;
+pub const SILENCE: u8 = 8;
 
 pub struct AnalysedTrack {
     pub track: Track,
@@ -35,7 +39,8 @@ impl<F: FnMut(f64)> Progress<F> {
     }
 }
 
-/// Decodes and analyses one Library track on the worker thread, reporting progress from 0 to 1.
+/// Decodes and analyses one Library track like openDJ's `loader::analyse_file`
+/// (without a stale cache), reporting progress from 0 to 1.
 pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedTrack, String> {
     let Source::File(path) = &track.source else {
         return Err("not a file".into());
@@ -43,32 +48,25 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
     let mut progress = Progress { report, last: -1.0 };
     progress.set(0.0);
 
-    let detected_key = key_is_detected(track);
     let hint = TempoHint {
         bpm: (track.bpm > 0.0 && !track.info.grid_analysed).then_some(track.bpm),
         genre: track.genre.clone(),
         mode: track.info.grid_mode(),
     };
     let decoder = Decoder::open(path)?;
-    let expected_seconds = decoder
-        .seconds()
-        .or_else(|| (track.duration > 0.0).then_some(track.duration))
-        .unwrap_or(300.0);
     let mut analyser: Option<Analyser> = None;
     let mut fed = 0usize;
-    let mut expected_frames = 0usize;
     let audio = decoder.run(|audio| {
         if analyser.is_none() {
-            let rate = audio.sample_rate.max(1);
-            expected_frames = ((expected_seconds * f64::from(rate)).round() as usize).max(1);
-            analyser = Some(Analyser::new(rate, expected_frames));
+            analyser = Some(Analyser::new(audio.sample_rate, audio.len()));
         }
         let a = analyser.as_mut().expect("analyser initialized");
         for chunk in audio.decoded_chunks().skip(fed) {
             a.feed(chunk);
             fed += 1;
         }
-        progress.set(audio.decoded() as f64 / expected_frames as f64 * 0.9);
+        let total = audio.len().max(1) as f64;
+        progress.set(audio.decoded() as f64 / total * 0.9);
         true
     })?;
     if let Some(a) = analyser.as_mut() {
@@ -79,6 +77,7 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
     let mut analysis = analyser
         .ok_or_else(|| "no audio decoded".to_string())?
         .finish(hint);
+    // Same quiet-pickup move as openDJ's start_after_quiet_pickup.
     if let Some(start) = beatphase::standard_pickup(&audio, &analysis.grid) {
         let bpm = analysis.grid.bpm_at(start);
         let meter = analysis.grid.beats_per_bar();
@@ -88,78 +87,65 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
         analysis.bpm = bpm;
         analysis.first_beat = start;
     }
+    progress.set(0.9);
+    cache::store(path, &analysis);
+
+    // Hand the post-processing (Beat This!, key changes, phrases, grid/key
+    // markers) to openDJ's loader so the Engine's features stay comparable
+    // to openDJ's own analysis of the same file.
+    let imported_phrases = phrases::imported(track);
+    let mut updated = loader::analyse_file(track, false)?;
+    updated.waveform = Arc::new(analysis.waveform.clone());
     progress.set(0.95);
 
-    let mut updated = track.clone();
-    match analysis.key {
-        Some(key) if detected_key => {
-            updated.info.key_detected = Some(true);
-            updated.key = key.camelot();
-        }
-        _ => {
-            if !track.key.is_empty() && updated.info.key_detected.is_none() {
-                updated.info.key_detected = Some(detected_key);
-            }
-        }
-    }
-    if let Some(energy) = &analysis.energy {
-        updated.info.energy = Some(energy.score);
-        updated.info.loudness_range = energy.range;
-    }
-    if let Some(loudness) = analysis.loudness {
-        updated.info.lufs = Some(loudness.lufs);
-    }
-    let grid_replaceable =
-        !track.info.grid_locked && (!track.info.fixed_grid || track.info.grid_analysed);
-    if grid_replaceable {
-        if !analysis.grid.is_empty() {
-            updated.set_grid(analysis.grid.clone());
-        } else {
-            updated.bpm = analysis.bpm;
-            updated.first_beat = analysis.first_beat;
-        }
-        updated.info.grid_unsure = analysis.grid_unsure;
-        updated.info.grid_from = "analysis".into();
-    }
-    updated.duration = audio.duration();
-    let energy_rating = analysis.energy.as_ref().map(|energy| energy.rating());
-    let energy_score = analysis
-        .energy
-        .as_ref()
-        .map(|energy| f64::from(energy.score));
-    let energy_curve = analysis
-        .energy
-        .as_ref()
-        .map(|energy| energy.curve.clone())
-        .unwrap_or_default();
-    updated.waveform = Arc::new(analysis.waveform);
-
-    let sound_start = sound_start(&updated).unwrap_or(0.0);
-    let sound_end = sound_end(&updated);
-    let imported_phrases = phrases::imported(&updated);
-    let detected_phrases = if imported_phrases {
-        Vec::new()
-    } else {
-        phrases::detect(&updated)
-    };
     let phrase_markers = if imported_phrases {
         Vec::new()
     } else {
-        let markers = phrases::to_markers(&detected_phrases, updated.duration);
-        updated.info.markers = phrases::with_phrases(&updated.info.markers, markers.clone());
-        markers
+        updated
+            .info
+            .markers
+            .iter()
+            .filter(|marker| marker.kind == MarkerKind::Phrase && marker.detected)
+            .cloned()
+            .collect()
     };
-    updated
-        .info
-        .markers
-        .retain(|marker| marker.kind != MarkerKind::Key);
+    let features = features_from(&updated, &analysis);
+    updated.waveform = Arc::default();
+    progress.set(1.0);
+    Ok(AnalysedTrack {
+        track: updated,
+        phrase_markers,
+        features,
+    })
+}
 
+/// Fresh openDJ analysis for fixture recording, with the full-detail waveform.
+pub fn analyse_fresh(track: &Track) -> Result<(Track, Analysis), String> {
+    let Source::File(path) = &track.source else {
+        return Err("not a file".into());
+    };
+    let analysed = loader::analyse_file(track, true)?;
+    let mut analysis =
+        cache::load(path).ok_or_else(|| format!("{}: no cached analysis", path.display()))?;
+    cache::restore_file_waveform_detail(&mut analysis, path)?;
+    Ok((analysed, analysis))
+}
+
+fn features_from(track: &Track, analysis: &Analysis) -> TrackFeatures {
+    let sound_start = sound_start(&analysis.waveform);
+    let sound_end = sound_end(&analysis.waveform, track.duration);
+    let imported_phrases = phrases::imported(track);
+    let detected_phrases: Vec<Phrase> = if imported_phrases {
+        Vec::new()
+    } else {
+        phrases::detect(track)
+    };
     let phrases_for_points: Vec<Phrase> = if imported_phrases {
-        automix_phrases::of(&updated)
+        automix_phrases::of(track)
     } else {
         detected_phrases.clone()
     };
-    let mix_in = automix_phrases::in_point(&updated, &phrases_for_points, sound_start);
+    let mix_in = automix_phrases::in_point(track, &phrases_for_points, sound_start);
     let phrase_features = if !detected_phrases.is_empty() {
         detected_phrases
             .iter()
@@ -168,26 +154,26 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
                 start: phrase.start,
                 end: detected_phrases
                     .get(index + 1)
-                    .map_or(updated.duration, |next| next.start),
+                    .map_or(track.duration, |next| next.start),
                 kind: phrase.kind.name().to_string(),
                 energy: phrase.energy,
             })
             .collect()
     } else {
-        updated
+        track
             .info
             .markers
             .iter()
             .filter(|marker| marker.kind == MarkerKind::Phrase)
             .map(|marker| PhraseFeatures {
                 start: marker.seconds,
-                end: marker.end.unwrap_or(updated.duration),
+                end: marker.end.unwrap_or(track.duration),
                 kind: marker.name.clone(),
                 energy: 0,
             })
             .collect()
     };
-    let mut mix_points: Vec<MixPoint> = updated
+    let mut mix_points: Vec<MixPoint> = track
         .info
         .markers
         .iter()
@@ -207,7 +193,7 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
             }),
     );
     mix_points.sort_by(|a, b| a.seconds.total_cmp(&b.seconds));
-    let markers = updated
+    let markers = track
         .info
         .markers
         .iter()
@@ -220,7 +206,7 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
             detected: marker.detected,
         })
         .collect();
-    let grid = updated.beat_grid();
+    let grid = track.beat_grid();
     let beat_grid = BeatGridFeatures {
         markers: grid
             .markers()
@@ -233,14 +219,22 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
         beats_per_bar: grid.beats_per_bar(),
         start: grid.start(),
     };
-    let features = TrackFeatures {
-        track_id: updated.id,
-        bpm: updated.bpm,
-        key: updated.key.clone(),
+    let (energy_rating, energy_score, energy_curve) = match &analysis.energy {
+        Some(energy) => (
+            Some(energy.rating()),
+            Some(f64::from(energy.score)),
+            energy.curve.clone(),
+        ),
+        None => (None, None, Vec::new()),
+    };
+    TrackFeatures {
+        track_id: track.id,
+        bpm: track.bpm,
+        key: track.key.clone(),
         energy_rating,
         energy_score,
         energy_curve,
-        duration: updated.duration,
+        duration: track.duration,
         sound_start,
         sound_end,
         beat_grid,
@@ -248,55 +242,35 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
         markers,
         mix_in,
         mix_points,
-    };
-    updated.waveform = Arc::default();
-    updated.audio = None;
-    progress.set(1.0);
-    Ok(AnalysedTrack {
-        track: updated,
-        phrase_markers,
-        features,
-    })
-}
-
-fn key_is_detected(track: &Track) -> bool {
-    let Source::File(path) = &track.source else {
-        return false;
-    };
-    if track.key.is_empty() {
-        return true;
-    }
-    match track.info.key_detected {
-        Some(detected) => detected,
-        None => opendj_engine::scan::read_key(path).is_empty(),
     }
 }
 
-fn sound_start(track: &Track) -> Option<f64> {
-    let waveform = &track.waveform;
-    let bins = waveform.levels.first()?;
+/// First audible slice of `waveform`, or 0 when there is none.
+pub fn sound_start(waveform: &Waveform) -> f64 {
+    let Some(bins) = waveform.levels.first() else {
+        return 0.0;
+    };
     let rate = waveform.bins_per_second;
     if rate <= 0.0 {
-        return None;
+        return 0.0;
     }
     match bins.iter().position(|bin| bin[3] >= SILENCE) {
-        Some(index) => Some(index as f64 / rate),
-        None if bins.len() as f64 / rate >= track.duration - 0.5 => Some(0.0),
-        None => None,
+        Some(index) => index as f64 / rate,
+        None => 0.0,
     }
 }
 
-fn sound_end(track: &Track) -> f64 {
-    let waveform = &track.waveform;
+/// End of the last audible slice of `waveform`, or `duration`.
+pub fn sound_end(waveform: &Waveform, duration: f64) -> f64 {
     let Some(bins) = waveform.levels.first() else {
-        return track.duration;
+        return duration;
     };
     let rate = waveform.bins_per_second;
-    if rate <= 0.0 || (bins.len() as f64 / rate) < track.duration - 0.5 {
-        return track.duration;
+    if rate <= 0.0 || (bins.len() as f64 / rate) < duration - 0.5 {
+        return duration;
     }
     match bins.iter().rposition(|bin| bin[3] >= SILENCE) {
-        Some(index) => ((index + 1) as f64 / rate).min(track.duration),
-        None => track.duration,
+        Some(index) => ((index + 1) as f64 / rate).min(duration),
+        None => duration,
     }
 }

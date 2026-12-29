@@ -3,15 +3,8 @@ use autodj_protocol::{
     MixPlanStart, PhraseFeatures,
 };
 
-fn mix_plan_fixture_lines() -> Vec<String> {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../fixtures/protocol/mix_plan.jsonl");
-    std::fs::read_to_string(path)
-        .expect("read mix_plan fixture")
-        .lines()
-        .map(str::to_owned)
-        .collect()
-}
+mod common;
+use common::fixture_lines;
 
 #[test]
 fn mix_plan_request_and_planned_response_round_trip() {
@@ -91,7 +84,7 @@ fn mix_plan_fallback_responses_round_trip() {
 
 #[test]
 fn mix_plan_fixture_lines_match_typed_messages() {
-    let lines = mix_plan_fixture_lines();
+    let lines = fixture_lines("mix_plan.jsonl");
     assert_eq!(lines.len(), 4);
     for line in &lines {
         let expected: serde_json::Value =

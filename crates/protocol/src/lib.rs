@@ -149,9 +149,6 @@ pub struct PlayRequest {
     pub track_id: usize,
 }
 
-/// Parameters of a [`PRELOAD_METHOD`] request.
-pub type PreloadRequest = PlayRequest;
-
 /// Payload of a successful [`PLAY_METHOD`] response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayResponse {
