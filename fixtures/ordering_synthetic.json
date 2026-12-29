@@ -1,0 +1,190 @@
+{
+  "format_version": 1,
+  "tracks": [
+    {
+      "id": "synthetic:a",
+      "bpm": 128.0,
+      "key": "8A",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:b",
+      "bpm": 124.0,
+      "key": "9A",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:c",
+      "bpm": 122.0,
+      "key": "7A",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:d",
+      "bpm": 130.0,
+      "key": "10B",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:e",
+      "bpm": 126.0,
+      "key": "8B",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:f",
+      "bpm": 0.0,
+      "key": "11A",
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:g",
+      "bpm": 125.0,
+      "duration": 300.0
+    },
+    {
+      "id": "synthetic:h",
+      "bpm": 125.0,
+      "key": "1A",
+      "duration": 300.0
+    }
+  ],
+  "cases": [
+    {
+      "name": "all-six-orders",
+      "fixed": 0,
+      "mixing": "harmonic",
+      "shuffle_seed": 123456789,
+      "orders": {
+        "BPM high to low": [
+          "synthetic:d",
+          "synthetic:a",
+          "synthetic:e",
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:b",
+          "synthetic:c",
+          "synthetic:f"
+        ],
+        "BPM low to high": [
+          "synthetic:c",
+          "synthetic:b",
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:e",
+          "synthetic:a",
+          "synthetic:d",
+          "synthetic:f"
+        ],
+        "Harmonic path": [
+          "synthetic:a",
+          "synthetic:c",
+          "synthetic:b",
+          "synthetic:e",
+          "synthetic:d",
+          "synthetic:f",
+          "synthetic:h",
+          "synthetic:g"
+        ],
+        "Reverse": [
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:f",
+          "synthetic:e",
+          "synthetic:d",
+          "synthetic:c",
+          "synthetic:b",
+          "synthetic:a"
+        ],
+        "Shuffle": [
+          "synthetic:h",
+          "synthetic:c",
+          "synthetic:b",
+          "synthetic:a",
+          "synthetic:g",
+          "synthetic:d",
+          "synthetic:f",
+          "synthetic:e"
+        ],
+        "Smooth flow": [
+          "synthetic:a",
+          "synthetic:e",
+          "synthetic:c",
+          "synthetic:b",
+          "synthetic:g",
+          "synthetic:h",
+          "synthetic:d",
+          "synthetic:f"
+        ]
+      }
+    },
+    {
+      "name": "fixed-prefix",
+      "fixed": 2,
+      "mixing": "fuzzy",
+      "shuffle_seed": 987654321,
+      "orders": {
+        "BPM high to low": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:d",
+          "synthetic:e",
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:c",
+          "synthetic:f"
+        ],
+        "BPM low to high": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:c",
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:e",
+          "synthetic:d",
+          "synthetic:f"
+        ],
+        "Harmonic path": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:c",
+          "synthetic:e",
+          "synthetic:d",
+          "synthetic:f",
+          "synthetic:h",
+          "synthetic:g"
+        ],
+        "Reverse": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:h",
+          "synthetic:g",
+          "synthetic:f",
+          "synthetic:e",
+          "synthetic:d",
+          "synthetic:c"
+        ],
+        "Shuffle": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:f",
+          "synthetic:c",
+          "synthetic:g",
+          "synthetic:h",
+          "synthetic:d",
+          "synthetic:e"
+        ],
+        "Smooth flow": [
+          "synthetic:a",
+          "synthetic:b",
+          "synthetic:e",
+          "synthetic:c",
+          "synthetic:g",
+          "synthetic:h",
+          "synthetic:d",
+          "synthetic:f"
+        ]
+      }
+    }
+  ]
+}

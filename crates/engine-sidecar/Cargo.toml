@@ -12,3 +12,4 @@ opendj-app-core = { workspace = true }
 opendj-control = { workspace = true }
 opendj-engine = { workspace = true }
 opendj-library = { workspace = true }
+sha2 = "0.10"

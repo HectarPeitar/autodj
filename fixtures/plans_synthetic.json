@@ -1,0 +1,421 @@
+{
+  "format_version": 1,
+  "tracks": [
+    {
+      "id": "synthetic:out-outro",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 160.0,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:out-long-outro",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 128.0,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:out-phrase-only",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 144.0,
+          "name": "Chorus"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:out-no-plan",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 184.0,
+          "name": "Outro"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:out-fade",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 160.0,
+          "name": "Outro"
+        },
+        {
+          "kind": "automix",
+          "seconds": 170.0,
+          "name": "fadeStart"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:out-swap",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 128.0,
+          "name": "Outro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 144.0,
+          "name": "Breakdown"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-intro16",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-intro8",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 16.0,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-intro4",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 8.0,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-intro40",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 80.0,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-no-phrases",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0
+    },
+    {
+      "id": "synthetic:inc-realstart",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "sound_start": 0.3,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        },
+        {
+          "kind": "automix",
+          "seconds": 4.0,
+          "name": "realStart"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-pickup",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "first_beat": 0.75,
+      "grid": "start:0.75 0.75:120",
+      "sound_start": 0.1,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        }
+      ]
+    },
+    {
+      "id": "synthetic:inc-barline",
+      "bpm": 120.0,
+      "key": "8A",
+      "duration": 192.0,
+      "sound_start": 9.1,
+      "markers": [
+        {
+          "kind": "phrase",
+          "seconds": 0.0,
+          "name": "Intro"
+        },
+        {
+          "kind": "phrase",
+          "seconds": 32.0,
+          "name": "Drop"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "outro-into-intro-16-bars",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-intro16",
+      "in_point": 0.0,
+      "plan": {
+        "start": 160.0,
+        "end": 192.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "short-intro-8-bars",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-intro8",
+      "in_point": 0.0,
+      "plan": {
+        "start": 160.0,
+        "end": 176.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "short-intro-4-bars-still-8",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-intro4",
+      "in_point": 0.0,
+      "plan": {
+        "start": 160.0,
+        "end": 176.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "long-intro-capped-at-32-bars",
+      "out": "synthetic:out-long-outro",
+      "inc": "synthetic:inc-intro40",
+      "in_point": 0.0,
+      "plan": {
+        "start": 128.0,
+        "end": 192.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "phrase-start-without-outro",
+      "out": "synthetic:out-phrase-only",
+      "inc": "synthetic:inc-no-phrases",
+      "in_point": 0.0,
+      "plan": {
+        "start": 144.0,
+        "end": 192.0,
+        "from": "phrase"
+      }
+    },
+    {
+      "name": "no-fitting-phrase",
+      "out": "synthetic:out-no-plan",
+      "inc": "synthetic:inc-no-phrases",
+      "in_point": 0.0,
+      "plan": null
+    },
+    {
+      "name": "imported-fade-start-wins",
+      "out": "synthetic:out-fade",
+      "inc": "synthetic:inc-intro16",
+      "in_point": 0.0,
+      "plan": {
+        "start": 170.0,
+        "end": 192.0,
+        "from": "imported"
+      }
+    },
+    {
+      "name": "paired-saved-mix-wins",
+      "out": "synthetic:out-fade",
+      "inc": "synthetic:inc-intro16",
+      "paired": {
+        "out_seconds": 128.0,
+        "in_seconds": 32.0,
+        "bars": 12.0
+      },
+      "in_point": 0.0,
+      "plan": {
+        "start": 128.0,
+        "end": 152.0,
+        "from": "paired"
+      }
+    },
+    {
+      "name": "bass-swap-on-mid-phrase-change",
+      "out": "synthetic:out-swap",
+      "inc": "synthetic:inc-intro16",
+      "in_point": 0.0,
+      "plan": {
+        "start": 128.0,
+        "end": 160.0,
+        "swap": 144.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "incoming-real-start-point",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-realstart",
+      "in_point": 4.0,
+      "plan": {
+        "start": 160.0,
+        "end": 184.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "incoming-pickup-cues-on-bar-one",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-pickup",
+      "in_point": 0.75,
+      "plan": {
+        "start": 160.0,
+        "end": 192.0,
+        "from": "outro"
+      }
+    },
+    {
+      "name": "incoming-cues-on-bar-line",
+      "out": "synthetic:out-outro",
+      "inc": "synthetic:inc-barline",
+      "in_point": 8.0,
+      "plan": {
+        "start": 160.0,
+        "end": 184.0,
+        "from": "outro"
+      }
+    }
+  ]
+}
