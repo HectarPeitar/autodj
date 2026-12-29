@@ -1,0 +1,164 @@
+use autodj_protocol::{
+    ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
+    AnalyseRequest, AnalyseResponse, AnalysisFailure, AnalysisProgress, BeatGridFeatures,
+    BeatMarker, MarkerFeatures, Message, MixPoint, PhraseFeatures, TRACK_FEATURES_METHOD,
+    TrackFeatures, TrackFeaturesRequest,
+};
+
+fn sample_features() -> TrackFeatures {
+    TrackFeatures {
+        track_id: 1_000_000,
+        bpm: 120.0,
+        key: "8B".into(),
+        energy_rating: Some(6),
+        energy_score: Some(0.55),
+        energy_curve: vec![4, 5, 6, 6, 5],
+        duration: 40.0,
+        sound_start: 0.5,
+        sound_end: 39.5,
+        beat_grid: BeatGridFeatures {
+            markers: vec![BeatMarker {
+                seconds: 0.5,
+                bpm: 120.0,
+            }],
+            beats_per_bar: 4.0,
+            start: None,
+        },
+        phrases: vec![PhraseFeatures {
+            start: 0.5,
+            end: 16.5,
+            kind: "Intro".into(),
+            energy: 3,
+        }],
+        markers: vec![MarkerFeatures {
+            kind: "phrase".into(),
+            seconds: 0.5,
+            end: Some(16.5),
+            name: "Intro".into(),
+            color: None,
+            detected: true,
+        }],
+        mix_in: 0.5,
+        mix_points: vec![MixPoint {
+            name: "Intro".into(),
+            seconds: 0.5,
+        }],
+    }
+}
+
+#[test]
+fn analyse_request_response_and_feature_query_round_trip() {
+    let request = Message::request(
+        7,
+        ANALYSE_METHOD,
+        serde_json::to_value(AnalyseRequest {
+            track_ids: vec![1_000_000, 1_000_001],
+        })
+        .expect("encode analyse params"),
+    );
+    let parsed = Message::from_json_line(&request.to_json_line()).expect("parse analyse request");
+    let Message::Request(parsed) = parsed else {
+        panic!("expected request");
+    };
+    assert_eq!(parsed.method, ANALYSE_METHOD);
+    let params: AnalyseRequest = serde_json::from_value(parsed.params).expect("analyse params");
+    assert_eq!(params.track_ids, [1_000_000, 1_000_001]);
+
+    let accepted = AnalyseResponse {
+        queued: vec![1_000_000, 1_000_001],
+    };
+    assert_eq!(
+        serde_json::to_value(&accepted).expect("encode analyse response"),
+        serde_json::json!({"queued": [1000000, 1000001]})
+    );
+
+    let query = Message::request(
+        8,
+        TRACK_FEATURES_METHOD,
+        serde_json::to_value(TrackFeaturesRequest {
+            track_id: 1_000_000,
+        })
+        .expect("encode query params"),
+    );
+    let Message::Request(query) = Message::from_json_line(&query.to_json_line()).expect("parse")
+    else {
+        panic!("expected request");
+    };
+    assert_eq!(query.method, TRACK_FEATURES_METHOD);
+    assert_eq!(
+        serde_json::from_value::<TrackFeaturesRequest>(query.params)
+            .expect("query params")
+            .track_id,
+        1_000_000
+    );
+}
+
+#[test]
+fn feature_record_and_analysis_events_round_trip() {
+    let features = sample_features();
+    let encoded = serde_json::to_value(&features).expect("encode features");
+    assert_eq!(encoded["track_id"], 1_000_000);
+    assert_eq!(encoded["bpm"], 120.0);
+    assert_eq!(encoded["key"], "8B");
+    assert_eq!(encoded["energy_rating"], 6);
+    assert_eq!(encoded["energy_curve"], serde_json::json!([4, 5, 6, 6, 5]));
+    assert_eq!(encoded["duration"], 40.0);
+    assert_eq!(encoded["sound_start"], 0.5);
+    assert_eq!(encoded["sound_end"], 39.5);
+    assert_eq!(encoded["beat_grid"]["markers"][0]["bpm"], 120.0);
+    assert_eq!(encoded["phrases"][0]["kind"], "Intro");
+    assert_eq!(encoded["markers"][0]["kind"], "phrase");
+    assert_eq!(encoded["mix_points"][0]["seconds"], 0.5);
+    let decoded: TrackFeatures = serde_json::from_value(encoded).expect("decode features");
+    assert_eq!(decoded, features);
+
+    let finished = Message::event(
+        ANALYSIS_FINISHED_EVENT,
+        serde_json::to_value(&features).expect("encode event"),
+    );
+    let Message::Event(event) = Message::from_json_line(&finished.to_json_line()).expect("parse")
+    else {
+        panic!("expected event");
+    };
+    assert_eq!(event.event, ANALYSIS_FINISHED_EVENT);
+    assert_eq!(
+        serde_json::from_value::<TrackFeatures>(event.data).expect("event features"),
+        features
+    );
+
+    let failure = AnalysisFailure {
+        track_id: 1_000_002,
+        code: "analysis_failed".into(),
+        message: "could not decode".into(),
+    };
+    let failed = Message::event(
+        ANALYSIS_FAILED_EVENT,
+        serde_json::to_value(&failure).expect("encode failure"),
+    );
+    let Message::Event(event) = Message::from_json_line(&failed.to_json_line()).expect("parse")
+    else {
+        panic!("expected event");
+    };
+    assert_eq!(event.event, ANALYSIS_FAILED_EVENT);
+    assert_eq!(
+        serde_json::from_value::<AnalysisFailure>(event.data).expect("failure"),
+        failure
+    );
+}
+
+#[test]
+fn existing_analysis_progress_fixture_matches_typed_event() {
+    let line = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/protocol/event.jsonl"),
+    )
+    .expect("read event fixture");
+    let parsed = Message::from_json_line(line.trim()).expect("parse fixture");
+    let Message::Event(event) = parsed else {
+        panic!("expected event");
+    };
+    assert_eq!(event.event, ANALYSIS_PROGRESS_EVENT);
+    let progress: AnalysisProgress = serde_json::from_value(event.data).expect("progress payload");
+    assert_eq!(progress.track_id, 7);
+    assert_eq!(progress.progress, 0.5);
+}

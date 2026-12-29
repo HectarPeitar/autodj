@@ -343,6 +343,7 @@ dependencies = [
  "opendj-app-core",
  "opendj-engine",
  "opendj-library",
+ "rusqlite",
  "serde_json",
 ]
 

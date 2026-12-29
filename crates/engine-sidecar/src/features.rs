@@ -1,0 +1,62 @@
+use std::path::Path;
+use std::time::Duration;
+
+use autodj_protocol::TrackFeatures;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// Stores complete feature records next to openDJ's Library tables in the Engine's SQLite database.
+pub struct FeatureStore {
+    db: Connection,
+}
+
+impl FeatureStore {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let db = Connection::open(path).map_err(|error| {
+            format!(
+                "failed to open feature store at {}: {error}",
+                path.display()
+            )
+        })?;
+        db.busy_timeout(Duration::from_secs(5))
+            .map_err(|error| format!("failed to configure feature store: {error}"))?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS autodj_track_features (
+                track_id INTEGER PRIMARY KEY,
+                features TEXT NOT NULL
+            )",
+        )
+        .map_err(|error| format!("failed to create feature store table: {error}"))?;
+        Ok(Self { db })
+    }
+
+    pub fn save(&self, features: &TrackFeatures) -> Result<(), String> {
+        let json = serde_json::to_string(features)
+            .map_err(|error| format!("failed to encode feature record: {error}"))?;
+        self.db
+            .execute(
+                "INSERT INTO autodj_track_features (track_id, features) VALUES (?1, ?2)
+                 ON CONFLICT(track_id) DO UPDATE SET features = excluded.features",
+                params![features.track_id as i64, json],
+            )
+            .map_err(|error| format!("failed to save feature record: {error}"))?;
+        Ok(())
+    }
+
+    pub fn load(&self, track_id: usize) -> Result<Option<TrackFeatures>, String> {
+        let json: Option<String> = self
+            .db
+            .query_row(
+                "SELECT features FROM autodj_track_features WHERE track_id = ?1",
+                [track_id as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("failed to read feature record: {error}"))?;
+        match json {
+            Some(json) => serde_json::from_str(&json).map(Some).map_err(|error| {
+                format!("stored feature record for track {track_id} is malformed: {error}")
+            }),
+            None => Ok(None),
+        }
+    }
+}

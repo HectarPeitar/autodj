@@ -6,6 +6,9 @@ use std::io::{self, Write};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod analysis;
+pub use analysis::*;
+
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;
 

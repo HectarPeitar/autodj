@@ -1,12 +1,16 @@
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use autodj_protocol::{
-    Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, Message, RequestId,
+    ANALYSE_METHOD, AnalyseRequest, AnalyseResponse, Handshake, IMPORT_METHOD, ImportRequest,
+    ImportResponse, Message, RequestId,
 };
 use serde_json::Value;
+
+use crate::analysis::{AnalysisEvent, AnalysisRun};
 
 pub const ENGINE_BINARY_NAME: &str = "autodj-engine-sidecar";
 const SENDER_NAME: &str = "autodj-terminal-driver";
@@ -110,6 +114,79 @@ impl EngineClient {
         let payload = self.request(IMPORT_METHOD, params)?;
         serde_json::from_value(payload)
             .map_err(|error| EngineError::Protocol(format!("malformed import response: {error}")))
+    }
+
+    pub fn analyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {
+        let params = serde_json::to_value(AnalyseRequest {
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode analyse request: {error}"))
+        })?;
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        Message::request(id, ANALYSE_METHOD, params)
+            .write_to(&mut self.writer)
+            .map_err(|source| io_error("failed to write request", source))?;
+        let mut events = Vec::new();
+        let mut done = BTreeSet::new();
+        let mut queued: Option<Vec<usize>> = None;
+        loop {
+            let line = read_line(&mut self.reader, "failed to read engine response")?;
+            let message = Message::from_json_line(&line).map_err(|error| {
+                EngineError::Protocol(format!(
+                    "malformed message from engine: {error}: offending line {:?}",
+                    trim_line(&line)
+                ))
+            })?;
+            match message {
+                Message::Response(response) if response.id == id => {
+                    if let Some(error) = response.error {
+                        return Err(EngineError::Remote {
+                            code: error.code,
+                            message: error.message,
+                        });
+                    }
+                    let payload: AnalyseResponse = serde_json::from_value(
+                        response.ok.unwrap_or(Value::Null),
+                    )
+                    .map_err(|error| {
+                        EngineError::Protocol(format!("malformed analyse response: {error}"))
+                    })?;
+                    queued = Some(payload.queued);
+                }
+                Message::Response(response) => {
+                    return Err(EngineError::Protocol(format!(
+                        "response id mismatch: expected {id}, got {}",
+                        response.id
+                    )));
+                }
+                Message::Event(event) => {
+                    let parsed = AnalysisEvent::parse(&event).map_err(|error| {
+                        EngineError::Protocol(format!("malformed analysis event: {error}"))
+                    })?;
+                    if let Some(parsed) = parsed {
+                        if parsed.is_terminal() {
+                            done.insert(parsed.track_id());
+                        }
+                        events.push(parsed);
+                    }
+                }
+                other => {
+                    return Err(EngineError::Protocol(format!(
+                        "unexpected message while waiting for analysis: {other:?}"
+                    )));
+                }
+            }
+            if let Some(queued) = &queued
+                && queued.iter().all(|track_id| done.contains(track_id))
+            {
+                return Ok(AnalysisRun {
+                    queued: queued.clone(),
+                    events,
+                });
+            }
+        }
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, EngineError> {
