@@ -5,7 +5,7 @@
 //! and mixer controls from these decisions and supplies the outgoing
 //! playback position.
 
-use autodj_protocol::{ArmMode, MixPlan};
+use autodj_protocol::{ArmMode, MixPlan, MixPlanStart, PhraseFeatures, TrackFeatures};
 
 /// Default fade used when no phrase plan is armed.
 pub const DEFAULT_FADE_SECONDS: f64 = 2.0;
@@ -90,20 +90,7 @@ pub struct ResolvedArm {
 /// Validates a requested phrase plan and falls back to the Default fade when
 /// analysis is missing or the plan does not fit the loaded tracks.
 pub fn resolve_arm(requested_plan: Option<&MixPlan>, context: &ArmContext) -> ResolvedArm {
-    let mut missing = Vec::new();
-    if !context.outgoing_analysed {
-        missing.push(context.outgoing_track_id);
-    }
-    if !context.incoming_analysed && context.incoming_track_id != context.outgoing_track_id {
-        missing.push(context.incoming_track_id);
-    }
-    if !missing.is_empty() {
-        let message = if missing.len() == 1 {
-            format!("track {} has not been analysed", missing[0])
-        } else {
-            let ids: Vec<String> = missing.iter().map(usize::to_string).collect();
-            format!("tracks {} have not been analysed", ids.join(", "))
-        };
+    if let Some(message) = missing_analysis_message(context) {
         return fallback(
             context.outgoing_duration,
             format!("{message}; using Default fade"),
@@ -142,6 +129,161 @@ fn fallback(outgoing_duration: f64, warning: String) -> ResolvedArm {
         mix_plan: None,
         warning: Some(warning),
     }
+}
+
+fn missing_analysis_message(context: &ArmContext) -> Option<String> {
+    let mut missing = Vec::new();
+    if !context.outgoing_analysed {
+        missing.push(context.outgoing_track_id);
+    }
+    if !context.incoming_analysed && context.incoming_track_id != context.outgoing_track_id {
+        missing.push(context.incoming_track_id);
+    }
+    match missing.as_slice() {
+        [] => None,
+        [track_id] => Some(format!("track {track_id} has not been analysed")),
+        ids => {
+            let ids: Vec<String> = ids.iter().map(usize::to_string).collect();
+            Some(format!("tracks {} have not been analysed", ids.join(", ")))
+        }
+    }
+}
+
+/// Resolves a Next request at `position` to a fresh transition. The chosen
+/// boundary is the nearest outgoing phrase boundary at or after `position`
+/// with the pair plan's mix length fitting before the outgoing track ends;
+/// otherwise the immediate Default fade is used with a warning.
+pub fn resolve_next(
+    position: f64,
+    context: &ArmContext,
+    outgoing_features: Option<&TrackFeatures>,
+    pair_plan: Option<&MixPlan>,
+    plan_unavailable: Option<&str>,
+) -> ResolvedArm {
+    if let Some(message) = missing_analysis_message(context) {
+        return next_fallback(
+            position,
+            context.outgoing_duration,
+            format!("{message}; using Default fade"),
+        );
+    }
+    let Some(pair) = pair_plan else {
+        let reason = plan_unavailable.unwrap_or("no phrase mix plan is available");
+        return next_fallback(
+            position,
+            context.outgoing_duration,
+            format!("{reason}; using Default fade"),
+        );
+    };
+    let phrases = outgoing_features.map_or(&[][..], |features| features.phrases.as_slice());
+    match next_phrase_plan(position, context, phrases, pair) {
+        Ok(plan) => {
+            match validate_phrase_plan(&plan, context.outgoing_duration, context.incoming_duration)
+            {
+                Ok(()) => ResolvedArm {
+                    plan: TransitionPlan {
+                        mode: ArmMode::PhrasePlan,
+                        start: plan.start,
+                        end: plan.end,
+                        swap: plan.swap,
+                        in_point: plan.in_point,
+                        beat_match: beat_matchable(context.outgoing_bpm, context.incoming_bpm),
+                    },
+                    mix_plan: Some(plan),
+                    warning: None,
+                },
+                Err(reason) => next_fallback(
+                    position,
+                    context.outgoing_duration,
+                    format!("phrase plan is unusable ({reason}); using Default fade"),
+                ),
+            }
+        }
+        Err(reason) => next_fallback(
+            position,
+            context.outgoing_duration,
+            format!("{reason}; using Default fade"),
+        ),
+    }
+}
+
+fn next_fallback(position: f64, outgoing_duration: f64, warning: String) -> ResolvedArm {
+    ResolvedArm {
+        plan: TransitionPlan::immediate_default_fade(position, outgoing_duration),
+        mix_plan: None,
+        warning: Some(warning),
+    }
+}
+
+fn next_phrase_plan(
+    position: f64,
+    context: &ArmContext,
+    phrases: &[PhraseFeatures],
+    pair: &MixPlan,
+) -> Result<MixPlan, String> {
+    let length = pair.end - pair.start;
+    if !length.is_finite() || length <= 0.0 {
+        return Err("phrase mix plan has no usable length".into());
+    }
+    let duration = context.outgoing_duration.max(0.0);
+    let imported_start =
+        matches!(pair.from, MixPlanStart::Imported | MixPlanStart::Paired).then_some(pair.start);
+    let Some(start) = phrases
+        .iter()
+        .map(|phrase| phrase.start)
+        .chain(imported_start)
+        .filter(|&start| {
+            start.is_finite()
+                && start + PLAN_TOLERANCE_SECONDS >= position
+                && start < duration - PLAN_TOLERANCE_SECONDS
+        })
+        .min_by(f64::total_cmp)
+    else {
+        return Err(format!(
+            "no usable phrase boundary at or after {position:.2} s fits before the end of track {}",
+            context.outgoing_track_id
+        ));
+    };
+    if start + length > duration + PLAN_TOLERANCE_SECONDS {
+        return Err(format!(
+            "no usable phrase boundary at or after {position:.2} s fits before the end of track {}",
+            context.outgoing_track_id
+        ));
+    }
+    let end = start + length;
+    let from = if (start - pair.start).abs() <= PLAN_TOLERANCE_SECONDS {
+        pair.from
+    } else {
+        MixPlanStart::Phrase
+    };
+    Ok(MixPlan {
+        start,
+        end,
+        swap: swap_point(phrases, start, end),
+        from,
+        in_point: pair.in_point,
+        from_phrase: phrase_at(phrases, start),
+        to_phrase: pair.to_phrase.clone(),
+    })
+}
+
+fn phrase_at(phrases: &[PhraseFeatures], seconds: f64) -> Option<PhraseFeatures> {
+    phrases
+        .iter()
+        .filter(|phrase| phrase.start <= seconds + PLAN_TOLERANCE_SECONDS)
+        .max_by(|a, b| a.start.total_cmp(&b.start))
+        .cloned()
+}
+
+fn swap_point(phrases: &[PhraseFeatures], start: f64, end: f64) -> Option<f64> {
+    let mid = (start + end) / 2.0;
+    phrases
+        .iter()
+        .map(|phrase| phrase.start)
+        .filter(|&point| {
+            point > start + PLAN_TOLERANCE_SECONDS && point < end - PLAN_TOLERANCE_SECONDS
+        })
+        .min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs()))
 }
 
 fn validate_phrase_plan(
@@ -447,6 +589,215 @@ mod tests {
             assert!(warning.contains("unusable"), "{case}: {warning}");
             assert!(warning.contains("Default fade"), "{case}: {warning}");
         }
+    }
+
+    fn next_features(track_id: usize, duration: f64, phrases: &[(f64, &str)]) -> TrackFeatures {
+        TrackFeatures {
+            track_id,
+            bpm: 120.0,
+            key: "8A".into(),
+            energy_rating: None,
+            energy_score: None,
+            energy_curve: Vec::new(),
+            duration,
+            sound_start: 0.0,
+            sound_end: duration,
+            beat_grid: autodj_protocol::BeatGridFeatures::default(),
+            phrases: phrases
+                .iter()
+                .enumerate()
+                .map(|(index, &(start, kind))| PhraseFeatures {
+                    start,
+                    end: phrases.get(index + 1).map_or(duration, |&(next, _)| next),
+                    kind: kind.to_string(),
+                    energy: (index + 1) as u8,
+                })
+                .collect(),
+            markers: Vec::new(),
+            mix_in: 0.0,
+            mix_points: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn next_chooses_nearest_phrase_boundary_at_or_after_position() {
+        let context = analysed_context();
+        let outgoing = next_features(
+            1_000_000,
+            192.0,
+            &[
+                (0.0, "Intro"),
+                (32.0, "Drop"),
+                (64.0, "Chorus"),
+                (160.0, "Outro"),
+            ],
+        );
+        let pair = MixPlan {
+            start: 160.0,
+            end: 192.0,
+            swap: None,
+            from: MixPlanStart::Outro,
+            in_point: 4.0,
+            from_phrase: Some(PhraseFeatures {
+                start: 160.0,
+                end: 192.0,
+                kind: "Outro".into(),
+                energy: 3,
+            }),
+            to_phrase: Some(PhraseFeatures {
+                start: 0.0,
+                end: 32.0,
+                kind: "Intro".into(),
+                energy: 1,
+            }),
+        };
+
+        let resolved = resolve_next(20.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(resolved.plan.mode, ArmMode::PhrasePlan);
+        assert_eq!((resolved.plan.start, resolved.plan.end), (32.0, 64.0));
+        assert_eq!(resolved.plan.in_point, 4.0);
+        assert_eq!(resolved.plan.swap, None);
+        assert!(resolved.plan.beat_match);
+        assert_eq!(resolved.warning, None);
+        let plan = resolved.mix_plan.expect("chosen phrase plan");
+        assert_eq!((plan.start, plan.end), (32.0, 64.0));
+        assert_eq!(plan.from, MixPlanStart::Phrase);
+        let from_phrase = plan.from_phrase.expect("outgoing phrase");
+        assert_eq!(
+            (from_phrase.start, from_phrase.kind.as_str()),
+            (32.0, "Drop")
+        );
+        assert_eq!(plan.to_phrase.expect("incoming phrase").kind, "Intro");
+
+        let on_boundary = resolve_next(32.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!((on_boundary.plan.start, on_boundary.plan.end), (32.0, 64.0));
+        let past_boundary = resolve_next(32.5, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(
+            (past_boundary.plan.start, past_boundary.plan.end),
+            (64.0, 96.0)
+        );
+        let at_plan_start = resolve_next(130.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(
+            (at_plan_start.plan.start, at_plan_start.plan.end),
+            (160.0, 192.0)
+        );
+        assert_eq!(
+            at_plan_start.mix_plan.expect("outro plan").from,
+            MixPlanStart::Outro
+        );
+    }
+
+    #[test]
+    fn next_shifts_mix_length_and_swap_to_the_chosen_boundary() {
+        let context = analysed_context();
+        let outgoing = next_features(
+            1_000_000,
+            192.0,
+            &[
+                (0.0, "Intro"),
+                (32.0, "Drop"),
+                (40.0, "Breakdown"),
+                (64.0, "Chorus"),
+                (160.0, "Outro"),
+            ],
+        );
+        let pair = MixPlan {
+            start: 160.0,
+            end: 176.0,
+            swap: Some(168.0),
+            from: MixPlanStart::Outro,
+            in_point: 8.0,
+            from_phrase: None,
+            to_phrase: None,
+        };
+
+        let resolved = resolve_next(20.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(resolved.plan.mode, ArmMode::PhrasePlan);
+        assert_eq!(
+            (resolved.plan.start, resolved.plan.end, resolved.plan.swap),
+            (32.0, 48.0, Some(40.0))
+        );
+        assert_eq!(resolved.plan.in_point, 8.0);
+        let plan = resolved.mix_plan.expect("shifted phrase plan");
+        assert_eq!(plan.from, MixPlanStart::Phrase);
+        assert_eq!(plan.from_phrase.expect("outgoing phrase").kind, "Drop");
+        assert_eq!(plan.to_phrase, None);
+    }
+
+    #[test]
+    fn next_without_a_fitting_boundary_falls_back_to_immediate_default_fade() {
+        let context = analysed_context();
+        let outgoing = next_features(
+            1_000_000,
+            192.0,
+            &[(0.0, "Intro"), (160.0, "Outro"), (184.0, "Breakdown")],
+        );
+        let pair = phrase_plan(160.0, 192.0, 0.0);
+
+        let late = resolve_next(180.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(late.plan.mode, ArmMode::DefaultFade);
+        assert_eq!((late.plan.start, late.plan.end), (180.0, 182.0));
+        assert_eq!(late.mix_plan, None);
+        let warning = late.warning.expect("no-fit warning");
+        assert!(warning.contains("phrase boundary"), "warning: {warning}");
+        assert!(warning.contains("Default fade"), "warning: {warning}");
+
+        let none = resolve_next(185.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(none.plan.mode, ArmMode::DefaultFade);
+        assert_eq!((none.plan.start, none.plan.end), (185.0, 187.0));
+        assert!(
+            none.warning
+                .expect("no-boundary warning")
+                .contains("phrase boundary")
+        );
+
+        let empty = next_features(1_000_000, 192.0, &[]);
+        let no_phrases = resolve_next(20.0, &context, Some(&empty), Some(&pair), None);
+        assert_eq!(no_phrases.plan.mode, ArmMode::DefaultFade);
+        assert_eq!((no_phrases.plan.start, no_phrases.plan.end), (20.0, 22.0));
+        assert!(
+            no_phrases
+                .warning
+                .expect("empty phrase warning")
+                .contains("Default fade")
+        );
+    }
+
+    #[test]
+    fn next_missing_analysis_falls_back_to_immediate_default_fade_with_warning() {
+        let mut context = analysed_context();
+        context.incoming_analysed = false;
+        let outgoing = next_features(1_000_000, 192.0, &[(0.0, "Intro"), (32.0, "Drop")]);
+        let pair = phrase_plan(160.0, 192.0, 0.0);
+
+        let resolved = resolve_next(20.0, &context, Some(&outgoing), Some(&pair), None);
+        assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
+        assert_eq!((resolved.plan.start, resolved.plan.end), (20.0, 22.0));
+        assert_eq!(resolved.mix_plan, None);
+        let warning = resolved.warning.expect("missing analysis warning");
+        assert!(warning.contains("1000001"), "warning: {warning}");
+        assert!(warning.contains("not been analysed"), "warning: {warning}");
+        assert!(warning.contains("Default fade"), "warning: {warning}");
+    }
+
+    #[test]
+    fn next_without_a_pair_plan_falls_back_with_warning() {
+        let context = analysed_context();
+        let outgoing = next_features(1_000_000, 192.0, &[(0.0, "Intro"), (32.0, "Drop")]);
+
+        let resolved = resolve_next(
+            20.0,
+            &context,
+            Some(&outgoing),
+            None,
+            Some("no phrase mix fits before the end of track 1000000"),
+        );
+        assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
+        assert_eq!((resolved.plan.start, resolved.plan.end), (20.0, 22.0));
+        assert_eq!(resolved.mix_plan, None);
+        let warning = resolved.warning.expect("unavailable plan warning");
+        assert!(warning.contains("no phrase mix fits"), "warning: {warning}");
+        assert!(warning.contains("Default fade"), "warning: {warning}");
     }
 
     #[test]

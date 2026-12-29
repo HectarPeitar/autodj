@@ -192,7 +192,7 @@ impl EngineClient {
         self.request_payload(SEEK_METHOD, params)
     }
 
-    pub fn next_track(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+    pub fn next_track(&mut self) -> Result<ArmResponse, EngineError> {
         self.request_payload(NEXT_METHOD, no_params())
     }
 

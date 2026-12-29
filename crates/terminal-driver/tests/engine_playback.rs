@@ -124,13 +124,16 @@ fn terminal_driver_session_exercises_every_playback_control_and_events() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
 
+    let next_line = format!("Next transition started: track {b} on deck 2: default fade");
     for expected in [
         "Playing track",
         "Preloaded track",
         "Seeked track",
         "Paused: state=paused",
         "Resumed: state=playing",
-        "Next transition started",
+        next_line.as_str(),
+        "Warning:",
+        "not been analysed",
         "Stopped: state=stopped",
         "Event playback_state",
         "Event playback_position",

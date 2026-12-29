@@ -7,13 +7,13 @@
 use std::sync::Arc;
 
 use autodj_protocol::{
-    ArmResponse, AudioErrorEvent, PlaybackPositionEvent, PlaybackStateEvent, SeekResponse,
+    ArmMode, ArmResponse, AudioErrorEvent, PlaybackPositionEvent, PlaybackStateEvent, SeekResponse,
     TrackFinishedEvent, TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
 use opendj_control::{ControlHandle, ControlRegistry};
 use opendj_engine::{AudioEngine, AudioSetup, LoadedTracks, Track, deck_group, loader};
 
-use crate::transition::{DriverPhase, DriverTick, ResolvedArm, TransitionDriver, TransitionPlan};
+use crate::transition::{DriverPhase, DriverTick, ResolvedArm, TransitionDriver};
 
 /// Slight fade for pause and resume.
 pub const PAUSE_FADE_SECONDS: f64 = 0.08;
@@ -128,6 +128,21 @@ struct PreloadedTrack {
     deck: usize,
     track_id: usize,
     duration: f64,
+}
+
+/// The outgoing state a Next request resolves its phrase boundary from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NextOutgoing {
+    pub track_id: usize,
+    pub duration: f64,
+    pub position: f64,
+}
+
+/// The preloaded track and outgoing state a Next request acts on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NextTarget {
+    pub track_id: usize,
+    pub outgoing: Option<NextOutgoing>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -426,65 +441,111 @@ impl Playback {
         })
     }
 
-    pub fn next(&mut self) -> Result<PlaybackStateEvent, PlaybackError> {
+    /// Validates a Next request and reports what it acts on without changing state.
+    pub fn next_target(&self) -> Result<NextTarget, PlaybackError> {
+        let (pre, outgoing) = self.next_parts()?;
+        let outgoing = outgoing.map(|active| NextOutgoing {
+            track_id: active.track_id,
+            duration: active
+                .duration
+                .max(self.decks[active.deck].duration.get())
+                .max(0.0),
+            position: self.deck_position(active),
+        });
+        Ok(NextTarget {
+            track_id: pre.track_id,
+            outgoing,
+        })
+    }
+
+    /// Starts a fresh transition to the preloaded track at the resolved plan's
+    /// mix point, or switches over immediately when nothing is playing.
+    pub fn next(&mut self, resolved: Option<ResolvedArm>) -> Result<ArmResponse, PlaybackError> {
+        let (pre, outgoing) = self.next_parts()?;
+        let from_track_id = self.active.map(|active| active.track_id);
+        self.armed = None;
+        if let Some(outgoing) = outgoing {
+            let resolved = resolved.ok_or_else(|| {
+                PlaybackError::new("internal_error", "Next was not resolved before starting")
+            })?;
+            let plan = resolved.plan.clone();
+            let response = arm_response(pre.deck, pre.track_id, resolved);
+            let position = self.deck_position(outgoing);
+            let mut driver = TransitionDriver::new(Some(outgoing.track_id), pre.track_id, plan);
+            let tick = driver.update(position, true, 0.0);
+            if tick.started {
+                self.preloaded.take();
+                self.begin_mix(driver, outgoing, pre, tick);
+                if self.transition.is_some() {
+                    let snapshot = self.snapshot();
+                    self.events.push(PlaybackEvent::State(snapshot));
+                }
+            } else {
+                self.armed = Some(driver);
+            }
+            return Ok(response);
+        }
+        self.preloaded = None;
+        let incoming = pre.deck;
+        self.decks[incoming].volume.set(1.0);
+        self.decks[incoming].playposition.set(0.0);
+        self.decks[incoming].play.set_bool(true);
+        if let Some(active) = self.active
+            && active.deck != incoming
+        {
+            self.decks[active.deck].play.set_bool(false);
+        }
+        self.crossfader.force(side(incoming));
+        self.active = Some(ActiveTrack {
+            deck: incoming,
+            track_id: pre.track_id,
+            duration: pre.duration,
+        });
+        self.transport = Transport::Playing;
+        self.last_position_emit = self.clock - POSITION_EVENT_INTERVAL_SECONDS;
+        self.events
+            .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
+                from_track_id,
+                to_track_id: pre.track_id,
+                progress: 1.0,
+            }));
+        self.events
+            .push(PlaybackEvent::TransitionFinished(TransitionFinishedEvent {
+                from_track_id,
+                to_track_id: pre.track_id,
+            }));
+        let snapshot = self.snapshot();
+        self.events.push(PlaybackEvent::State(snapshot));
+        Ok(ArmResponse {
+            deck: pre.deck,
+            track_id: pre.track_id,
+            mode: ArmMode::DefaultFade,
+            mix_point: 0.0,
+            mix_end: 0.0,
+            plan: None,
+            warning: None,
+        })
+    }
+
+    fn next_parts(&self) -> Result<(PreloadedTrack, Option<ActiveTrack>), PlaybackError> {
         if self.load_op.is_some() {
             return Err(busy());
         }
         if self.transition.is_some() {
             return Err(transition_in_progress());
         }
-        let Some(pre) = self.preloaded.take() else {
+        let Some(pre) = self.preloaded else {
             return Err(PlaybackError::new(
                 "nothing_preloaded",
                 "no track is preloaded",
             ));
         };
-        self.armed = None;
-        let incoming = pre.deck;
         let outgoing = self.active.filter(|active| {
-            active.deck != incoming
+            active.deck != pre.deck
                 && self.transport == Transport::Playing
                 && self.decks[active.deck].play.get_bool()
         });
-        let from_track_id = self.active.map(|active| active.track_id);
-        if let Some(outgoing) = outgoing {
-            let position = self.deck_position(outgoing);
-            let plan = TransitionPlan::immediate_default_fade(position, outgoing.duration);
-            let mut driver = TransitionDriver::new(Some(outgoing.track_id), pre.track_id, plan);
-            let tick = driver.update(position, true, 0.0);
-            self.begin_mix(driver, outgoing, pre, tick);
-        } else {
-            self.decks[incoming].volume.set(1.0);
-            self.decks[incoming].playposition.set(0.0);
-            self.decks[incoming].play.set_bool(true);
-            if let Some(active) = self.active
-                && active.deck != incoming
-            {
-                self.decks[active.deck].play.set_bool(false);
-            }
-            self.crossfader.force(side(incoming));
-            self.active = Some(ActiveTrack {
-                deck: incoming,
-                track_id: pre.track_id,
-                duration: pre.duration,
-            });
-            self.transport = Transport::Playing;
-            self.last_position_emit = self.clock - POSITION_EVENT_INTERVAL_SECONDS;
-            self.events
-                .push(PlaybackEvent::TransitionProgress(TransitionProgressEvent {
-                    from_track_id,
-                    to_track_id: pre.track_id,
-                    progress: 1.0,
-                }));
-            self.events
-                .push(PlaybackEvent::TransitionFinished(TransitionFinishedEvent {
-                    from_track_id,
-                    to_track_id: pre.track_id,
-                }));
-        }
-        let snapshot = self.snapshot();
-        self.events.push(PlaybackEvent::State(snapshot.clone()));
-        Ok(snapshot)
+        Ok((pre, outgoing))
     }
 
     pub fn stop(&mut self) -> Result<(), PlaybackError> {
