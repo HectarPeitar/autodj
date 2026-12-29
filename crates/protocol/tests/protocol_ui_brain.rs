@@ -12,21 +12,17 @@ use autodj_protocol::{
 };
 use serde_json::Value;
 
-fn ui_fixture() -> Vec<(Value, Message)> {
+fn ui_fixture() -> Vec<Message> {
     fixture_lines("ui_brain.jsonl")
         .into_iter()
-        .map(|line| {
-            let value: Value = serde_json::from_str(&line).expect("fixture is JSON");
-            let message = Message::from_json_line(&line).expect("fixture is a protocol message");
-            (value, message)
-        })
+        .map(|line| Message::from_json_line(&line).expect("fixture is a protocol message"))
         .collect()
 }
 
 fn requests() -> Vec<autodj_protocol::Request> {
     ui_fixture()
         .into_iter()
-        .filter_map(|(_, message)| match message {
+        .filter_map(|message| match message {
             Message::Request(request) => Some(request),
             _ => None,
         })
@@ -51,7 +47,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
     let fixture = ui_fixture();
     let handshake = fixture
         .iter()
-        .find_map(|(_, message)| match message {
+        .find_map(|message| match message {
             Message::Handshake(handshake) => Some(handshake),
             _ => None,
         })
@@ -149,7 +145,7 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
 fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     let snapshots: Vec<SessionSnapshot> = ui_fixture()
         .into_iter()
-        .filter_map(|(_, message)| match message {
+        .filter_map(|message| match message {
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
                 Some(serde_json::from_value(event.data).expect("snapshot payload"))
             }
@@ -162,7 +158,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     let idle = &snapshots[0];
     assert!(idle.pool.is_empty());
     assert!(idle.queue.is_empty());
-    assert!(idle.features.is_empty());
+    assert!(idle.track_features.is_empty());
     assert_eq!(idle.current_track_id, None);
     assert_eq!(idle.next_track_id, None);
     assert_eq!(idle.playback_state, TransportState::Stopped);
@@ -185,10 +181,10 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.pool, [1_000_000, 1_000_001]);
     assert_eq!(active.queue, [1_000_001]);
     assert_eq!(active.pins, [0]);
-    assert_eq!(active.features.len(), 2);
-    assert_eq!(active.features[0].track_id, 1_000_000);
-    assert_eq!(active.features[1].track_id, 1_000_001);
-    assert_eq!(active.features[1].beat_grid.start, Some(0.0));
+    assert_eq!(active.track_features.len(), 2);
+    assert_eq!(active.track_features[0].track_id, 1_000_000);
+    assert_eq!(active.track_features[1].track_id, 1_000_001);
+    assert_eq!(active.track_features[1].beat_grid.start, Some(0.0));
     assert_eq!(active.current_track_id, Some(1_000_000));
     assert_eq!(active.next_track_id, Some(1_000_001));
     assert_eq!(active.playback_state, TransportState::Playing);
@@ -250,7 +246,7 @@ fn ui_response_fixtures_keep_ok_and_error_envelopes() {
     let fixture = ui_fixture();
     let ok = fixture
         .iter()
-        .find_map(|(_, message)| match message {
+        .find_map(|message| match message {
             Message::Response(response) if response.id == 30 => Some(response),
             _ => None,
         })
@@ -260,7 +256,7 @@ fn ui_response_fixtures_keep_ok_and_error_envelopes() {
 
     let error = fixture
         .iter()
-        .find_map(|(_, message)| match message {
+        .find_map(|message| match message {
             Message::Response(response) if response.id == 33 => Some(response),
             _ => None,
         })

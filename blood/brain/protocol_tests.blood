@@ -6,8 +6,8 @@ priv fn fixture_lines(name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sy
     std.sys.Fs.read_text(path)?.lines()
 }
 
-priv fn params_of<T: std.Json>(request: Request) -> T fails { std.json.Bad } {
-    std.json.decode<T>(std.json.encode(request.params))?
+priv fn params_of<T: std.Json>(params: std.json.Value) -> T fails { std.json.Bad } {
+    std.json.decode<T>(std.json.encode(params))?
 }
 
 test "shared protocol fixtures decode and re-encode identically" {
@@ -48,26 +48,26 @@ test "ui_brain fixtures decode to every typed intent" {
                 .Request { method, params, .. } => {
                     methods.push(method.clone())
                     if method == OPEN_POOL_METHOD {
-                        let request = params_of<OpenPoolRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<OpenPoolRequest>(params)?
                         assert request.paths.len() == 3u64
                         assert request.paths[0u64] == "/music/set"
                     } else if method == ADD_TO_POOL_METHOD {
-                        let request = params_of<AddToPoolRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<AddToPoolRequest>(params)?
                         assert request.track_id == 1000002u64
                     } else if method == ADD_TO_QUEUE_METHOD {
-                        let request = params_of<AddToQueueRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<AddToQueueRequest>(params)?
                         assert request.track_id == 1000002u64 && request.position == 1u64
                     } else if method == MOVE_QUEUE_ENTRY_METHOD {
-                        let request = params_of<MoveQueueEntryRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<MoveQueueEntryRequest>(params)?
                         assert request.from_position == 2u64 && request.to_position == 0u64
                     } else if method == REMOVE_QUEUE_ENTRY_METHOD {
-                        let request = params_of<RemoveQueueEntryRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<RemoveQueueEntryRequest>(params)?
                         assert request.position == 1u64
                     } else if method == SET_ORDER_MODE_METHOD {
-                        let request = params_of<SetOrderModeRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<SetOrderModeRequest>(params)?
                         assert request.order_mode == OrderMode.SmoothFlow
                     } else if method == SET_PLANNED_LENGTH_METHOD {
-                        let request = params_of<SetPlannedLengthRequest>(Request { id: 0u64, method, params })?
+                        let request = params_of<SetPlannedLengthRequest>(params)?
                         planned_lengths.push(request.planned_length_seconds)
                     } else {
                         assert std.json.encode(params) == "{}"
@@ -117,7 +117,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert snapshots.len() == 2u64
         let idle = snapshots[0u64].clone()
         assert idle.pool.len() == 0u64 && idle.queue.len() == 0u64
-        assert idle.features.len() == 0u64
+        assert idle.track_features.len() == 0u64
         assert idle.current_track_id is .None && idle.next_track_id is .None
         assert idle.playback_state == TransportState.Stopped
         assert idle.order_mode == OrderMode.SmoothFlow
@@ -131,33 +131,27 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.pool == [1000000u64, 1000001u64]
         assert active.queue == [1000001u64]
         assert active.pins == [0u64]
-        assert active.features.len() == 2u64
-        assert active.features[0u64].track_id == 1000000u64
-        assert active.features[1u64].track_id == 1000001u64
-        assert active.features[1u64].beat_grid.start == .Some(0.0)
+        assert active.track_features.len() == 2u64
+        assert active.track_features[0u64].track_id == 1000000u64
+        assert active.track_features[1u64].track_id == 1000001u64
+        assert active.track_features[1u64].beat_grid.start == .Some(0.0)
         assert active.current_track_id == .Some(1000000u64)
         assert active.next_track_id == .Some(1000001u64)
         assert active.playback_state == TransportState.Playing
         assert active.planned_length_seconds == .Some(5400.0)
         assert active.preload_lock == PreloadLock { active: true, track_id: .Some(1000001u64) }
-        let transition = active.transition.clone() ?? TransitionStatus {
-            from_track_id: .None,
-            to_track_id: 0u64,
-            mode: .DefaultFade,
-            state: .Armed,
-            mix_point: 0.0,
-            mix_end: 0.0,
-            progress: 0.0,
-            fallback_reason: .None,
-            warning: .None,
+        match active.transition {
+            .Some(transition) => {
+                assert transition.from_track_id == .Some(1000000u64)
+                assert transition.to_track_id == 1000001u64
+                assert transition.mode == ArmMode.PhrasePlan
+                assert transition.state == TransitionState.InProgress
+                assert transition.mix_point == 160.0 && transition.mix_end == 192.0
+                assert transition.progress == 0.5
+                assert transition.fallback_reason is .None && transition.warning is .None
+            },
+            .None => assert false,
         }
-        assert transition.from_track_id == .Some(1000000u64)
-        assert transition.to_track_id == 1000001u64
-        assert transition.mode == ArmMode.PhrasePlan
-        assert transition.state == TransitionState.InProgress
-        assert transition.mix_point == 160.0 && transition.mix_end == 192.0
-        assert transition.progress == 0.5
-        assert transition.fallback_reason is .None && transition.warning is .None
         assert active.import_progress == .Some(ImportProgress { completed_paths: 3u64, total_paths: 3u64 })
         assert active.analysis_progress.len() == 1u64
         assert active.analysis_progress[0u64].track_id == 1000003u64

@@ -134,7 +134,7 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub pins: Vec<usize>,
     #[serde(default)]
-    pub features: Vec<TrackFeatures>,
+    pub track_features: Vec<TrackFeatures>,
     pub current_track_id: Option<usize>,
     pub next_track_id: Option<usize>,
     pub playback_state: TransportState,
