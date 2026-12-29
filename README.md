@@ -12,7 +12,7 @@ See [PLAN.md](PLAN.md) for the architecture, scope and build order.
 
 ## Status
 
-Architecture settled in [PLAN.md](PLAN.md); implementation not started. Terms are defined in [GLOSSARY.md](GLOSSARY.md).
+Architecture settled in [PLAN.md](PLAN.md); Phase 1 (Engine sidecar) is implemented, with the Blood Brain and Rune UI next. Terms are defined in [GLOSSARY.md](GLOSSARY.md).
 
 ## Licence
 

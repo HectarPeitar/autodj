@@ -47,7 +47,7 @@ There is exactly one owner for each piece of state:
 | Pool, Queue, Pins, Preload lock, order mode, planned length, Energy arc, transition policy, Session logs | Brain | snapshots to UI; commands to Engine |
 | Snapshot rendering and operator input | UI | intents to Brain |
 
-No shared memory, files or database sit between processes; only the Engine opens the Library database. Tracks are referenced everywhere by Engine Library track id; file paths appear only in import requests.
+No shared memory, files or database sit between processes; only the Engine opens the Library database. Tracks are referenced everywhere by Engine Library track id; file paths appear only in import requests and their per-`path` error reports.
 
 ### Lifecycle
 
@@ -62,13 +62,13 @@ Both links use the same JSON-lines envelope:
 
 - Handshake message first in each direction carries the protocol version (and sender name/version); a mismatch stops with a clear error.
 - Requests carry an `id` and receive one response with the same `id` — either `ok` plus a payload, or an `error` with `code` and `message`. Events carry no `id` and may arrive at any time.
-- Field names are stable; Rust types live in `crates/protocol` and their Blood mirrors in `blood/brain`, with shared sample messages in `fixtures/protocol/` tested from both sides.
+- Field names are stable; Rust types live in `crates/protocol` and their Blood mirrors in `blood/brain`. Shared sample messages in `fixtures/protocol/` are tested on the Rust side now; the Blood mirror and its checks against the same fixtures arrive in Phase 2.
 
 Message roles:
 
 - **UI → Brain:** operator intents — open/import Pool, add a track to Pool or a Queue position, move/remove a Queue entry, Start, Pause/Resume, Next, Stop, set order mode, set planned length.
 - **Brain → UI:** full Session snapshot after every change — Pool, Queue, track BPM/key/energy, now/next, Preload lock, transition status, analysis/import progress, warnings and errors. The UI replaces its view with the newest snapshot and keeps no independent state.
-- **Brain → Engine:** requests — import paths, query track features, query mix plan for a pair, preload and arm the next transition (plan or Default fade), Pause/Resume, Next, Stop.
+- **Brain → Engine:** requests — import paths, analyse tracks, query track features, query mix plan for a pair, preload and arm the next transition (plan or Default fade), Pause/Resume, Next, Stop.
 - **Engine → Brain:** asynchronous events — analysis progress and finished/failed with feature record, playback/position state, transition progress/finished, track finished, audio errors.
 
 ### Engine sidecar
@@ -243,13 +243,13 @@ autodj/
 
 ### Phase 1: engine sidecar
 
-- [ ] Import a folder, playlist or files into a dedicated database.
-- [ ] Analyse tracks and emit feature records plus analysis progress (BPM, key, energy, grid, phrases, times).
-- [ ] Headless play/pause/resume/seek/next, preload the next track, and stop with a fade using the Windows default output device.
-- [ ] Expose the openDJ phrase-aware mix plan for a pair.
-- [ ] Versioned JSON-lines protocol in `crates/protocol` (handshake, request ids, events); sample messages in `fixtures/protocol/`.
-- [ ] Terminal Engine protocol client in `crates/terminal-driver`.
-- [ ] Record golden fixtures from openDJ ordering/plans (track by content hash only; no paths, filenames or titles).
+- [x] Import a folder, playlist or files into a dedicated database.
+- [x] Analyse tracks and emit feature records plus analysis progress (BPM, key, energy, grid, phrases, times).
+- [x] Headless play/pause/resume/seek/next, preload the next track, and stop with a fade using the Windows default output device.
+- [x] Expose the openDJ phrase-aware mix plan for a pair.
+- [x] Versioned JSON-lines protocol in `crates/protocol` (handshake, request ids, events); sample messages in `fixtures/protocol/`.
+- [x] Terminal Engine protocol client in `crates/terminal-driver`.
+- [x] Record golden fixtures from openDJ ordering/plans (track by content hash only; no paths, filenames or titles).
 
 ### Phase 2: Blood brain
 
