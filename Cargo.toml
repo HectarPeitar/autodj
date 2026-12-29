@@ -14,8 +14,11 @@ license = "GPL-2.0-or-later"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "f8bb970ecb55b73fb1ff41a4cf7fc3c613368a6e" }
+opendj-app-core = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
+opendj-engine = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
+opendj-library = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
 
-# openDJ patches its key-lock time-stretcher to split FFT work over a block;
-# the engine crates require that fork at the same rev.
+# openDJ's engine crates require upstream openDJ's patched signalsmith-stretch
+# (its third_party/signalsmith-stretch, enabled by its workspace [patch.crates-io]).
 [patch.crates-io]
 signalsmith-stretch = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451" }
