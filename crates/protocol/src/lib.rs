@@ -11,6 +11,9 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 pub type RequestId = u64;
 
+/// Request method that imports folders, playlist files and audio files into the Engine Library.
+pub const IMPORT_METHOD: &str = "import";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
     pub name: String,
@@ -86,6 +89,35 @@ pub struct Event {
     pub event: String,
     #[serde(default)]
     pub data: Value,
+}
+
+/// Parameters of an [`IMPORT_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRequest {
+    pub paths: Vec<String>,
+}
+
+/// One Library track returned by an import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportedTrack {
+    pub track_id: usize,
+}
+
+/// One input path an import could not import, while other paths still did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportError {
+    pub path: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// Payload of a successful [`IMPORT_METHOD`] response.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImportResponse {
+    #[serde(default)]
+    pub tracks: Vec<ImportedTrack>,
+    #[serde(default)]
+    pub errors: Vec<ImportError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,5 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use autodj_protocol::{Handshake, Message, PROTOCOL_VERSION, Sender};
 
@@ -10,6 +12,7 @@ struct EngineProcess {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     stderr: ChildStderr,
+    library: PathBuf,
 }
 
 struct EngineOutput {
@@ -20,7 +23,17 @@ struct EngineOutput {
 
 impl EngineProcess {
     fn spawn() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let library = std::env::temp_dir().join(format!(
+            "autodj-handshake-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        remove_library_files(&library);
         let mut child = Command::new(env!("CARGO_BIN_EXE_autodj-engine-sidecar"))
+            .env("AUTODJ_LIBRARY_PATH", &library)
+            .env_remove("OPENDJ_CONFIG")
+            .env_remove("OPENDJ_MUSIC")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -34,6 +47,7 @@ impl EngineProcess {
             stdin,
             stdout,
             stderr,
+            library,
         }
     }
 
@@ -78,11 +92,21 @@ impl EngineProcess {
         self.stderr
             .read_to_string(&mut stderr)
             .expect("read stderr");
+        remove_library_files(&self.library);
         EngineOutput {
             status,
             stdout,
             stderr,
         }
+    }
+}
+
+fn remove_library_files(library: &Path) {
+    let _ = std::fs::remove_file(library);
+    for suffix in ["-wal", "-shm"] {
+        let mut sidecar = library.as_os_str().to_owned();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(sidecar));
     }
 }
 

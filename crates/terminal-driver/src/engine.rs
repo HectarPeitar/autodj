@@ -3,7 +3,10 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-use autodj_protocol::{Handshake, Message};
+use autodj_protocol::{
+    Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, Message, RequestId,
+};
+use serde_json::Value;
 
 pub const ENGINE_BINARY_NAME: &str = "autodj-engine-sidecar";
 const SENDER_NAME: &str = "autodj-terminal-driver";
@@ -12,6 +15,7 @@ const SENDER_NAME: &str = "autodj-terminal-driver";
 pub enum EngineError {
     Io { context: String, source: io::Error },
     Protocol(String),
+    Remote { code: String, message: String },
 }
 
 impl fmt::Display for EngineError {
@@ -19,6 +23,7 @@ impl fmt::Display for EngineError {
         match self {
             Self::Io { context, source } => write!(f, "{context}: {source}"),
             Self::Protocol(message) => f.write_str(message),
+            Self::Remote { code, message } => write!(f, "engine error {code}: {message}"),
         }
     }
 }
@@ -27,7 +32,7 @@ impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
-            Self::Protocol(_) => None,
+            Self::Protocol(_) | Self::Remote { .. } => None,
         }
     }
 }
@@ -37,6 +42,7 @@ pub struct EngineClient {
     writer: BufWriter<ChildStdin>,
     reader: BufReader<ChildStdout>,
     peer: Handshake,
+    next_request_id: RequestId,
 }
 
 impl EngineClient {
@@ -80,6 +86,7 @@ impl EngineClient {
                 writer,
                 reader,
                 peer,
+                next_request_id: 1,
             }),
             Err(error) => {
                 let _ = child.kill();
@@ -91,6 +98,58 @@ impl EngineClient {
 
     pub fn peer(&self) -> &Handshake {
         &self.peer
+    }
+
+    pub fn import(&mut self, paths: &[String]) -> Result<ImportResponse, EngineError> {
+        let params = serde_json::to_value(ImportRequest {
+            paths: paths.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode import request: {error}"))
+        })?;
+        let payload = self.request(IMPORT_METHOD, params)?;
+        serde_json::from_value(payload)
+            .map_err(|error| EngineError::Protocol(format!("malformed import response: {error}")))
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, EngineError> {
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        Message::request(id, method, params)
+            .write_to(&mut self.writer)
+            .map_err(|source| io_error("failed to write request", source))?;
+        loop {
+            let line = read_line(&mut self.reader, "failed to read engine response")?;
+            let message = Message::from_json_line(&line).map_err(|error| {
+                EngineError::Protocol(format!(
+                    "malformed message from engine: {error}: offending line {:?}",
+                    trim_line(&line)
+                ))
+            })?;
+            match message {
+                Message::Response(response) if response.id == id => {
+                    if let Some(error) = response.error {
+                        return Err(EngineError::Remote {
+                            code: error.code,
+                            message: error.message,
+                        });
+                    }
+                    return Ok(response.ok.unwrap_or(Value::Null));
+                }
+                Message::Response(response) => {
+                    return Err(EngineError::Protocol(format!(
+                        "response id mismatch: expected {id}, got {}",
+                        response.id
+                    )));
+                }
+                Message::Event(_) => continue,
+                other => {
+                    return Err(EngineError::Protocol(format!(
+                        "unexpected message while waiting for response: {other:?}"
+                    )));
+                }
+            }
+        }
     }
 
     pub fn close(mut self) {
