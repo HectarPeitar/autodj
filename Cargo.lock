@@ -363,6 +363,7 @@ name = "autodj-terminal-driver"
 version = "0.1.0"
 dependencies = [
  "autodj-protocol",
+ "opendj-engine",
  "serde",
  "serde_json",
 ]

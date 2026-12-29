@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
     AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, IMPORT_METHOD,
-    ImportRequest, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
+    ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
+    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
     PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
     PreloadResponse, RESUME_METHOD, Request, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
     TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
@@ -362,6 +363,74 @@ impl<W: Write> Server<W> {
         Ok(self.playback.as_mut().expect("playback started"))
     }
 
+    fn mix_plan(
+        &self,
+        request: &MixPlanRequest,
+    ) -> Result<MixPlanResponse, (&'static str, String)> {
+        let tracks = self
+            .library
+            .all_tracks(|_| true)
+            .map_err(|error| ("library_failed", format!("failed to read Library: {error}")))?;
+        let find = |track_id: usize| -> Result<Track, (&'static str, String)> {
+            tracks
+                .iter()
+                .find(|track| track.id == track_id)
+                .cloned()
+                .ok_or_else(|| {
+                    (
+                        "track_not_found",
+                        format!("track {track_id} is not in the Library"),
+                    )
+                })
+        };
+        let from = find(request.from_track_id)?;
+        let to = find(request.to_track_id)?;
+        let from_features = self
+            .features
+            .load(request.from_track_id)
+            .map_err(|message| ("library_failed", message))?;
+        let to_features = self
+            .features
+            .load(request.to_track_id)
+            .map_err(|message| ("library_failed", message))?;
+        let mut missing = Vec::new();
+        if from_features.is_none() {
+            missing.push(request.from_track_id);
+        }
+        if to_features.is_none() && request.to_track_id != request.from_track_id {
+            missing.push(request.to_track_id);
+        }
+        if !missing.is_empty() {
+            let message = if missing.len() == 1 {
+                format!("track {} has not been analysed", missing[0])
+            } else {
+                let ids: Vec<String> = missing.iter().map(usize::to_string).collect();
+                format!("tracks {} have not been analysed", ids.join(", "))
+            };
+            return Ok(MixPlanResponse::Fallback {
+                from_track_id: request.from_track_id,
+                to_track_id: request.to_track_id,
+                reason: MixPlanFallbackReason::MissingFeatures,
+                message,
+            });
+        }
+        let from_features = from_features.expect("checked above");
+        let to_features = to_features.expect("checked above");
+        match crate::mix_plan::compute(&from, &from_features, &to, &to_features) {
+            Ok(plan) => Ok(MixPlanResponse::Planned {
+                from_track_id: request.from_track_id,
+                to_track_id: request.to_track_id,
+                plan,
+            }),
+            Err(fallback) => Ok(MixPlanResponse::Fallback {
+                from_track_id: request.from_track_id,
+                to_track_id: request.to_track_id,
+                reason: fallback.reason,
+                message: fallback.message,
+            }),
+        }
+    }
+
     fn handle_request(&mut self, request: Request) -> RequestResult {
         let id = request.id;
         match request.method.as_str() {
@@ -485,6 +554,17 @@ impl<W: Write> Server<W> {
                     )),
                 }
             }
+            MIX_PLAN_METHOD => match decode_params::<MixPlanRequest>(&request.params) {
+                Ok(params) => match self.mix_plan(&params) {
+                    Ok(response) => RequestResult::Respond(response_ok(id, response)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => {
+                    RequestResult::Respond(Message::response_error(id, "invalid_request", message))
+                }
+            },
             PLAY_METHOD => match decode_params::<PlayRequest>(&request.params) {
                 Ok(params) => match find_track(&self.library, params.track_id) {
                     Ok(track) => {

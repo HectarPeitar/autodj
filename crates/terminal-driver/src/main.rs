@@ -3,13 +3,16 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use autodj_protocol::{Event, TransportState};
+use autodj_protocol::{
+    Event, MixPlanFallbackReason, MixPlanResponse, MixPlanStart, PhraseFeatures, TransportState,
+};
 use autodj_terminal_driver::{AnalysisEvent, EngineClient, EngineError};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Import(Vec<String>),
     Analyse(Vec<usize>),
+    MixPlan(usize, usize),
     Play(usize),
     Preload(usize),
     Pause,
@@ -64,6 +67,18 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Command::Analyse(track_ids))
+        }
+        "mix_plan" => {
+            if args.len() != 3 {
+                return Err(usage("mix_plan <from-track-id> <to-track-id>"));
+            }
+            let from = args[1]
+                .parse::<usize>()
+                .map_err(|error| format!("invalid from track id {:?}: {error}", args[1]))?;
+            let to = args[2]
+                .parse::<usize>()
+                .map_err(|error| format!("invalid to track id {:?}: {error}", args[2]))?;
+            Ok(Command::MixPlan(from, to))
         }
         "play" => {
             let id = parse_track_id(args).ok_or_else(|| usage("play <track-id>"))?;
@@ -309,6 +324,13 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
                 Err(format!("{failures} track(s) failed analysis"))
             }
         }
+        Command::MixPlan(from, to) => {
+            let response = client
+                .mix_plan(*from, *to)
+                .map_err(|error| error.to_string())?;
+            print_mix_plan(response);
+            Ok(false)
+        }
         Command::Play(track_id) => {
             let response = client.play(*track_id).map_err(|error| error.to_string())?;
             println!(
@@ -365,6 +387,65 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
         }
         Command::Quit => Ok(true),
         Command::Wait(_) => Ok(false),
+    }
+}
+
+fn print_mix_plan(response: MixPlanResponse) {
+    match response {
+        MixPlanResponse::Planned {
+            from_track_id,
+            to_track_id,
+            plan,
+        } => {
+            println!(
+                "Mix plan {from_track_id} -> {to_track_id}: start {:.2} s, end {:.2} s ({}), in point {:.2} s, swap {}",
+                plan.start,
+                plan.end,
+                mix_plan_start_name(plan.from),
+                plan.in_point,
+                plan.swap
+                    .map_or_else(|| "none".to_string(), |s| format!("{s:.2} s")),
+            );
+            print_plan_phrase("outgoing", plan.from_phrase.as_ref());
+            print_plan_phrase("incoming", plan.to_phrase.as_ref());
+        }
+        MixPlanResponse::Fallback {
+            from_track_id,
+            to_track_id,
+            reason,
+            message,
+        } => {
+            println!(
+                "No mix plan {from_track_id} -> {to_track_id}: {} ({message})",
+                mix_plan_fallback_name(reason)
+            );
+        }
+    }
+}
+
+fn print_plan_phrase(label: &str, phrase: Option<&PhraseFeatures>) {
+    match phrase {
+        Some(phrase) => println!(
+            "  {label} phrase {} {:.2}..{:.2} s (energy {})",
+            phrase.kind, phrase.start, phrase.end, phrase.energy
+        ),
+        None => println!("  {label} phrase: none"),
+    }
+}
+
+fn mix_plan_start_name(start: MixPlanStart) -> &'static str {
+    match start {
+        MixPlanStart::Outro => "outro",
+        MixPlanStart::Phrase => "phrase",
+        MixPlanStart::Imported => "imported",
+        MixPlanStart::Paired => "paired",
+    }
+}
+
+fn mix_plan_fallback_name(reason: MixPlanFallbackReason) -> &'static str {
+    match reason {
+        MixPlanFallbackReason::MissingFeatures => "missing_features",
+        MixPlanFallbackReason::NoUsablePlan => "no_usable_plan",
     }
 }
 

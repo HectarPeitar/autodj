@@ -8,3 +8,6 @@ license.workspace = true
 autodj-protocol = { path = "../protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+opendj-engine = { workspace = true }

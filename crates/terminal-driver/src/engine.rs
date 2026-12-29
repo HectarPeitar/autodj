@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use autodj_protocol::{
     ANALYSE_METHOD, AnalyseRequest, AnalyseResponse, Event, Handshake, IMPORT_METHOD,
-    ImportRequest, ImportResponse, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD,
-    PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId,
-    SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
+    ImportRequest, ImportResponse, MIX_PLAN_METHOD, Message, MixPlanRequest, MixPlanResponse,
+    NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD, PlayRequest, PlayResponse,
+    PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId, SEEK_METHOD, STOP_METHOD,
+    SeekRequest, SeekResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -134,6 +135,21 @@ impl EngineClient {
             EngineError::Protocol(format!("failed to encode import request: {error}"))
         })?;
         self.request_payload(IMPORT_METHOD, params)
+    }
+
+    pub fn mix_plan(
+        &mut self,
+        from_track_id: usize,
+        to_track_id: usize,
+    ) -> Result<MixPlanResponse, EngineError> {
+        let params = serde_json::to_value(MixPlanRequest {
+            from_track_id,
+            to_track_id,
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode mix_plan request: {error}"))
+        })?;
+        self.request_payload(MIX_PLAN_METHOD, params)
     }
 
     pub fn play(&mut self, track_id: usize) -> Result<PlayResponse, EngineError> {

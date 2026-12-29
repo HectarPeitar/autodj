@@ -1,0 +1,4 @@
+{"type":"request","id":17,"method":"mix_plan","params":{"from_track_id":1000000,"to_track_id":1000001}}
+{"type":"response","id":17,"ok":{"status":"planned","from_track_id":1000000,"to_track_id":1000001,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":{"start":160.0,"end":192.0,"kind":"Outro","energy":4},"to_phrase":{"start":0.0,"end":32.0,"kind":"Intro","energy":3}}}}
+{"type":"response","id":18,"ok":{"status":"fallback","from_track_id":1000000,"to_track_id":1000002,"reason":"missing_features","message":"track 1000002 has not been analysed"}}
+{"type":"response","id":19,"ok":{"status":"fallback","from_track_id":1000000,"to_track_id":1000001,"reason":"no_usable_plan","message":"no phrase mix fits before the end of track 1000000"}}
