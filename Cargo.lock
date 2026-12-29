@@ -342,6 +342,9 @@ dependencies = [
  "opendj-app-core",
  "opendj-engine",
  "opendj-library",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

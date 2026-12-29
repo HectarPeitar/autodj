@@ -8,3 +8,6 @@ license.workspace = true
 opendj-app-core = { workspace = true }
 opendj-engine = { workspace = true }
 opendj-library = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
