@@ -1,0 +1,2 @@
+{"type":"request","id":1,"method":"example","params":{"value":"hello"}}
+{"type":"request","id":2,"method":"import","params":{"paths":["/music/set","/music/list.m3u8","/music/a.wav"]}}
