@@ -1,0 +1,2 @@
+{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}
+{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-brain","version":"0.1.0"}}

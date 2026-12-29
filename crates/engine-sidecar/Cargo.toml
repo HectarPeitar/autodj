@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+autodj-protocol = { path = "../protocol" }
 opendj-app-core = { workspace = true }
 opendj-engine = { workspace = true }
 opendj-library = { workspace = true }

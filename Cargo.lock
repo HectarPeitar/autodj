@@ -339,6 +339,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "autodj-engine-sidecar"
 version = "0.1.0"
 dependencies = [
+ "autodj-protocol",
  "opendj-app-core",
  "opendj-engine",
  "opendj-library",
@@ -347,10 +348,17 @@ dependencies = [
 [[package]]
 name = "autodj-protocol"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "autodj-terminal-driver"
 version = "0.1.0"
+dependencies = [
+ "autodj-protocol",
+]
 
 [[package]]
 name = "autodj-ui-rune"
