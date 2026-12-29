@@ -2,3 +2,16 @@
 /logs
 .DS_Store
 /.cargo/config.toml
+
+# Local test audio — never commit
+*.mp3
+*.flac
+*.wav
+*.m4a
+*.ogg
+*.opus
+*.aiff
+*.aif
+*.zip
+/raveform/
+/local-tracks/

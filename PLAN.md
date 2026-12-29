@@ -152,6 +152,12 @@ Do not rewrite beat/phrase detection or audio decoding in Blood for this prototy
 
 Keep Rust fixtures of openDJ's ordering and transition plans as an oracle. When the brain implements an order, compare its output with the fixture before trusting it. Those fixtures also become the Rust tests for the later port.
 
+### Test audio and fixtures
+
+- Local raveform test tracks live outside the repo and are read-only; audio files, zips, `raveform/` and `local-tracks/` are gitignored. Never commit audio or raveform metadata (`tracks.jsonl`, `mixes.jsonl`, genres).
+- Committed golden fixtures reference tracks by content hash or stable track id only, never by filename, title, video id or path.
+- Deterministic fixtures (synthetic features like openDJ's `fixtures.rs`, plus recorded order/plan JSON) keep CI runnable without the audio.
+
 ## Ordering and transitions
 
 Treat these as separate problems:
@@ -243,7 +249,7 @@ autodj/
 - [ ] Expose the openDJ phrase-aware mix plan for a pair.
 - [ ] Versioned JSON-lines protocol in `crates/protocol` (handshake, request ids, events); sample messages in `fixtures/protocol/`.
 - [ ] Terminal Engine protocol client in `crates/terminal-driver`.
-- [ ] Record golden fixtures from openDJ ordering/plans.
+- [ ] Record golden fixtures from openDJ ordering/plans (track by content hash only; no paths, filenames or titles).
 
 ### Phase 2: Blood brain
 
