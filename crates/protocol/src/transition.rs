@@ -25,7 +25,7 @@ pub enum ArmMode {
     DefaultFade,
 }
 
-/// Payload of a successful [`ARM_METHOD`] response.
+/// Payload of a successful [`ARM_METHOD`] or `next` response: the chosen transition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArmResponse {
     pub deck: usize,

@@ -29,6 +29,38 @@ impl Drop for TempDir {
     }
 }
 
+fn write_fixture_wav(path: &Path, bars: usize) {
+    let fixture = opendj_engine::fixtures::odd_meter(4, 120.0, bars);
+    let mut samples = Vec::new();
+    for chunk in fixture.audio.decoded_chunks() {
+        for frame in chunk {
+            for channel in *frame {
+                let s = (channel.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+                samples.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+    }
+    let channels = 2u16;
+    let rate = fixture.audio.sample_rate;
+    let block = channels * 2;
+    let data_len = samples.len() as u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&channels.to_le_bytes());
+    bytes.extend_from_slice(&rate.to_le_bytes());
+    bytes.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+    bytes.extend_from_slice(&block.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.extend_from_slice(&samples);
+    fs::write(path, bytes).expect("write fixture wav");
+}
+
 fn write_wav(path: &Path, seconds: f64) {
     let samples = vec![0i16; (44_100.0 * seconds) as usize];
     let data_len = (samples.len() * 2) as u32;
@@ -140,6 +172,60 @@ fn terminal_driver_arms_plan_and_watches_default_fade_fallback() {
             "session stdout should contain {expected:?}: {stdout}\nstderr: {stderr}"
         );
     }
+}
+
+#[test]
+fn terminal_driver_next_chooses_the_next_phrase_boundary() {
+    let temp = TempDir::new("next-phrase");
+    let root = temp.path();
+    let home = root.join("home");
+    fs::create_dir_all(&home).expect("create home");
+    let track_a = root.join("a.wav");
+    let track_b = root.join("b.wav");
+    write_fixture_wav(&track_a, 24);
+    write_fixture_wav(&track_b, 24);
+    let library = root.join("library.sqlite");
+    let a_arg = track_a.to_string_lossy().into_owned();
+    let b_arg = track_b.to_string_lossy().into_owned();
+    let import = driver_command(&library, &home, &["import", &a_arg, &b_arg])
+        .output()
+        .expect("run terminal driver import");
+    assert!(
+        import.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    let ids: Vec<usize> = String::from_utf8_lossy(&import.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("Imported track "))
+        .map(|id| id.trim().parse().expect("track id"))
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let (a, b) = (ids[0], ids[1]);
+
+    let script = format!("analyse {a} {b}\nplay {a}\npreload {b}\nnext\nwait 50\nstop\n");
+    let output = run_session(&library, &home, &script);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    for expected in [
+        "Analysed track",
+        "Playing track",
+        "Preloaded track",
+        &format!("Next transition started: track {b} on deck 2: phrase plan 16.004..32.004 s"),
+        "outgoing phrase Drop",
+        "incoming phrase Intro",
+        "Stopped: state=stopped",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "session stdout should contain {expected:?}: {stdout}\nstderr: {stderr}"
+        );
+    }
+    assert!(!stdout.contains("Warning:"), "stdout: {stdout}");
 }
 
 #[test]

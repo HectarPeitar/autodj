@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::features::FeatureStore;
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
-use crate::transition::{ArmContext, resolve_arm};
+use crate::transition::{ArmContext, resolve_arm, resolve_next};
 use crate::worker::{AnalysisWorker, WorkerEvent, WorkerTask};
 
 const TICK: Duration = Duration::from_millis(10);
@@ -518,6 +518,121 @@ impl<W: Write> Server<W> {
         }
     }
 
+    fn handle_next(&mut self, id: RequestId) -> RequestResult {
+        let target = match self.playback.as_ref() {
+            Some(playback) => match playback.next_target() {
+                Ok(target) => target,
+                Err(error) => return RequestResult::Respond(playback_error(id, error)),
+            },
+            None => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "nothing_preloaded",
+                    "no track is preloaded",
+                ));
+            }
+        };
+        let resolved = match target.outgoing {
+            Some(outgoing) => {
+                let to_track = match find_track(&self.library, target.track_id) {
+                    Ok(track) => track,
+                    Err(message) => {
+                        return RequestResult::Respond(Message::response_error(
+                            id,
+                            "track_not_found",
+                            message,
+                        ));
+                    }
+                };
+                let from_track = match find_track(&self.library, outgoing.track_id) {
+                    Ok(track) => track,
+                    Err(message) => {
+                        return RequestResult::Respond(Message::response_error(
+                            id,
+                            "track_not_found",
+                            message,
+                        ));
+                    }
+                };
+                let from_features = match self.features.load(outgoing.track_id) {
+                    Ok(features) => features,
+                    Err(message) => {
+                        return RequestResult::Respond(Message::response_error(
+                            id,
+                            "library_failed",
+                            message,
+                        ));
+                    }
+                };
+                let to_features = match self.features.load(target.track_id) {
+                    Ok(features) => features,
+                    Err(message) => {
+                        return RequestResult::Respond(Message::response_error(
+                            id,
+                            "library_failed",
+                            message,
+                        ));
+                    }
+                };
+                let context = ArmContext {
+                    outgoing_track_id: outgoing.track_id,
+                    incoming_track_id: target.track_id,
+                    outgoing_duration: outgoing.duration,
+                    incoming_duration: to_track.duration,
+                    outgoing_bpm: from_features
+                        .as_ref()
+                        .map_or(from_track.bpm, |features| features.bpm),
+                    incoming_bpm: to_features
+                        .as_ref()
+                        .map_or(to_track.bpm, |features| features.bpm),
+                    outgoing_analysed: from_features.is_some(),
+                    incoming_analysed: to_features.is_some(),
+                };
+                let (pair_plan, plan_unavailable) =
+                    match (from_features.as_ref(), to_features.as_ref()) {
+                        (Some(from_features), Some(to_features)) => {
+                            match crate::mix_plan::compute(
+                                &from_track,
+                                from_features,
+                                &to_track,
+                                to_features,
+                            ) {
+                                Ok(plan) => (Some(plan), None),
+                                Err(fallback) => (None, Some(fallback.message)),
+                            }
+                        }
+                        _ => (None, None),
+                    };
+                let resolved = resolve_next(
+                    outgoing.position,
+                    &context,
+                    from_features.as_ref(),
+                    pair_plan.as_ref(),
+                    plan_unavailable.as_deref(),
+                );
+                if let Some(warning) = &resolved.warning {
+                    eprintln!("autodj-engine-sidecar: transition warning: {warning}");
+                }
+                Some(resolved)
+            }
+            None => None,
+        };
+        let result = match self.playback.as_mut() {
+            Some(playback) => playback.next(resolved),
+            None => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "nothing_preloaded",
+                    "no track is preloaded",
+                ));
+            }
+        };
+        match result {
+            Ok(response) => RequestResult::Respond(response_ok(id, response)),
+            Err(error) => RequestResult::Respond(playback_error(id, error)),
+        }
+    }
+
     fn handle_request(&mut self, request: Request) -> RequestResult {
         let id = request.id;
         match request.method.as_str() {
@@ -763,17 +878,7 @@ impl<W: Write> Server<W> {
                 }
             },
             NEXT_METHOD => match expect_no_params(&request.params) {
-                Ok(()) => match self.playback.as_mut() {
-                    Some(playback) => match playback.next() {
-                        Ok(snapshot) => RequestResult::Respond(response_ok(id, snapshot)),
-                        Err(error) => RequestResult::Respond(playback_error(id, error)),
-                    },
-                    None => RequestResult::Respond(Message::response_error(
-                        id,
-                        "nothing_preloaded",
-                        "no track is preloaded",
-                    )),
-                },
+                Ok(()) => self.handle_next(id),
                 Err(message) => {
                     RequestResult::Respond(Message::response_error(id, "invalid_request", message))
                 }

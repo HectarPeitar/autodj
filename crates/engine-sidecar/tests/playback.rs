@@ -15,6 +15,7 @@ use autodj_protocol::{
     TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT,
     TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
+use autodj_protocol::{ArmMode, ArmResponse};
 
 const ENGINE_SENDER: &str = "autodj-engine-sidecar";
 
@@ -368,8 +369,15 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     assert_eq!(preloaded_state.state, TransportState::Playing);
 
     let next_response = engine.request(7, NEXT_METHOD, serde_json::json!({}));
-    let next_state: PlaybackStateEvent = ok_payload(next_response);
-    assert_eq!(next_state.state, TransportState::Playing);
+    let next: ArmResponse = ok_payload(next_response);
+    assert_eq!(next.mode, ArmMode::DefaultFade);
+    assert_eq!(next.deck, 1);
+    assert_eq!(next.track_id, b);
+    assert_eq!(next.plan, None);
+    assert!(next.mix_end > next.mix_point);
+    let warning = next.warning.expect("missing analysis warning");
+    assert!(warning.contains("not been analysed"), "warning: {warning}");
+    assert!(warning.contains("Default fade"), "warning: {warning}");
     let progress: TransitionProgressEvent = engine
         .wait_for_event(Duration::from_secs(3), |message| {
             matches!(

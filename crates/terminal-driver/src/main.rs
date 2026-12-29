@@ -411,12 +411,8 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
             Ok(false)
         }
         Command::Next => {
-            let state = client.next_track().map_err(|error| error.to_string())?;
-            println!(
-                "Next transition started: state={} track_id={:?}",
-                state_name(state.state),
-                state.track_id
-            );
+            let response = client.next_track().map_err(|error| error.to_string())?;
+            print_transition_response("Next transition started:", &response);
             Ok(false)
         }
         Command::Stop => {
@@ -463,12 +459,16 @@ fn print_mix_plan(response: MixPlanResponse) {
 }
 
 fn print_arm_response(response: &ArmResponse) {
+    print_transition_response("Armed", response);
+}
+
+fn print_transition_response(label: &str, response: &ArmResponse) {
     let mode = match response.mode {
         ArmMode::PhrasePlan => "phrase plan",
         ArmMode::DefaultFade => "default fade",
     };
     println!(
-        "Armed track {} on deck {}: {} {:.3}..{:.3} s",
+        "{label} track {} on deck {}: {} {:.3}..{:.3} s",
         response.track_id,
         response.deck + 1,
         mode,

@@ -189,7 +189,7 @@ pub enum TransportState {
     Paused,
 }
 
-/// Payload of a [`PLAYBACK_STATE_EVENT`] event and of pause/resume/next/stop responses.
+/// Payload of a [`PLAYBACK_STATE_EVENT`] event and of pause/resume/stop responses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackStateEvent {
     pub state: TransportState,
