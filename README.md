@@ -11,3 +11,8 @@ The app is separate from openDJ. Proven rules and requirements will be ported ba
 ## Status
 
 Early setup. The architecture is still being worked out.
+
+## Licence
+
+autodj's source is GPL-2.0-or-later. The full text of version 2 is in
+[LICENSE](LICENSE).
