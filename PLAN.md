@@ -62,7 +62,7 @@ Both links use the same JSON-lines envelope:
 
 - Handshake message first in each direction carries the protocol version (and sender name/version); a mismatch stops with a clear error.
 - Requests carry an `id` and receive one response with the same `id` — either `ok` plus a payload, or an `error` with `code` and `message`. Events carry no `id` and may arrive at any time.
-- Field names are stable; Rust types live in `crates/protocol` and their Blood mirrors in `blood/brain`. Shared sample messages in `fixtures/protocol/` are tested on the Rust side now; the Blood mirror and its checks against the same fixtures arrive in Phase 2.
+- Field names are stable; Rust types live in `crates/protocol` and their Blood mirrors in `blood/brain`. Shared sample messages in `fixtures/protocol/` are checked by both sides against the same fixtures.
 
 Message roles:
 
@@ -253,6 +253,7 @@ autodj/
 
 ### Phase 2: Blood brain
 
+- [x] Shared UI↔Brain wire contract and Blood protocol mirror checked against the shared fixtures.
 - [ ] Read track features and maintain Pool, Queue, Pins, Preload lock and Session state.
 - [ ] Implement openDJ's six baseline orders and compare against fixtures.
 - [ ] Next-track picker and default-fade fallback when tracks lack analysis.
