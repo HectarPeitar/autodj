@@ -8,6 +8,8 @@ A small party auto-DJ and a testbed for openDJ's beat-grid, phrase and Automix a
 
 The app is separate from openDJ. Proven rules and requirements will be ported back to openDJ later.
 
+See [PLAN.md](PLAN.md) for the architecture, scope and build order.
+
 ## Status
 
 Early setup. The architecture is still being worked out.
