@@ -231,9 +231,9 @@ autodj/
 
 ### Phase 0: bootstrap
 
-- [ ] Create the Rust workspace with `crates/protocol`, `crates/engine-sidecar`, `crates/ui-rune` and `crates/terminal-driver`; pin Rune to a `dev` revision and Blood to 0.0.26; record in `compat/UPSTREAM.md`.
-- [ ] Add `compat/UPSTREAM.md`.
-- [ ] Set up the openDJ dependency: local path during development, pinned public git rev for builds.
+- [x] Create the Rust workspace with `crates/protocol`, `crates/engine-sidecar`, `crates/ui-rune` and `crates/terminal-driver`; pin Rune to a `dev` revision and Blood to 0.0.26; record in `compat/UPSTREAM.md`.
+- [x] Add `compat/UPSTREAM.md`.
+- [x] Set up the openDJ dependency: local path during development, pinned public git rev for builds.
 
 ### Phase 1: engine sidecar
 
