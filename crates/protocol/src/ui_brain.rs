@@ -1,0 +1,152 @@
+//! UI↔Brain operator intents and full Session snapshots.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AnalysisProgress, ArmMode, MixPlanFallbackReason, TrackFeatures, TransportState};
+
+/// Request methods for UI operator intents.
+pub const OPEN_POOL_METHOD: &str = "open_pool";
+pub const ADD_TO_POOL_METHOD: &str = "add_to_pool";
+pub const ADD_TO_QUEUE_METHOD: &str = "add_to_queue";
+pub const MOVE_QUEUE_ENTRY_METHOD: &str = "move_queue_entry";
+pub const REMOVE_QUEUE_ENTRY_METHOD: &str = "remove_queue_entry";
+pub const START_METHOD: &str = "start";
+pub const SET_ORDER_MODE_METHOD: &str = "set_order_mode";
+pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
+
+/// Event emitted after every Session change with the full current state.
+pub const SESSION_SNAPSHOT_EVENT: &str = "session_snapshot";
+
+/// Parameters of an [`OPEN_POOL_METHOD`] intent: folders, playlists or audio files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPoolRequest {
+    pub paths: Vec<String>,
+}
+
+/// Parameters of an [`ADD_TO_POOL_METHOD`] intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddToPoolRequest {
+    pub track_id: usize,
+}
+
+/// Parameters of an [`ADD_TO_QUEUE_METHOD`] intent; `position` is the Queue insertion index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddToQueueRequest {
+    pub track_id: usize,
+    pub position: usize,
+}
+
+/// Parameters of a [`MOVE_QUEUE_ENTRY_METHOD`] intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveQueueEntryRequest {
+    pub from_position: usize,
+    pub to_position: usize,
+}
+
+/// Parameters of a [`REMOVE_QUEUE_ENTRY_METHOD`] intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveQueueEntryRequest {
+    pub position: usize,
+}
+
+/// Named rules that order the Pool into the Queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderMode {
+    EnergyAware,
+    Shuffle,
+    BpmLowToHigh,
+    BpmHighToLow,
+    HarmonicPath,
+    SmoothFlow,
+    Reverse,
+}
+
+/// Parameters of a [`SET_ORDER_MODE_METHOD`] intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetOrderModeRequest {
+    pub order_mode: OrderMode,
+}
+
+/// Parameters of a [`SET_PLANNED_LENGTH_METHOD`] intent; `None` clears the target length.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetPlannedLengthRequest {
+    pub planned_length_seconds: Option<f64>,
+}
+
+/// One warning or error shown in a Session snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// The Preload lock on the armed next track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreloadLock {
+    pub active: bool,
+    pub track_id: Option<usize>,
+}
+
+/// Stage of the currently armed transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionState {
+    Armed,
+    InProgress,
+}
+
+/// The currently armed or running transition for the next pair of tracks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionStatus {
+    pub from_track_id: Option<usize>,
+    pub to_track_id: usize,
+    pub mode: ArmMode,
+    pub state: TransitionState,
+    pub mix_point: f64,
+    pub mix_end: f64,
+    pub progress: f64,
+    #[serde(default)]
+    pub fallback_reason: Option<MixPlanFallbackReason>,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+/// Import progress for the current Pool import, as completed and total paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportProgress {
+    pub completed_paths: usize,
+    pub total_paths: usize,
+}
+
+/// Full Session state sent to the UI after every change.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionSnapshot {
+    #[serde(default)]
+    pub pool: Vec<usize>,
+    #[serde(default)]
+    pub queue: Vec<usize>,
+    /// Pinned Queue entry positions.
+    #[serde(default)]
+    pub pins: Vec<usize>,
+    #[serde(default)]
+    pub features: Vec<TrackFeatures>,
+    pub current_track_id: Option<usize>,
+    pub next_track_id: Option<usize>,
+    pub playback_state: TransportState,
+    pub order_mode: OrderMode,
+    pub planned_length_seconds: Option<f64>,
+    pub preload_lock: PreloadLock,
+    pub transition: Option<TransitionStatus>,
+    pub import_progress: Option<ImportProgress>,
+    #[serde(default)]
+    pub analysis_progress: Vec<AnalysisProgress>,
+    #[serde(default)]
+    pub warnings: Vec<Diagnostic>,
+    #[serde(default)]
+    pub errors: Vec<Diagnostic>,
+}

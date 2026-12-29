@@ -1,0 +1,250 @@
+/// Shared-fixture and protocol-rule tests for the Blood wire contract mirror.
+namespace autodj.brain.protocol
+
+priv fn fixture_lines(name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path: str = "../../fixtures/protocol/$name"
+    std.sys.Fs.read_text(path)?.lines()
+}
+
+priv fn params_of<T: std.Json>(request: Request) -> T fails { std.json.Bad } {
+    std.json.decode<T>(std.json.encode(request.params))?
+}
+
+test "shared protocol fixtures decode and re-encode identically" {
+    provide { std.sys.SystemFs } {
+        for file in [
+            "handshake.jsonl",
+            "request.jsonl",
+            "response_ok.jsonl",
+            "response_error.jsonl",
+            "event.jsonl",
+            "analysis.jsonl",
+            "playback.jsonl",
+            "mix_plan.jsonl",
+            "transition.jsonl",
+            "ui_brain.jsonl",
+        ] {
+            let lines = fixture_lines(file)?
+            assert !lines.is_empty()
+            for line in lines {
+                let message = Message.from_json_line(line)?
+                let encoded = Message.to_json_line(message)
+                assert encoded.byte(encoded.len() - 1u64) == '\n'
+                assert encoded[0u64..encoded.len() - 1u64] == line
+                assert Message.to_json_line(Message.from_json_line(encoded)?) == encoded
+            }
+        }
+    }
+}
+
+test "ui_brain fixtures decode to every typed intent" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("ui_brain.jsonl")?
+        let methods: Vec<str> = []
+        let planned_lengths: Vec<Option<f64>> = []
+        for line in lines {
+            let message = Message.from_json_line(line)?
+            match message {
+                .Request { method, params, .. } => {
+                    methods.push(method.clone())
+                    if method == OPEN_POOL_METHOD {
+                        let request = params_of<OpenPoolRequest>(Request { id: 0u64, method, params })?
+                        assert request.paths.len() == 3u64
+                        assert request.paths[0u64] == "/music/set"
+                    } else if method == ADD_TO_POOL_METHOD {
+                        let request = params_of<AddToPoolRequest>(Request { id: 0u64, method, params })?
+                        assert request.track_id == 1000002u64
+                    } else if method == ADD_TO_QUEUE_METHOD {
+                        let request = params_of<AddToQueueRequest>(Request { id: 0u64, method, params })?
+                        assert request.track_id == 1000002u64 && request.position == 1u64
+                    } else if method == MOVE_QUEUE_ENTRY_METHOD {
+                        let request = params_of<MoveQueueEntryRequest>(Request { id: 0u64, method, params })?
+                        assert request.from_position == 2u64 && request.to_position == 0u64
+                    } else if method == REMOVE_QUEUE_ENTRY_METHOD {
+                        let request = params_of<RemoveQueueEntryRequest>(Request { id: 0u64, method, params })?
+                        assert request.position == 1u64
+                    } else if method == SET_ORDER_MODE_METHOD {
+                        let request = params_of<SetOrderModeRequest>(Request { id: 0u64, method, params })?
+                        assert request.order_mode == OrderMode.SmoothFlow
+                    } else if method == SET_PLANNED_LENGTH_METHOD {
+                        let request = params_of<SetPlannedLengthRequest>(Request { id: 0u64, method, params })?
+                        planned_lengths.push(request.planned_length_seconds)
+                    } else {
+                        assert std.json.encode(params) == "{}"
+                    }
+                },
+                _ => (),
+            }
+        }
+        for method in [
+            OPEN_POOL_METHOD,
+            ADD_TO_POOL_METHOD,
+            ADD_TO_QUEUE_METHOD,
+            MOVE_QUEUE_ENTRY_METHOD,
+            REMOVE_QUEUE_ENTRY_METHOD,
+            START_METHOD,
+            PAUSE_METHOD,
+            RESUME_METHOD,
+            NEXT_METHOD,
+            STOP_METHOD,
+            SET_ORDER_MODE_METHOD,
+            SET_PLANNED_LENGTH_METHOD,
+        ] {
+            assert methods.contains(method)
+        }
+        assert planned_lengths.len() == 2u64
+        assert planned_lengths[0u64] == .Some(5400.0)
+        assert planned_lengths[1u64] is .None
+    }
+}
+
+test "ui_brain snapshot fixtures decode to the full Session state" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("ui_brain.jsonl")?
+        let snapshots: Vec<SessionSnapshot> = []
+        for line in lines {
+            let message = Message.from_json_line(line)?
+            match message {
+                .Event { event, data } => {
+                    if event == SESSION_SNAPSHOT_EVENT {
+                        let snapshot: SessionSnapshot = std.json.decode<SessionSnapshot>(std.json.encode(data))?
+                        snapshots.push(move snapshot)
+                    }
+                },
+                _ => (),
+            }
+        }
+        assert snapshots.len() == 2u64
+        let idle = snapshots[0u64].clone()
+        assert idle.pool.len() == 0u64 && idle.queue.len() == 0u64
+        assert idle.features.len() == 0u64
+        assert idle.current_track_id is .None && idle.next_track_id is .None
+        assert idle.playback_state == TransportState.Stopped
+        assert idle.order_mode == OrderMode.SmoothFlow
+        assert idle.planned_length_seconds is .None
+        assert idle.preload_lock == PreloadLock { active: false, track_id: .None }
+        assert idle.transition is .None && idle.import_progress is .None
+        assert idle.analysis_progress.len() == 0u64
+        assert idle.warnings.len() == 0u64 && idle.errors.len() == 0u64
+
+        let active = snapshots[1u64].clone()
+        assert active.pool == [1000000u64, 1000001u64]
+        assert active.queue == [1000001u64]
+        assert active.pins == [0u64]
+        assert active.features.len() == 2u64
+        assert active.features[0u64].track_id == 1000000u64
+        assert active.features[1u64].track_id == 1000001u64
+        assert active.features[1u64].beat_grid.start == .Some(0.0)
+        assert active.current_track_id == .Some(1000000u64)
+        assert active.next_track_id == .Some(1000001u64)
+        assert active.playback_state == TransportState.Playing
+        assert active.planned_length_seconds == .Some(5400.0)
+        assert active.preload_lock == PreloadLock { active: true, track_id: .Some(1000001u64) }
+        let transition = active.transition.clone() ?? TransitionStatus {
+            from_track_id: .None,
+            to_track_id: 0u64,
+            mode: .DefaultFade,
+            state: .Armed,
+            mix_point: 0.0,
+            mix_end: 0.0,
+            progress: 0.0,
+            fallback_reason: .None,
+            warning: .None,
+        }
+        assert transition.from_track_id == .Some(1000000u64)
+        assert transition.to_track_id == 1000001u64
+        assert transition.mode == ArmMode.PhrasePlan
+        assert transition.state == TransitionState.InProgress
+        assert transition.mix_point == 160.0 && transition.mix_end == 192.0
+        assert transition.progress == 0.5
+        assert transition.fallback_reason is .None && transition.warning is .None
+        assert active.import_progress == .Some(ImportProgress { completed_paths: 3u64, total_paths: 3u64 })
+        assert active.analysis_progress.len() == 1u64
+        assert active.analysis_progress[0u64].track_id == 1000003u64
+        assert active.analysis_progress[0u64].progress == 0.75
+        assert active.warnings.len() == 1u64
+        assert active.warnings[0u64].code == "preload_lock"
+        assert active.warnings[0u64].track_id == .Some(1000001u64)
+        assert active.errors.len() == 1u64
+        assert active.errors[0u64].code == "not_found"
+        assert active.errors[0u64].path == .Some("/music/missing.wav")
+    }
+}
+
+test "order mode wire names are snake_case" {
+    for (mode, wire) in [
+        (OrderMode.EnergyAware, "\"energy_aware\""),
+        (OrderMode.Shuffle, "\"shuffle\""),
+        (OrderMode.BpmLowToHigh, "\"bpm_low_to_high\""),
+        (OrderMode.BpmHighToLow, "\"bpm_high_to_low\""),
+        (OrderMode.HarmonicPath, "\"harmonic_path\""),
+        (OrderMode.SmoothFlow, "\"smooth_flow\""),
+        (OrderMode.Reverse, "\"reverse\""),
+    ] {
+        assert std.json.encode(mode) == wire
+        assert std.json.decode<OrderMode>(wire)? == mode
+    }
+}
+
+test "malformed and unexpected-role messages fail clearly" {
+    let malformed = try {
+        let _ = Message.from_json_line("{not json")?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert malformed.contains("invalid JSON message")
+
+    let wrong_role = try {
+        let _ = decode_as_role(r#"{"type":"event","event":"audio_error","data":{"message":"lost"}}"#, .Request)?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert wrong_role.contains("unexpected message role")
+    assert wrong_role.contains("request") && wrong_role.contains("event")
+
+    let both = try {
+        let _ = Message.from_json_line(r#"{"type":"response","id":1,"ok":{},"error":{"code":"x","message":"y"}}"#)?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert both.contains("both ok and error")
+
+    let neither = try {
+        let _ = Message.from_json_line(r#"{"type":"response","id":1}"#)?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert neither.contains("neither ok nor error")
+
+    let null_ok = Message.from_json_line(r#"{"type":"response","id":1,"ok":null}"#)?
+    assert Message.to_json_line(null_ok) == "{\"type\":\"response\",\"id\":1,\"ok\":null}\n"
+}
+
+test "handshake compatibility matches the Rust rules" {
+    let compatible = Handshake.local("autodj-brain", "0.1.0")
+    let compatible_error = try {
+        compatible.check_compatible()?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert compatible_error == ""
+
+    let mismatch = Handshake {
+        protocol_version: PROTOCOL_VERSION + 1u32,
+        sender: Sender { name: "autodj-brain", version: "9.9.9" },
+    }
+    let mismatch_error = try {
+        mismatch.check_compatible()?
+        ""
+    } catch {
+        ProtocolError { message } => message,
+    }
+    assert mismatch_error.contains("protocol version mismatch")
+    assert mismatch_error.contains("autodj-brain 9.9.9")
+    assert mismatch_error.contains("2") && mismatch_error.contains("1")
+}

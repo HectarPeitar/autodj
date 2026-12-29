@@ -12,6 +12,8 @@ mod mix_plan;
 pub use mix_plan::*;
 mod transition;
 pub use transition::*;
+mod ui_brain;
+pub use ui_brain::*;
 
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;

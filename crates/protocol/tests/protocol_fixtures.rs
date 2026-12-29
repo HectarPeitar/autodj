@@ -12,6 +12,11 @@ fn sample_messages_round_trip_through_json_lines() {
         "response_ok.jsonl",
         "response_error.jsonl",
         "event.jsonl",
+        "analysis.jsonl",
+        "playback.jsonl",
+        "mix_plan.jsonl",
+        "transition.jsonl",
+        "ui_brain.jsonl",
     ] {
         let lines = fixture_lines(name);
         assert!(!lines.is_empty(), "fixture {name} has no messages");

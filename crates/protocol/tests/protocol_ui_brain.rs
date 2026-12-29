@@ -1,0 +1,295 @@
+mod common;
+use common::fixture_lines;
+
+use autodj_protocol::{
+    ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, AddToPoolRequest, AddToQueueRequest, ArmMode,
+    Diagnostic, ImportProgress, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest,
+    NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode, PAUSE_METHOD, PreloadLock,
+    REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT,
+    SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot,
+    SetOrderModeRequest, SetPlannedLengthRequest, TransitionState, TransitionStatus,
+    TransportState,
+};
+use serde_json::Value;
+
+fn ui_fixture() -> Vec<(Value, Message)> {
+    fixture_lines("ui_brain.jsonl")
+        .into_iter()
+        .map(|line| {
+            let value: Value = serde_json::from_str(&line).expect("fixture is JSON");
+            let message = Message::from_json_line(&line).expect("fixture is a protocol message");
+            (value, message)
+        })
+        .collect()
+}
+
+fn requests() -> Vec<autodj_protocol::Request> {
+    ui_fixture()
+        .into_iter()
+        .filter_map(|(_, message)| match message {
+            Message::Request(request) => Some(request),
+            _ => None,
+        })
+        .collect()
+}
+
+fn request_params<T: serde::de::DeserializeOwned>(method: &str, index: usize) -> T {
+    let requests = requests();
+    let matching: Vec<_> = requests
+        .into_iter()
+        .filter(|request| request.method == method)
+        .collect();
+    let request = matching
+        .get(index)
+        .unwrap_or_else(|| panic!("missing {method} request at index {index}"));
+    serde_json::from_value(request.params.clone())
+        .unwrap_or_else(|error| panic!("decode {method} params: {error}"))
+}
+
+#[test]
+fn ui_fixture_covers_handshake_and_every_operator_intent() {
+    let fixture = ui_fixture();
+    let handshake = fixture
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Handshake(handshake) => Some(handshake),
+            _ => None,
+        })
+        .expect("UI handshake sample");
+    assert_eq!(handshake.sender.name, "autodj-ui-rune");
+    handshake.check_compatible().expect("UI handshake is compatible");
+
+    let requests = requests();
+    let methods: Vec<&str> = requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect();
+    for method in [
+        OPEN_POOL_METHOD,
+        ADD_TO_POOL_METHOD,
+        ADD_TO_QUEUE_METHOD,
+        MOVE_QUEUE_ENTRY_METHOD,
+        REMOVE_QUEUE_ENTRY_METHOD,
+        START_METHOD,
+        PAUSE_METHOD,
+        RESUME_METHOD,
+        NEXT_METHOD,
+        STOP_METHOD,
+        SET_ORDER_MODE_METHOD,
+        SET_PLANNED_LENGTH_METHOD,
+    ] {
+        assert!(methods.contains(&method), "missing intent fixture {method}");
+    }
+}
+
+#[test]
+fn ui_intent_fixture_params_decode_to_typed_requests() {
+    assert_eq!(
+        request_params::<OpenPoolRequest>(OPEN_POOL_METHOD, 0).paths,
+        ["/music/set", "/music/list.m3u8", "/music/a.wav"]
+    );
+    assert_eq!(
+        request_params::<AddToPoolRequest>(ADD_TO_POOL_METHOD, 0),
+        AddToPoolRequest {
+            track_id: 1_000_002
+        }
+    );
+    assert_eq!(
+        request_params::<AddToQueueRequest>(ADD_TO_QUEUE_METHOD, 0),
+        AddToQueueRequest {
+            track_id: 1_000_002,
+            position: 1
+        }
+    );
+    assert_eq!(
+        request_params::<MoveQueueEntryRequest>(MOVE_QUEUE_ENTRY_METHOD, 0),
+        MoveQueueEntryRequest {
+            from_position: 2,
+            to_position: 0
+        }
+    );
+    assert_eq!(
+        request_params::<RemoveQueueEntryRequest>(REMOVE_QUEUE_ENTRY_METHOD, 0),
+        RemoveQueueEntryRequest { position: 1 }
+    );
+    assert_eq!(
+        request_params::<SetOrderModeRequest>(SET_ORDER_MODE_METHOD, 0),
+        SetOrderModeRequest {
+            order_mode: OrderMode::SmoothFlow
+        }
+    );
+    assert_eq!(
+        request_params::<SetPlannedLengthRequest>(SET_PLANNED_LENGTH_METHOD, 0),
+        SetPlannedLengthRequest {
+            planned_length_seconds: Some(5_400.0)
+        }
+    );
+    assert_eq!(
+        request_params::<SetPlannedLengthRequest>(SET_PLANNED_LENGTH_METHOD, 1),
+        SetPlannedLengthRequest {
+            planned_length_seconds: None
+        }
+    );
+    for method in [
+        START_METHOD,
+        PAUSE_METHOD,
+        RESUME_METHOD,
+        NEXT_METHOD,
+        STOP_METHOD,
+    ] {
+        let request = requests()
+            .into_iter()
+            .find(|request| request.method == method)
+            .expect("method fixture");
+        assert_eq!(request.params, serde_json::json!({}));
+    }
+}
+
+#[test]
+fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
+    let snapshots: Vec<SessionSnapshot> = ui_fixture()
+        .into_iter()
+        .filter_map(|(_, message)| match message {
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                Some(serde_json::from_value(event.data).expect("snapshot payload"))
+            }
+            Message::Event(_) => None,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(snapshots.len(), 2);
+
+    let idle = &snapshots[0];
+    assert!(idle.pool.is_empty());
+    assert!(idle.queue.is_empty());
+    assert!(idle.features.is_empty());
+    assert_eq!(idle.current_track_id, None);
+    assert_eq!(idle.next_track_id, None);
+    assert_eq!(idle.playback_state, TransportState::Stopped);
+    assert_eq!(idle.order_mode, OrderMode::SmoothFlow);
+    assert_eq!(idle.planned_length_seconds, None);
+    assert_eq!(
+        idle.preload_lock,
+        PreloadLock {
+            active: false,
+            track_id: None
+        }
+    );
+    assert_eq!(idle.transition, None);
+    assert_eq!(idle.import_progress, None);
+    assert!(idle.analysis_progress.is_empty());
+    assert!(idle.warnings.is_empty());
+    assert!(idle.errors.is_empty());
+
+    let active = &snapshots[1];
+    assert_eq!(active.pool, [1_000_000, 1_000_001]);
+    assert_eq!(active.queue, [1_000_001]);
+    assert_eq!(active.pins, [0]);
+    assert_eq!(active.features.len(), 2);
+    assert_eq!(active.features[0].track_id, 1_000_000);
+    assert_eq!(active.features[1].track_id, 1_000_001);
+    assert_eq!(active.features[1].beat_grid.start, Some(0.0));
+    assert_eq!(active.current_track_id, Some(1_000_000));
+    assert_eq!(active.next_track_id, Some(1_000_001));
+    assert_eq!(active.playback_state, TransportState::Playing);
+    assert_eq!(active.order_mode, OrderMode::SmoothFlow);
+    assert_eq!(active.planned_length_seconds, Some(5_400.0));
+    assert_eq!(
+        active.preload_lock,
+        PreloadLock {
+            active: true,
+            track_id: Some(1_000_001)
+        }
+    );
+    assert_eq!(
+        active.transition,
+        Some(TransitionStatus {
+            from_track_id: Some(1_000_000),
+            to_track_id: 1_000_001,
+            mode: ArmMode::PhrasePlan,
+            state: TransitionState::InProgress,
+            mix_point: 160.0,
+            mix_end: 192.0,
+            progress: 0.5,
+            fallback_reason: None,
+            warning: None,
+        })
+    );
+    assert_eq!(
+        active.import_progress,
+        Some(ImportProgress {
+            completed_paths: 3,
+            total_paths: 3
+        })
+    );
+    assert_eq!(active.analysis_progress.len(), 1);
+    assert_eq!(active.analysis_progress[0].track_id, 1_000_003);
+    assert_eq!(active.analysis_progress[0].progress, 0.75);
+    assert_eq!(
+        active.warnings,
+        [Diagnostic {
+            code: "preload_lock".into(),
+            message: "next track is locked by the Preload lock".into(),
+            track_id: Some(1_000_001),
+            path: None,
+        }]
+    );
+    assert_eq!(
+        active.errors,
+        [Diagnostic {
+            code: "not_found".into(),
+            message: "path does not exist".into(),
+            track_id: None,
+            path: Some("/music/missing.wav".into()),
+        }]
+    );
+}
+
+#[test]
+fn ui_response_fixtures_keep_ok_and_error_envelopes() {
+    let fixture = ui_fixture();
+    let ok = fixture
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Response(response) if response.id == 30 => Some(response),
+            _ => None,
+        })
+        .expect("ok response fixture");
+    assert_eq!(ok.ok, Some(serde_json::json!({})));
+    assert_eq!(ok.error, None);
+
+    let error = fixture
+        .iter()
+        .find_map(|(_, message)| match message {
+            Message::Response(response) if response.id == 33 => Some(response),
+            _ => None,
+        })
+        .expect("error response fixture");
+    assert_eq!(error.ok, None);
+    let error = error.error.as_ref().expect("response error");
+    assert_eq!(error.code, "invalid_request");
+    assert!(!error.message.is_empty());
+}
+
+#[test]
+fn order_mode_wire_names_are_snake_case() {
+    for (mode, wire) in [
+        (OrderMode::EnergyAware, "energy_aware"),
+        (OrderMode::Shuffle, "shuffle"),
+        (OrderMode::BpmLowToHigh, "bpm_low_to_high"),
+        (OrderMode::BpmHighToLow, "bpm_high_to_low"),
+        (OrderMode::HarmonicPath, "harmonic_path"),
+        (OrderMode::SmoothFlow, "smooth_flow"),
+        (OrderMode::Reverse, "reverse"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(mode).expect("encode order mode"),
+            Value::String(wire.into())
+        );
+        assert_eq!(
+            serde_json::from_value::<OrderMode>(Value::String(wire.into()))
+                .expect("decode order mode"),
+            mode
+        );
+    }
+}

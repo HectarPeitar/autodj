@@ -1,0 +1,567 @@
+/// Wire contract shared by the UI↔Brain and Brain↔Engine links.
+///
+/// Mirrors `crates/protocol`: JSON-lines envelopes, all Engine payloads, UI operator
+/// intents, Session snapshots, and the protocol version handshake.
+namespace autodj.brain.protocol
+
+pub const PROTOCOL_VERSION: u32 = 1u32
+
+pub const IMPORT_METHOD: str = "import"
+pub const ANALYSE_METHOD: str = "analyse"
+pub const TRACK_FEATURES_METHOD: str = "track_features"
+pub const MIX_PLAN_METHOD: str = "mix_plan"
+pub const ARM_METHOD: str = "arm"
+pub const PLAY_METHOD: str = "play"
+pub const PRELOAD_METHOD: str = "preload"
+pub const PAUSE_METHOD: str = "pause"
+pub const RESUME_METHOD: str = "resume"
+pub const SEEK_METHOD: str = "seek"
+pub const NEXT_METHOD: str = "next"
+pub const STOP_METHOD: str = "stop"
+
+pub const OPEN_POOL_METHOD: str = "open_pool"
+pub const ADD_TO_POOL_METHOD: str = "add_to_pool"
+pub const ADD_TO_QUEUE_METHOD: str = "add_to_queue"
+pub const MOVE_QUEUE_ENTRY_METHOD: str = "move_queue_entry"
+pub const REMOVE_QUEUE_ENTRY_METHOD: str = "remove_queue_entry"
+pub const START_METHOD: str = "start"
+pub const SET_ORDER_MODE_METHOD: str = "set_order_mode"
+pub const SET_PLANNED_LENGTH_METHOD: str = "set_planned_length"
+
+pub const PLAYBACK_STATE_EVENT: str = "playback_state"
+pub const PLAYBACK_POSITION_EVENT: str = "playback_position"
+pub const TRACK_FINISHED_EVENT: str = "track_finished"
+pub const TRANSITION_PROGRESS_EVENT: str = "transition_progress"
+pub const TRANSITION_FINISHED_EVENT: str = "transition_finished"
+pub const AUDIO_ERROR_EVENT: str = "audio_error"
+
+pub const ANALYSIS_PROGRESS_EVENT: str = "analysis_progress"
+pub const ANALYSIS_FINISHED_EVENT: str = "analysis_finished"
+pub const ANALYSIS_FAILED_EVENT: str = "analysis_failed"
+pub const SESSION_SNAPSHOT_EVENT: str = "session_snapshot"
+
+@derive(std.Eq, std.Show)
+pub struct ProtocolError {
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Sender {
+    pub name: str,
+    pub version: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Handshake {
+    pub protocol_version: u32,
+    pub sender: Sender,
+}
+
+pub fn Handshake.local(move sender_name: str, move sender_version: str) -> Handshake {
+    Handshake {
+        protocol_version: PROTOCOL_VERSION,
+        sender: Sender { name: sender_name, version: sender_version },
+    }
+}
+
+pub fn Handshake.check_compatible(h: Handshake) -> () fails { ProtocolError } {
+    if h.protocol_version != PROTOCOL_VERSION {
+        fail ProtocolError {
+            message: "protocol version mismatch: ${h.sender.name} ${h.sender.version} speaks protocol ${h.protocol_version}, expected ${PROTOCOL_VERSION}",
+        }
+    }
+}
+
+@derive(std.Json, std.Eq)
+pub struct Request {
+    pub id: u64,
+    pub method: str,
+    pub params: std.json.Value = std.json.Value.Null,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Response {
+    pub id: u64,
+    @std.Json(omit_empty: true)
+    pub ok: std.FieldPatch<std.json.Value> = .Unchanged,
+    @std.Json(omit_empty: true)
+    pub error: Option<ResponseError>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ResponseError {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Event {
+    pub event: str,
+    pub data: std.json.Value = std.json.Value.Null,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImportRequest {
+    pub paths: Vec<str>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct ImportedTrack {
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImportError {
+    pub path: str,
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ImportResponse {
+    pub tracks: Vec<ImportedTrack> = [],
+    pub errors: Vec<ImportError> = [],
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct PlayRequest {
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct PlayResponse {
+    pub deck: u64,
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct PreloadResponse {
+    pub deck: u64,
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SeekRequest {
+    pub position: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SeekResponse {
+    pub deck: u64,
+    pub track_id: u64,
+    pub position: f64,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum TransportState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+@derive(std.Json, std.Eq)
+pub struct PlaybackStateEvent {
+    pub state: TransportState,
+    pub deck: Option<u64>,
+    pub track_id: Option<u64>,
+    pub position: f64,
+    pub duration: f64,
+    pub preloaded_track_id: Option<u64>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct PlaybackPositionEvent {
+    pub deck: u64,
+    pub track_id: u64,
+    pub position: f64,
+    pub duration: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct TrackFinishedEvent {
+    pub deck: u64,
+    pub track_id: u64,
+    pub position: f64,
+    pub duration: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct TransitionProgressEvent {
+    pub from_track_id: Option<u64>,
+    pub to_track_id: u64,
+    pub progress: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct TransitionFinishedEvent {
+    pub from_track_id: Option<u64>,
+    pub to_track_id: u64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct AudioErrorEvent {
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnalyseRequest {
+    pub track_ids: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnalyseResponse {
+    pub queued: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct TrackFeaturesRequest {
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct AnalysisProgress {
+    pub track_id: u64,
+    pub progress: f64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct AnalysisFailure {
+    pub track_id: u64,
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct TrackFeatures {
+    pub track_id: u64,
+    pub bpm: f64,
+    pub key: str,
+    pub energy_rating: Option<u8>,
+    pub energy_score: Option<f64>,
+    pub energy_curve: Vec<u8> = [],
+    pub duration: f64,
+    pub sound_start: f64,
+    pub sound_end: f64,
+    pub beat_grid: BeatGridFeatures,
+    pub phrases: Vec<PhraseFeatures> = [],
+    pub markers: Vec<MarkerFeatures> = [],
+    pub mix_in: f64,
+    pub mix_points: Vec<MixPoint> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct BeatGridFeatures {
+    pub markers: Vec<BeatMarker> = [],
+    pub beats_per_bar: f64 = 4.0,
+    @std.Json(omit_empty: true)
+    pub start: Option<f64>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct BeatMarker {
+    pub seconds: f64,
+    pub bpm: f64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct PhraseFeatures {
+    pub start: f64,
+    pub end: f64,
+    pub kind: str,
+    pub energy: u8,
+}
+
+@derive(std.Json, std.Eq)
+pub struct MarkerFeatures {
+    pub kind: str,
+    pub seconds: f64,
+    pub end: Option<f64>,
+    pub name: str,
+    pub color: Option<u32>,
+    pub detected: bool,
+}
+
+@derive(std.Json, std.Eq)
+pub struct MixPoint {
+    pub name: str,
+    pub seconds: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct MixPlanRequest {
+    pub from_track_id: u64,
+    pub to_track_id: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum MixPlanStart {
+    Outro,
+    Phrase,
+    Imported,
+    Paired,
+}
+
+@derive(std.Json, std.Eq)
+pub struct MixPlan {
+    pub start: f64,
+    pub end: f64,
+    pub swap: Option<f64>,
+    @std.Json(rename: "from")
+    pub from_kind: MixPlanStart,
+    pub in_point: f64,
+    pub from_phrase: Option<PhraseFeatures>,
+    pub to_phrase: Option<PhraseFeatures>,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum MixPlanFallbackReason {
+    MissingFeatures,
+    NoUsablePlan,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(tag: "status", rename_all: "snake_case")
+pub enum MixPlanResponse {
+    Planned {
+        from_track_id: u64,
+        to_track_id: u64,
+        plan: MixPlan,
+    },
+    Fallback {
+        from_track_id: u64,
+        to_track_id: u64,
+        reason: MixPlanFallbackReason,
+        message: str,
+    },
+}
+
+@derive(std.Json, std.Eq)
+pub struct ArmRequest {
+    pub track_id: u64,
+    pub plan: Option<MixPlan>,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum ArmMode {
+    PhrasePlan,
+    DefaultFade,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ArmResponse {
+    pub deck: u64,
+    pub track_id: u64,
+    pub mode: ArmMode,
+    pub mix_point: f64,
+    pub mix_end: f64,
+    pub plan: Option<MixPlan>,
+    pub warning: Option<str>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct OpenPoolRequest {
+    pub paths: Vec<str>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct AddToPoolRequest {
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct AddToQueueRequest {
+    pub track_id: u64,
+    pub position: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct MoveQueueEntryRequest {
+    pub from_position: u64,
+    pub to_position: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct RemoveQueueEntryRequest {
+    pub position: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum OrderMode {
+    EnergyAware,
+    Shuffle,
+    BpmLowToHigh,
+    BpmHighToLow,
+    HarmonicPath,
+    SmoothFlow,
+    Reverse,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SetOrderModeRequest {
+    pub order_mode: OrderMode,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SetPlannedLengthRequest {
+    pub planned_length_seconds: Option<f64>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Diagnostic {
+    pub code: str,
+    pub message: str,
+    @std.Json(omit_empty: true)
+    pub track_id: Option<u64>,
+    @std.Json(omit_empty: true)
+    pub path: Option<str>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct PreloadLock {
+    pub active: bool,
+    pub track_id: Option<u64>,
+}
+
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum TransitionState {
+    Armed,
+    InProgress,
+}
+
+@derive(std.Json, std.Eq)
+pub struct TransitionStatus {
+    pub from_track_id: Option<u64>,
+    pub to_track_id: u64,
+    pub mode: ArmMode,
+    pub state: TransitionState,
+    pub mix_point: f64,
+    pub mix_end: f64,
+    pub progress: f64,
+    pub fallback_reason: Option<MixPlanFallbackReason>,
+    pub warning: Option<str>,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct ImportProgress {
+    pub completed_paths: u64,
+    pub total_paths: u64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct SessionSnapshot {
+    pub pool: Vec<u64> = [],
+    pub queue: Vec<u64> = [],
+    pub pins: Vec<u64> = [],
+    pub features: Vec<TrackFeatures> = [],
+    pub current_track_id: Option<u64>,
+    pub next_track_id: Option<u64>,
+    pub playback_state: TransportState,
+    pub order_mode: OrderMode,
+    pub planned_length_seconds: Option<f64>,
+    pub preload_lock: PreloadLock,
+    pub transition: Option<TransitionStatus>,
+    pub import_progress: Option<ImportProgress>,
+    pub analysis_progress: Vec<AnalysisProgress> = [],
+    pub warnings: Vec<Diagnostic> = [],
+    pub errors: Vec<Diagnostic> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Message {
+    Handshake {
+        protocol_version: u32,
+        sender: Sender,
+    },
+    Request {
+        id: u64,
+        method: str,
+        params: std.json.Value = std.json.Value.Null,
+    },
+    Response {
+        id: u64,
+        @std.Json(omit_empty: true)
+        ok: std.FieldPatch<std.json.Value> = .Unchanged,
+        @std.Json(omit_empty: true)
+        error: Option<ResponseError>,
+    },
+    Event {
+        event: str,
+        data: std.json.Value = std.json.Value.Null,
+    },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum MessageRole {
+    Handshake,
+    Request,
+    Response,
+    Event,
+}
+
+pub fn MessageRole.name(role: MessageRole) -> str {
+    match role {
+        .Handshake => "handshake",
+        .Request => "request",
+        .Response => "response",
+        .Event => "event",
+    }
+}
+
+pub fn Message.role(m: Message) -> MessageRole {
+    match m {
+        .Handshake { .. } => .Handshake,
+        .Request { .. } => .Request,
+        .Response { .. } => .Response,
+        .Event { .. } => .Event,
+    }
+}
+
+pub fn Message.validate(m: Message) -> () fails { ProtocolError } {
+    match m {
+        .Response { ok, error, .. } => {
+            let has_ok: bool = !ok.is_unchanged()
+            let has_error: bool = error.is_some()
+            if has_ok && has_error {
+                fail ProtocolError { message: "response carries both ok and error" }
+            }
+            if !has_ok && !has_error {
+                fail ProtocolError { message: "response carries neither ok nor error" }
+            }
+        },
+        _ => (),
+    }
+}
+
+pub fn Message.from_json_line(line: str) -> Message fails { ProtocolError } {
+    let message: Message = try {
+        std.json.decode<Message>(line)?
+    } catch {
+        bad => fail ProtocolError { message: "invalid JSON message: ${bad.format()}" },
+    }
+    message.validate()?
+    message
+}
+
+pub fn Message.to_json_line(m: Message) -> str {
+    let line: str = std.json.encode(m)
+    line.push("\n")
+    line
+}
+
+pub fn decode_as_role(line: str, expected: MessageRole) -> Message fails { ProtocolError } {
+    let message: Message = Message.from_json_line(line)?
+    let actual: MessageRole = message.role()
+    if actual != expected {
+        fail ProtocolError {
+            message: "unexpected message role: expected ${expected.name()}, got ${actual.name()}",
+        }
+    }
+    message
+}
