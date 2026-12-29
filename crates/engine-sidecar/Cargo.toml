@@ -1,0 +1,10 @@
+[package]
+name = "autodj-engine-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+opendj-app-core = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
+opendj-engine = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
+opendj-library = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
