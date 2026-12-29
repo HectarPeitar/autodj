@@ -1,4 +1,24 @@
+use std::io::{self, BufRead};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use autodj_protocol::{Event, TransportState};
 use autodj_terminal_driver::{EngineClient, EngineError};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Command {
+    Import(Vec<String>),
+    Play(usize),
+    Preload(usize),
+    Pause,
+    Resume,
+    Seek(f64),
+    Next,
+    Stop,
+    Quit,
+    Wait(u64),
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -11,15 +31,91 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("handshake") => handshake().map_err(|error| error.to_string()),
-        Some("import") => {
-            let paths = &args[1..];
-            if paths.is_empty() {
-                return Err("usage: autodj-terminal-driver import <path>...".into());
-            }
-            import(paths).map_err(|error| error.to_string())
+        Some("session") => session().map_err(|error| error.to_string()),
+        Some(_) => {
+            let command = parse_args(&args)?;
+            one_shot(command)
         }
-        Some(command) => Err(format!("unknown command: {command}")),
     }
+}
+
+fn parse_args(args: &[String]) -> Result<Command, String> {
+    let Some(name) = args.first() else {
+        return Err("usage: autodj-terminal-driver <command>".into());
+    };
+    let usage = |suffix: &str| format!("usage: autodj-terminal-driver {suffix}");
+    match name.as_str() {
+        "import" => {
+            if args.len() < 2 {
+                return Err(usage("import <path>..."));
+            }
+            Ok(Command::Import(args[1..].to_vec()))
+        }
+        "play" => {
+            let id = parse_track_id(args).ok_or_else(|| usage("play <track-id>"))?;
+            Ok(Command::Play(id))
+        }
+        "preload" => {
+            let id = parse_track_id(args).ok_or_else(|| usage("preload <track-id>"))?;
+            Ok(Command::Preload(id))
+        }
+        "pause" => {
+            if args.len() != 1 {
+                return Err(usage("pause"));
+            }
+            Ok(Command::Pause)
+        }
+        "resume" => {
+            if args.len() != 1 {
+                return Err(usage("resume"));
+            }
+            Ok(Command::Resume)
+        }
+        "seek" => {
+            if args.len() != 2 {
+                return Err(usage("seek <seconds>"));
+            }
+            let position: f64 = args[1]
+                .parse()
+                .map_err(|_| format!("invalid seconds: {}", args[1]))?;
+            Ok(Command::Seek(position))
+        }
+        "next" => {
+            if args.len() != 1 {
+                return Err(usage("next"));
+            }
+            Ok(Command::Next)
+        }
+        "stop" => {
+            if args.len() != 1 {
+                return Err(usage("stop"));
+            }
+            Ok(Command::Stop)
+        }
+        "quit" | "exit" => {
+            if args.len() != 1 {
+                return Err(usage("quit"));
+            }
+            Ok(Command::Quit)
+        }
+        "wait" => {
+            if args.len() != 2 {
+                return Err(usage("wait <milliseconds>"));
+            }
+            let millis: u64 = args[1]
+                .parse()
+                .map_err(|_| format!("invalid milliseconds: {}", args[1]))?;
+            Ok(Command::Wait(millis))
+        }
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn parse_track_id(args: &[String]) -> Option<usize> {
+    if args.len() != 2 {
+        return None;
+    }
+    args[1].parse().ok()
 }
 
 fn handshake() -> Result<(), EngineError> {
@@ -33,26 +129,196 @@ fn handshake() -> Result<(), EngineError> {
     Ok(())
 }
 
-fn import(paths: &[String]) -> Result<(), String> {
+fn one_shot(command: Command) -> Result<(), String> {
     let mut client = EngineClient::connect_sibling().map_err(|error| error.to_string())?;
-    let imported = client.import(paths).map_err(|error| error.to_string())?;
+    let result = execute_command(&mut client, &command);
+    while let Ok(Some(event)) = client.next_event(Duration::ZERO) {
+        print_event(&event);
+    }
     client.close();
+    result.map(|_| ())
+}
 
-    for track in &imported.tracks {
-        println!("Imported track {}", track.track_id);
+fn session() -> Result<(), EngineError> {
+    let mut client = EngineClient::connect_sibling()?;
+    let peer = client.peer().clone();
+    println!(
+        "Engine session: {} {} (protocol {})",
+        peer.sender.name, peer.sender.version, peer.protocol_version
+    );
+    let (command_tx, command_rx) = mpsc::channel::<String>();
+    thread::Builder::new()
+        .name("session-input".into())
+        .spawn(move || {
+            let stdin = io::stdin();
+            for line in stdin.lock().lines() {
+                match line {
+                    Ok(line) => {
+                        if command_tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|source| EngineError::Io {
+            context: "failed to start session input thread".into(),
+            source,
+        })?;
+
+    let mut exit = false;
+    while !exit {
+        while let Some(event) = client.next_event(Duration::ZERO)? {
+            print_event(&event);
+        }
+        match command_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let tokens: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                match parse_args(&tokens) {
+                    Ok(Command::Wait(millis)) => {
+                        wait_with_events(&mut client, Duration::from_millis(millis))?;
+                    }
+                    Ok(command) => match execute_command(&mut client, &command) {
+                        Ok(should_exit) => {
+                            while let Ok(Some(event)) = client.next_event(Duration::ZERO) {
+                                print_event(&event);
+                            }
+                            if should_exit {
+                                exit = true;
+                            }
+                        }
+                        Err(message) => eprintln!("session: {message}"),
+                    },
+                    Err(message) => eprintln!("session: {message}"),
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => exit = true,
+        }
     }
-    for error in &imported.errors {
-        println!(
-            "Error importing {}: {}: {}",
-            error.path, error.code, error.message
-        );
+    client.close();
+    Ok(())
+}
+
+fn wait_with_events(client: &mut EngineClient, duration: Duration) -> Result<(), EngineError> {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        if let Some(event) = client.next_event(left)? {
+            print_event(&event);
+        }
     }
-    if imported.errors.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} path(s) failed to import",
-            imported.errors.len()
-        ))
+    Ok(())
+}
+
+fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool, String> {
+    match command {
+        Command::Import(paths) => {
+            let imported = client.import(paths).map_err(|error| error.to_string())?;
+            for track in &imported.tracks {
+                println!("Imported track {}", track.track_id);
+            }
+            for error in &imported.errors {
+                println!(
+                    "Error importing {}: {}: {}",
+                    error.path, error.code, error.message
+                );
+            }
+            if imported.errors.is_empty() {
+                Ok(false)
+            } else {
+                Err(format!(
+                    "{} path(s) failed to import",
+                    imported.errors.len()
+                ))
+            }
+        }
+        Command::Play(track_id) => {
+            let response = client.play(*track_id).map_err(|error| error.to_string())?;
+            println!(
+                "Playing track {} on deck {}",
+                response.track_id,
+                response.deck + 1
+            );
+            Ok(false)
+        }
+        Command::Preload(track_id) => {
+            let response = client
+                .preload(*track_id)
+                .map_err(|error| error.to_string())?;
+            println!(
+                "Preloaded track {} on deck {}",
+                response.track_id,
+                response.deck + 1
+            );
+            Ok(false)
+        }
+        Command::Pause => {
+            let state = client.pause().map_err(|error| error.to_string())?;
+            print_state("Paused", &state);
+            Ok(false)
+        }
+        Command::Resume => {
+            let state = client.resume().map_err(|error| error.to_string())?;
+            print_state("Resumed", &state);
+            Ok(false)
+        }
+        Command::Seek(position) => {
+            let response = client.seek(*position).map_err(|error| error.to_string())?;
+            println!(
+                "Seeked track {} to {:.3} s on deck {}",
+                response.track_id,
+                response.position,
+                response.deck + 1
+            );
+            Ok(false)
+        }
+        Command::Next => {
+            let state = client.next_track().map_err(|error| error.to_string())?;
+            println!(
+                "Next transition started: state={} track_id={:?}",
+                state_name(state.state),
+                state.track_id
+            );
+            Ok(false)
+        }
+        Command::Stop => {
+            let state = client.stop().map_err(|error| error.to_string())?;
+            print_state("Stopped", &state);
+            Ok(true)
+        }
+        Command::Quit => Ok(true),
+        Command::Wait(_) => Ok(false),
     }
+}
+
+fn print_state(label: &str, state: &autodj_protocol::PlaybackStateEvent) {
+    println!(
+        "{label}: state={} track_id={:?} position={:.3} duration={:.3} preloaded_track_id={:?}",
+        state_name(state.state),
+        state.track_id,
+        state.position,
+        state.duration,
+        state.preloaded_track_id
+    );
+}
+
+fn state_name(state: TransportState) -> &'static str {
+    match state {
+        TransportState::Stopped => "stopped",
+        TransportState::Playing => "playing",
+        TransportState::Paused => "paused",
+    }
+}
+
+fn print_event(event: &Event) {
+    let data = serde_json::to_string(&event.data).unwrap_or_else(|_| event.data.to_string());
+    println!("Event {} {}", event.event, data);
 }

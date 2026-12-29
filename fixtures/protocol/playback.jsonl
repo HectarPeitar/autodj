@@ -1,0 +1,17 @@
+{"type":"request","id":10,"method":"play","params":{"track_id":1000000}}
+{"type":"request","id":11,"method":"preload","params":{"track_id":1000001}}
+{"type":"request","id":12,"method":"pause","params":{}}
+{"type":"request","id":13,"method":"resume","params":{}}
+{"type":"request","id":14,"method":"seek","params":{"position":42.5}}
+{"type":"request","id":15,"method":"next","params":{}}
+{"type":"request","id":16,"method":"stop","params":{}}
+{"type":"response","id":10,"ok":{"deck":0,"track_id":1000000}}
+{"type":"response","id":11,"ok":{"deck":1,"track_id":1000001}}
+{"type":"response","id":12,"ok":{"state":"paused","deck":0,"track_id":1000000,"position":1.25,"duration":180.0,"preloaded_track_id":1000001}}
+{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":1000000,"position":1.25,"duration":180.0,"preloaded_track_id":1000001}}
+{"type":"event","event":"playback_state","data":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}
+{"type":"event","event":"playback_position","data":{"deck":0,"track_id":1000000,"position":1.35,"duration":180.0}}
+{"type":"event","event":"track_finished","data":{"deck":0,"track_id":1000000,"position":180.0,"duration":180.0}}
+{"type":"event","event":"transition_progress","data":{"from_track_id":1000000,"to_track_id":1000001,"progress":0.5}}
+{"type":"event","event":"transition_finished","data":{"from_track_id":1000000,"to_track_id":1000001}}
+{"type":"event","event":"audio_error","data":{"message":"audio output lost"}}
