@@ -1,0 +1,7 @@
+Package {
+    name: "autodj.brain"
+    version: "0.1.0"
+    entry: "autodj.brain.main"
+    toolchain: "0.0.26"
+    caps: [.Fs, .Env, .Process, .Stdio, .Clock, .Random]
+}

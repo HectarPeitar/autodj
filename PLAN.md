@@ -11,7 +11,7 @@ The app is its own product and can change freely. The durable outputs are the te
 - **Target: native Windows.** The party build runs on Windows with one stereo main output (no headphone pre-listen, no internet needed), built and tested natively there; WSL is for development and Linux-side checks. Blood's Windows build needs Clang + MSVC Build Tools.
 - **UI: Rune**, in Rust. The UI displays state and sends user intents. It contains no queue, policy or audio logic.
 - **Brain: Blood.** Pool, queue, ordering, next-track choice, energy/key rules, transition policy, session state and logs live here.
-- **Engine: Rust sidecar** wrapping `opendj-engine` and `opendj-library` for import, analysis, playback, decks and mixer. It owns the dedicated Library database and exposes openDJ's phrase-aware mix plan as a query. All real-time audio stays in this process.
+- **Engine: Rust sidecar** wrapping `opendj-engine`, `opendj-library` and the pure `opendj-app-core` mix-plan code for import, analysis, playback, decks and mixer. It owns the dedicated Library database and exposes openDJ's phrase-aware mix plan as a query. All real-time audio stays in this process.
 - **Transport: JSON lines over stdio.** UI spawns Brain; Brain spawns Engine. Each link starts with a version handshake; commands carry request ids; processes push events. There is no session file, reattach or live crash recovery: if any process or link fails, the music stops with a quick fade and the app is relaunched from scratch.
 - **Licence: GPL-2.0-or-later**, matching openDJ. Upstream Rune and Blood toolchains are MIT and keep their own licences and notices.
 - The repository is public.
@@ -32,6 +32,73 @@ Rust engine sidecar
 ```
 
 The three processes are separate because the UI and Engine are Rust while the Brain is Blood. Any closed link ends the Session: the Engine fades quickly, logs why and exits.
+
+## Architecture
+
+### Processes and state
+
+Three small executables ship side by side in one app folder: the Rune UI, the Blood Brain and the Rust Engine. The operator launches the UI; the UI spawns the Brain and the Brain spawns the Engine, each over a pair of stdio pipes carrying JSON lines (one JSON object per line; stdout carries protocol only, logs go to stderr and files). Children are found next to their parent's executable.
+
+There is exactly one owner for each piece of state:
+
+| State | Owner | Reaches others as |
+| --- | --- | --- |
+| Library, analysis, decks/mixer, audio output, execution of an armed plan | Engine | protocol feature records and events |
+| Pool, Queue, Pins, Preload lock, order mode, planned length, Energy arc, transition policy, Session logs | Brain | snapshots to UI; commands to Engine |
+| Snapshot rendering and operator input | UI | intents to Brain |
+
+No shared memory, files or database sit between processes; only the Engine opens the Library database. Tracks are referenced everywhere by Engine Library track id; file paths appear only in import requests.
+
+### Lifecycle
+
+- **Start:** UI starts Brain, Brain starts Engine; each link completes its version handshake before the first command; Brain sends the first full snapshot to the UI.
+- **Normal end:** Stop or window-close intent goes UI → Brain → Engine; Engine fades out and exits, then Brain, then UI. Closing the window while music plays asks "Stop music and close?" first.
+- **Link failure:** EOF or a failed write on any link ends the Session. The Engine fades quickly and exits; Brain and UI exit. Nothing reconnects, recovers or keeps playing orphaned.
+- **Protocol error:** a malformed or unexpected message is fatal on that link: log the offending line and exit.
+
+### Wire protocol
+
+Both links use the same JSON-lines envelope:
+
+- Handshake message first in each direction carries the protocol version (and sender name/version); a mismatch stops with a clear error.
+- Requests carry an `id` and receive one response with the same `id` — either `ok` plus a payload, or an `error` with `code` and `message`. Events carry no `id` and may arrive at any time.
+- Field names are stable; Rust types live in `crates/protocol` and their Blood mirrors in `blood/brain`, with shared sample messages in `fixtures/protocol/` tested from both sides.
+
+Message roles:
+
+- **UI → Brain:** operator intents — open/import Pool, add a track to Pool or a Queue position, move/remove a Queue entry, Start, Pause/Resume, Next, Stop, set order mode, set planned length.
+- **Brain → UI:** full Session snapshot after every change — Pool, Queue, track BPM/key/energy, now/next, Preload lock, transition status, analysis/import progress, warnings and errors. The UI replaces its view with the newest snapshot and keeps no independent state.
+- **Brain → Engine:** requests — import paths, query track features, query mix plan for a pair, preload and arm the next transition (plan or Default fade), Pause/Resume, Next, Stop.
+- **Engine → Brain:** asynchronous events — analysis progress and finished/failed with feature record, playback/position state, transition progress/finished, track finished, audio errors.
+
+### Engine sidecar
+
+openDJ's `AudioEngine` keeps all real-time audio on its own threads, driven through `ControlRegistry` controls (decks, mixer, crossfader, play position). The sidecar's loop only drives controls and observes positions; it does no audio work itself.
+
+- **Control loop (single owner):** one thread owns the Library handle, the armed transition state and the protocol writer; a stdin reader thread feeds it a channel, and it waits on that channel with a ~10 ms timeout so commands are handled promptly and the transition deadline keeps moving. It never decodes or analyses tracks.
+- **Analysis worker:** one worker thread in v1 runs import and analysis through `opendj-engine` and `opendj-library` (`loader`, `analysis`, `phrases`), posting progress and results to the control loop, which writes the Library database and emits feature records. One worker keeps CPU use from starving audio.
+- **Transition driver:** keeps the preloaded next track and armed plan (or Default fade). On each tick it compares the outgoing playback position to the Mix point; there it drives the controls to start the mix, reports progress and emits completion. Next asks for a fresh transition at the closest usable phrase boundary (else Default fade); Pause/Stop drive fades through the controls.
+- **Mix-plan adapter:** wraps `opendj-app-core` `automix_phrases` (`of`, `in_point`, `plan`) as a pure query for a pair of tracks.
+- **Dependencies:** `opendj-engine`, `opendj-library` and `opendj-app-core`, with `default-features = false` (no lyrics, Link or DVS). Windows builds inherit openDJ's cpal ASIO feature, so the Windows build machine needs LLVM/libclang like openDJ's Windows build.
+
+### Brain
+
+A single event loop owns Session state; nothing else touches it. Blood tasks read the UI link and the Engine link into channels, and a timer supplies ticks; the loop consumes one event at a time and returns effects (commands, snapshot, log records).
+
+- **Pure policy core:** session state machine (Pool, Queue, Pins, Preload lock), the six openDJ baseline orders, Energy aware ordering with the fixed energy rating, Energy arc and artist rule, next-track choice, transition policy and fallback. Functions take features, state, time and random seed, and return decisions and effects — no I/O, so they are tested directly against golden fixtures.
+- **Adapters:** UI and Engine protocol codecs, the feature cache filled from Engine events, snapshot builder and JSONL log writer.
+- **Invariant:** Brain schedules and produces explanation text; it never decodes audio, touches the Library database or runs real-time code.
+
+### UI
+
+The Rune app renders the latest snapshot and translates input into intents. A background reader threads the Brain's stdout into Rune state; intents are written as single lines to Brain's stdin. It contains no Queue, ordering, energy or audio logic and never waits on the Engine.
+
+### Session flow
+
+1. UI sends Pool paths. Engine imports and analyses; Brain builds the Pool and enables Start once two tracks are analyzed. Remaining Pool tracks join as analysis completes.
+2. Start: Brain orders the Pool into the Queue (respecting Pins), takes the head as current and the following entry as next, asks Engine for the phrase mix plan for the pair, arms the next track and plan, and tells Engine to play.
+3. Engine starts the transition at the Mix point automatically. Brain starts the Preload lock 60 seconds before the Mix point, receives progress/finish events, logs the transition, advances the Queue and preloads the following pair.
+4. Queue edits, Next, Pause, Stop, order-mode changes and planned-length changes are intents; Brain applies them, sends only the resulting commands to Engine and publishes a fresh snapshot.
 
 ## Ownership
 
@@ -139,17 +206,22 @@ Blood stays out of the real-time audio path. It is the brain for decisions; the 
 
 ```text
 autodj/
+├─ Cargo.toml                Rust workspace
 ├─ PLAN.md
 ├─ GLOSSARY.md
 ├─ README.md
 ├─ LICENSE
+├─ AGENTS.md
 ├─ docs/
-│  └─ adr/                   architecture decisions
+│  ├─ adr/                   architecture decisions
+│  └─ agents/                agent skill configuration
 ├─ compat/UPSTREAM.md        pinned versions, issues, workarounds
-├─ fixtures/                 golden ordering/plan inputs and outputs
+├─ fixtures/                 golden ordering/plan fixtures and protocol samples
 ├─ crates/
-│  ├─ engine-sidecar/        Rust wrapper around openDJ engine/library
-│  └─ ui-rune/               Rune UI
+│  ├─ protocol/              shared wire message types and protocol version
+│  ├─ engine-sidecar/        openDJ wrapper + library/analysis/playback/plan stdio service
+│  ├─ ui-rune/               Rune UI
+│  └─ terminal-driver/       terminal protocol clients (Engine and Brain+Engine, no Rune)
 ├─ blood/
 │  └─ brain/                 Blood queue/ordering/state machine
 └─ logs/                     ignored session logs
@@ -159,7 +231,7 @@ autodj/
 
 ### Phase 0: bootstrap
 
-- [ ] Create the Rust workspace, pin Rune to a `dev` revision and Blood to 0.0.26; record in `compat/UPSTREAM.md`.
+- [ ] Create the Rust workspace with `crates/protocol`, `crates/engine-sidecar`, `crates/ui-rune` and `crates/terminal-driver`; pin Rune to a `dev` revision and Blood to 0.0.26; record in `compat/UPSTREAM.md`.
 - [ ] Add `compat/UPSTREAM.md`.
 - [ ] Set up the openDJ dependency: local path during development, pinned public git rev for builds.
 
@@ -169,7 +241,8 @@ autodj/
 - [ ] Analyse tracks and emit feature records plus analysis progress (BPM, key, energy, grid, phrases, times).
 - [ ] Headless play/pause/resume/seek/next, preload the next track, and stop with a fade using the Windows default output device.
 - [ ] Expose the openDJ phrase-aware mix plan for a pair.
-- [ ] Terminal test driver and versioned JSON-lines protocol (handshake, request ids, events).
+- [ ] Versioned JSON-lines protocol in `crates/protocol` (handshake, request ids, events); sample messages in `fixtures/protocol/`.
+- [ ] Terminal Engine protocol client in `crates/terminal-driver`.
 - [ ] Record golden fixtures from openDJ ordering/plans.
 
 ### Phase 2: Blood brain
@@ -179,7 +252,7 @@ autodj/
 - [ ] Next-track picker and default-fade fallback when tracks lack analysis.
 - [ ] Arm transition plans with the Engine; handle Next, pause, queue edits and warnings.
 - [ ] Gate Start on two analyzed tracks; loop the Pool or stop at the planned end.
-- [ ] Log decisions and transitions; terminal harness for brain + engine without Rune.
+- [ ] Log decisions and transitions; terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
 
 ### Phase 3: energy-aware ordering experiment
 
