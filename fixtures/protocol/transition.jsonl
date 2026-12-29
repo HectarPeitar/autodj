@@ -1,0 +1,6 @@
+{"type":"request","id":20,"method":"arm","params":{"track_id":1000001,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":{"start":160.0,"end":192.0,"kind":"Outro","energy":4},"to_phrase":{"start":0.0,"end":32.0,"kind":"Intro","energy":3}}}}
+{"type":"request","id":21,"method":"arm","params":{"track_id":1000002,"plan":null}}
+{"type":"response","id":20,"ok":{"deck":1,"track_id":1000001,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":{"start":160.0,"end":192.0,"kind":"Outro","energy":4},"to_phrase":{"start":0.0,"end":32.0,"kind":"Intro","energy":3}},"warning":null}}
+{"type":"response","id":21,"ok":{"deck":1,"track_id":1000002,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":"track 1000002 has not been analysed; using Default fade"}}
+{"type":"event","event":"transition_progress","data":{"from_track_id":1000000,"to_track_id":1000001,"progress":0.0}}
+{"type":"event","event":"transition_finished","data":{"from_track_id":1000000,"to_track_id":1000001}}

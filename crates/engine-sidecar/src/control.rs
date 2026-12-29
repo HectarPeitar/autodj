@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
-    AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, IMPORT_METHOD,
-    ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
+    ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, ArmRequest,
+    IMPORT_METHOD, ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
     MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
     PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
     PreloadResponse, RESUME_METHOD, Request, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
@@ -23,6 +23,7 @@ use serde_json::Value;
 use crate::features::FeatureStore;
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
+use crate::transition::{ArmContext, resolve_arm};
 use crate::worker::{AnalysisWorker, WorkerEvent, WorkerTask};
 
 const TICK: Duration = Duration::from_millis(10);
@@ -36,6 +37,7 @@ pub enum InputEvent {
 enum PendingKind {
     Play,
     Preload,
+    Arm,
     Pause,
     Resume,
     Stop,
@@ -245,8 +247,9 @@ impl<W: Write> Server<W> {
             (PendingKind::Preload, Completion::Preload { deck, track_id }) => {
                 response_ok(request.id, PreloadResponse { deck, track_id })
             }
+            (PendingKind::Arm, Completion::Arm(response)) => response_ok(request.id, response),
             (
-                PendingKind::Play | PendingKind::Preload,
+                PendingKind::Play | PendingKind::Preload | PendingKind::Arm,
                 Completion::LoadFailed { code, message },
             ) => Message::response_error(request.id, code, message),
             (PendingKind::Pause, Completion::Pause(snapshot)) => response_ok(request.id, snapshot),
@@ -431,6 +434,90 @@ impl<W: Write> Server<W> {
         }
     }
 
+    fn handle_arm(&mut self, id: RequestId, params: ArmRequest) -> RequestResult {
+        let Some((from_track_id, outgoing_duration)) =
+            self.playback.as_ref().and_then(Playback::active_track)
+        else {
+            return RequestResult::Respond(Message::response_error(
+                id,
+                "not_playing",
+                "no track is playing to transition from",
+            ));
+        };
+        let to_track = match find_track(&self.library, params.track_id) {
+            Ok(track) => track,
+            Err(message) => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "track_not_found",
+                    message,
+                ));
+            }
+        };
+        let from_track = match find_track(&self.library, from_track_id) {
+            Ok(track) => track,
+            Err(message) => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "track_not_found",
+                    message,
+                ));
+            }
+        };
+        let from_features = match self.features.load(from_track_id) {
+            Ok(features) => features,
+            Err(message) => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "library_failed",
+                    message,
+                ));
+            }
+        };
+        let to_features = match self.features.load(params.track_id) {
+            Ok(features) => features,
+            Err(message) => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "library_failed",
+                    message,
+                ));
+            }
+        };
+        let context = ArmContext {
+            outgoing_track_id: from_track_id,
+            incoming_track_id: params.track_id,
+            outgoing_duration,
+            incoming_duration: to_track.duration,
+            outgoing_bpm: from_features
+                .as_ref()
+                .map_or(from_track.bpm, |features| features.bpm),
+            incoming_bpm: to_features
+                .as_ref()
+                .map_or(to_track.bpm, |features| features.bpm),
+            outgoing_analysed: from_features.is_some(),
+            incoming_analysed: to_features.is_some(),
+        };
+        let resolved = resolve_arm(params.plan.as_ref(), &context);
+        if let Some(warning) = &resolved.warning {
+            eprintln!("autodj-engine-sidecar: transition warning: {warning}");
+        }
+        let result = match self.playback.as_mut() {
+            Some(playback) => playback.arm(to_track, resolved),
+            None => {
+                return RequestResult::Respond(Message::response_error(
+                    id,
+                    "not_playing",
+                    "no track is playing to transition from",
+                ));
+            }
+        };
+        match result {
+            Ok(()) => RequestResult::Pending(id, PendingKind::Arm),
+            Err(error) => RequestResult::Respond(playback_error(id, error)),
+        }
+    }
+
     fn handle_request(&mut self, request: Request) -> RequestResult {
         let id = request.id;
         match request.method.as_str() {
@@ -589,6 +676,12 @@ impl<W: Write> Server<W> {
                         message,
                     )),
                 },
+                Err(message) => {
+                    RequestResult::Respond(Message::response_error(id, "invalid_request", message))
+                }
+            },
+            ARM_METHOD => match decode_params::<ArmRequest>(&request.params) {
+                Ok(params) => self.handle_arm(id, params),
                 Err(message) => {
                     RequestResult::Respond(Message::response_error(id, "invalid_request", message))
                 }
