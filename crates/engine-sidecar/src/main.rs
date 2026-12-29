@@ -3,13 +3,17 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use autodj_protocol::Message;
-use opendj_app_core as _;
 use opendj_engine as _;
 use opendj_library::Library;
 
+mod analysis;
 mod control;
+mod features;
 mod import;
 mod playback;
+mod worker;
+
+use features::FeatureStore;
 
 const SENDER_NAME: &str = "autodj-engine-sidecar";
 
@@ -31,6 +35,7 @@ fn run() -> Result<(), String> {
             library_path.display()
         )
     })?;
+    let features = FeatureStore::open(&library_path)?;
     eprintln!("{SENDER_NAME}: Library at {}", library_path.display());
 
     let stdin = io::stdin();
@@ -62,7 +67,7 @@ fn run() -> Result<(), String> {
     );
 
     let input = control::spawn_reader(reader)?;
-    control::run(input, writer, library)
+    control::run(input, writer, library, features)
 }
 
 fn library_path() -> Result<PathBuf, String> {

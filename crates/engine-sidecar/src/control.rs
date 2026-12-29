@@ -1,23 +1,28 @@
 //! The single control-loop thread: owns the Library, playback state and
 //! protocol writer while a stdin reader feeds it lines over a channel.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    AUDIO_ERROR_EVENT, IMPORT_METHOD, ImportRequest, Message, NEXT_METHOD, PAUSE_METHOD,
-    PLAY_METHOD, PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest,
-    PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, Request, RequestId,
-    SEEK_METHOD, STOP_METHOD, SeekRequest, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
-    TRANSITION_PROGRESS_EVENT, TransportState,
+    ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
+    AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, IMPORT_METHOD,
+    ImportRequest, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
+    PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
+    PreloadResponse, RESUME_METHOD, Request, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
+    TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
+    TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest, TransportState,
 };
+use opendj_engine::{Marker, Track};
 use opendj_library::Library;
 use serde_json::Value;
 
+use crate::features::FeatureStore;
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
+use crate::worker::{AnalysisWorker, WorkerEvent, WorkerTask};
 
 const TICK: Duration = Duration::from_millis(10);
 
@@ -44,6 +49,7 @@ enum RequestResult {
     Respond(Message),
     RespondAndExit(Message),
     Pending(RequestId, PendingKind),
+    Deferred,
 }
 
 pub fn spawn_reader<R: BufRead + Send + 'static>(
@@ -79,6 +85,10 @@ pub fn spawn_reader<R: BufRead + Send + 'static>(
 struct Server<W: Write> {
     writer: W,
     library: Library,
+    features: FeatureStore,
+    worker: AnalysisWorker,
+    worker_events: Receiver<WorkerEvent>,
+    failed: HashMap<usize, String>,
     playback: Option<Playback>,
     pending: Option<PendingRequest>,
     queued: VecDeque<Request>,
@@ -86,10 +96,20 @@ struct Server<W: Write> {
     exit: bool,
 }
 
-pub fn run<W: Write>(rx: Receiver<InputEvent>, writer: W, library: Library) -> Result<(), String> {
+pub fn run<W: Write>(
+    rx: Receiver<InputEvent>,
+    writer: W,
+    library: Library,
+    features: FeatureStore,
+) -> Result<(), String> {
+    let (worker, worker_events) = AnalysisWorker::spawn()?;
     let mut server = Server {
         writer,
         library,
+        features,
+        worker,
+        worker_events,
+        failed: HashMap::new(),
         playback: None,
         pending: None,
         queued: VecDeque::new(),
@@ -114,6 +134,10 @@ pub fn run<W: Write>(rx: Receiver<InputEvent>, writer: W, library: Library) -> R
                     server.begin_link_loss("link closed: input channel ended".into());
                 }
             }
+        }
+
+        if server.link_lost.is_none() && !server.exit {
+            server.handle_worker_events();
         }
 
         let now = Instant::now();
@@ -172,6 +196,7 @@ impl<W: Write> Server<W> {
             RequestResult::Pending(id, kind) => {
                 self.pending = Some(PendingRequest { id, kind });
             }
+            RequestResult::Deferred => {}
         }
     }
 
@@ -243,6 +268,79 @@ impl<W: Write> Server<W> {
         }
     }
 
+    fn handle_worker_events(&mut self) {
+        while let Ok(event) = self.worker_events.try_recv() {
+            self.handle_worker_event(event);
+        }
+    }
+
+    fn handle_worker_event(&mut self, event: WorkerEvent) {
+        if self.link_lost.is_some() || self.exit {
+            return;
+        }
+        match event {
+            WorkerEvent::ImportResolved {
+                request_id,
+                resolved,
+            } => {
+                let response = match import::apply_import(&mut self.library, resolved) {
+                    Ok(payload) => response_ok(request_id, payload),
+                    Err(message) => Message::response_error(request_id, "import_failed", message),
+                };
+                self.send_response(response);
+            }
+            WorkerEvent::Progress { track_id, progress } => {
+                let data = serde_json::to_value(AnalysisProgress { track_id, progress })
+                    .expect("progress serializes");
+                self.send_response(Message::event(ANALYSIS_PROGRESS_EVENT, data));
+            }
+            WorkerEvent::Finished {
+                track_id,
+                track,
+                phrase_markers,
+                features,
+            } => match self.persist_analysis(&track, &phrase_markers, &features) {
+                Ok(()) => {
+                    self.failed.remove(&track_id);
+                    let data = serde_json::to_value(features.as_ref()).expect("features serialize");
+                    self.send_response(Message::event(ANALYSIS_FINISHED_EVENT, data));
+                }
+                Err(message) => self.emit_analysis_failure(track_id, "analysis_failed", message),
+            },
+            WorkerEvent::Failed {
+                track_id,
+                code,
+                message,
+            } => self.emit_analysis_failure(track_id, &code, message),
+        }
+    }
+
+    fn persist_analysis(
+        &mut self,
+        track: &Track,
+        phrase_markers: &[Marker],
+        features: &TrackFeatures,
+    ) -> Result<(), String> {
+        self.library
+            .save_analysis(track.id, track)
+            .map_err(|error| format!("failed to save analysis for track {}: {error}", track.id))?;
+        self.library
+            .save_phrases(track.id, phrase_markers)
+            .map_err(|error| format!("failed to save phrases for track {}: {error}", track.id))?;
+        self.features.save(features)
+    }
+
+    fn emit_analysis_failure(&mut self, track_id: usize, code: &str, message: String) {
+        self.failed.insert(track_id, message.clone());
+        let data = serde_json::to_value(AnalysisFailure {
+            track_id,
+            code: code.to_string(),
+            message,
+        })
+        .expect("failure serializes");
+        self.send_response(Message::event(ANALYSIS_FAILED_EVENT, data));
+    }
+
     fn begin_link_loss(&mut self, reason: String) {
         if self.link_lost.is_some() {
             return;
@@ -267,19 +365,125 @@ impl<W: Write> Server<W> {
     fn handle_request(&mut self, request: Request) -> RequestResult {
         let id = request.id;
         match request.method.as_str() {
-            IMPORT_METHOD => {
-                let response = match serde_json::from_value::<ImportRequest>(request.params) {
-                    Ok(params) => match import::import_paths(&mut self.library, &params.paths) {
-                        Ok(payload) => response_ok(id, payload),
-                        Err(message) => Message::response_error(id, "import_failed", message),
-                    },
-                    Err(error) => Message::response_error(
+            IMPORT_METHOD => match serde_json::from_value::<ImportRequest>(request.params) {
+                Ok(params) => match self.worker.submit(WorkerTask::Import {
+                    request_id: id,
+                    paths: params.paths,
+                }) {
+                    Ok(()) => RequestResult::Deferred,
+                    Err(message) => RequestResult::Respond(Message::response_error(
+                        id,
+                        "import_failed",
+                        message,
+                    )),
+                },
+                Err(error) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid import params: {error}"),
+                )),
+            },
+            ANALYSE_METHOD => match serde_json::from_value::<AnalyseRequest>(request.params) {
+                Ok(params) => {
+                    let tracks = match self.library.all_tracks(|_| true) {
+                        Ok(tracks) => tracks,
+                        Err(error) => {
+                            return RequestResult::Respond(Message::response_error(
+                                id,
+                                "library_failed",
+                                format!("failed to read Library: {error}"),
+                            ));
+                        }
+                    };
+                    let by_id: HashMap<usize, Track> =
+                        tracks.into_iter().map(|track| (track.id, track)).collect();
+                    let mut queue = Vec::with_capacity(params.track_ids.len());
+                    for &track_id in &params.track_ids {
+                        let Some(track) = by_id.get(&track_id).cloned() else {
+                            return RequestResult::Respond(Message::response_error(
+                                id,
+                                "track_not_found",
+                                format!("track {track_id} not found in Library"),
+                            ));
+                        };
+                        queue.push((track_id, track));
+                    }
+                    for (track_id, track) in queue {
+                        self.failed.remove(&track_id);
+                        if let Err(message) = self.worker.submit(WorkerTask::Analyse {
+                            track: Box::new(track),
+                        }) {
+                            return RequestResult::Respond(Message::response_error(
+                                id,
+                                "analysis_failed",
+                                message,
+                            ));
+                        }
+                    }
+                    RequestResult::Respond(response_ok(
+                        id,
+                        autodj_protocol::AnalyseResponse {
+                            queued: params.track_ids,
+                        },
+                    ))
+                }
+                Err(error) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid analyse params: {error}"),
+                )),
+            },
+            TRACK_FEATURES_METHOD => {
+                match serde_json::from_value::<TrackFeaturesRequest>(request.params) {
+                    Ok(params) => {
+                        let track_id = params.track_id;
+                        if let Some(message) = self.failed.get(&track_id) {
+                            return RequestResult::Respond(Message::response_error(
+                                id,
+                                "analysis_failed",
+                                message.clone(),
+                            ));
+                        }
+                        match self.features.load(track_id) {
+                            Ok(Some(features)) => RequestResult::Respond(response_ok(id, features)),
+                            Ok(None) => {
+                                let exists = match self.library.all_tracks(|_| true) {
+                                    Ok(tracks) => tracks.iter().any(|track| track.id == track_id),
+                                    Err(error) => {
+                                        return RequestResult::Respond(Message::response_error(
+                                            id,
+                                            "library_failed",
+                                            format!("failed to read Library: {error}"),
+                                        ));
+                                    }
+                                };
+                                if exists {
+                                    RequestResult::Respond(Message::response_error(
+                                        id,
+                                        "not_analysed",
+                                        format!("track {track_id} has not been analysed"),
+                                    ))
+                                } else {
+                                    RequestResult::Respond(Message::response_error(
+                                        id,
+                                        "track_not_found",
+                                        format!("track {track_id} not found in Library"),
+                                    ))
+                                }
+                            }
+                            Err(message) => RequestResult::Respond(Message::response_error(
+                                id,
+                                "library_failed",
+                                message,
+                            )),
+                        }
+                    }
+                    Err(error) => RequestResult::Respond(Message::response_error(
                         id,
                         "invalid_request",
-                        format!("invalid import params: {error}"),
-                    ),
-                };
-                RequestResult::Respond(response)
+                        format!("invalid track_features params: {error}"),
+                    )),
+                }
             }
             PLAY_METHOD => match decode_params::<PlayRequest>(&request.params) {
                 Ok(params) => match find_track(&self.library, params.track_id) {

@@ -4,11 +4,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{Event, TransportState};
-use autodj_terminal_driver::{EngineClient, EngineError};
+use autodj_terminal_driver::{AnalysisEvent, EngineClient, EngineError};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Import(Vec<String>),
+    Analyse(Vec<usize>),
     Play(usize),
     Preload(usize),
     Pause,
@@ -50,6 +51,19 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Err(usage("import <path>..."));
             }
             Ok(Command::Import(args[1..].to_vec()))
+        }
+        "analyse" => {
+            if args.len() < 2 {
+                return Err(usage("analyse <track-id>..."));
+            }
+            let track_ids = args[1..]
+                .iter()
+                .map(|id| {
+                    id.parse::<usize>()
+                        .map_err(|error| format!("invalid track id {id:?}: {error}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Analyse(track_ids))
         }
         "play" => {
             let id = parse_track_id(args).ok_or_else(|| usage("play <track-id>"))?;
@@ -238,6 +252,61 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
                     "{} path(s) failed to import",
                     imported.errors.len()
                 ))
+            }
+        }
+        Command::Analyse(track_ids) => {
+            let run = client
+                .analyse(track_ids)
+                .map_err(|error| error.to_string())?;
+            let mut failures = 0;
+            for event in &run.events {
+                match event {
+                    AnalysisEvent::Progress(progress) => println!(
+                        "Analysis progress track {}: {:.0}%",
+                        progress.track_id,
+                        progress.progress * 100.0
+                    ),
+                    AnalysisEvent::Finished(features) => {
+                        let energy = features
+                            .energy_rating
+                            .map_or_else(|| "unknown".to_string(), |rating| format!("{rating}/10"));
+                        println!(
+                            "Analysed track {}: BPM {:.2}, key {}, energy {}, duration {:.2} s",
+                            features.track_id,
+                            features.bpm,
+                            features.key,
+                            energy,
+                            features.duration
+                        );
+                        println!(
+                            "  sound {:.2}..{:.2} s, mix in {:.2} s",
+                            features.sound_start, features.sound_end, features.mix_in
+                        );
+                        println!(
+                            "  grid: {} markers, {} beats/bar",
+                            features.beat_grid.markers.len(),
+                            features.beat_grid.beats_per_bar
+                        );
+                        println!(
+                            "  phrases: {}, markers: {}, mix points: {}",
+                            features.phrases.len(),
+                            features.markers.len(),
+                            features.mix_points.len()
+                        );
+                    }
+                    AnalysisEvent::Failed(failure) => {
+                        failures += 1;
+                        println!(
+                            "Analysis failed track {}: {}: {}",
+                            failure.track_id, failure.code, failure.message
+                        );
+                    }
+                }
+            }
+            if failures == 0 {
+                Ok(false)
+            } else {
+                Err(format!("{failures} track(s) failed analysis"))
             }
         }
         Command::Play(track_id) => {

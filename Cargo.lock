@@ -344,6 +344,7 @@ dependencies = [
  "opendj-control",
  "opendj-engine",
  "opendj-library",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

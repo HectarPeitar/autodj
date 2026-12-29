@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
@@ -8,12 +8,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use autodj_protocol::{
-    Event, Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, Message, NEXT_METHOD,
-    PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
-    PreloadResponse, RESUME_METHOD, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
+    ANALYSE_METHOD, AnalyseRequest, AnalyseResponse, Event, Handshake, IMPORT_METHOD,
+    ImportRequest, ImportResponse, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD,
+    PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId,
+    SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use crate::analysis::{AnalysisEvent, AnalysisRun};
 
 pub const ENGINE_BINARY_NAME: &str = "autodj-engine-sidecar";
 const SENDER_NAME: &str = "autodj-terminal-driver";
@@ -190,6 +193,66 @@ impl EngineClient {
                 Err(EngineError::Protocol("engine closed the link".into()))
             }
         }
+    }
+
+    pub fn analyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {
+        let params = serde_json::to_value(AnalyseRequest {
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode analyse request: {error}"))
+        })?;
+        let response: AnalyseResponse = self.request_payload(ANALYSE_METHOD, params)?;
+        let queued = response.queued;
+        let mut events = Vec::new();
+        let mut done = BTreeSet::new();
+        while let Some(event) = self.events.pop_front() {
+            if let Some(parsed) = AnalysisEvent::parse(&event).map_err(|error| {
+                EngineError::Protocol(format!("malformed analysis event: {error}"))
+            })? {
+                if parsed.is_terminal() {
+                    done.insert(parsed.track_id());
+                }
+                events.push(parsed);
+            }
+        }
+        while !queued.iter().all(|track_id| done.contains(track_id)) {
+            match self.messages.recv_timeout(REQUEST_TIMEOUT) {
+                Ok(Ok(Message::Event(event))) => {
+                    if let Some(parsed) = AnalysisEvent::parse(&event).map_err(|error| {
+                        EngineError::Protocol(format!("malformed analysis event: {error}"))
+                    })? {
+                        if parsed.is_terminal() {
+                            done.insert(parsed.track_id());
+                        }
+                        events.push(parsed);
+                    }
+                }
+                Ok(Ok(Message::Response(response))) => {
+                    return Err(EngineError::Protocol(format!(
+                        "unexpected response id {} while waiting for analysis events",
+                        response.id
+                    )));
+                }
+                Ok(Ok(other)) => {
+                    return Err(EngineError::Protocol(format!(
+                        "unexpected message while waiting for analysis events: {other:?}"
+                    )));
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(EngineError::Protocol(
+                        "timed out waiting for analysis events".into(),
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(EngineError::Protocol(
+                        "engine closed the link before analysis finished".into(),
+                    ));
+                }
+            }
+        }
+        Ok(AnalysisRun { queued, events })
     }
 
     fn request_payload<T: DeserializeOwned>(
