@@ -13,6 +13,22 @@ pub type RequestId = u64;
 
 /// Request method that imports folders, playlist files and audio files into the Engine Library.
 pub const IMPORT_METHOD: &str = "import";
+/// Request methods that control playback.
+pub const PLAY_METHOD: &str = "play";
+pub const PAUSE_METHOD: &str = "pause";
+pub const RESUME_METHOD: &str = "resume";
+pub const SEEK_METHOD: &str = "seek";
+pub const PRELOAD_METHOD: &str = "preload";
+pub const NEXT_METHOD: &str = "next";
+pub const STOP_METHOD: &str = "stop";
+
+/// Event names emitted by the Engine.
+pub const PLAYBACK_STATE_EVENT: &str = "playback_state";
+pub const PLAYBACK_POSITION_EVENT: &str = "playback_position";
+pub const TRACK_FINISHED_EVENT: &str = "track_finished";
+pub const TRANSITION_PROGRESS_EVENT: &str = "transition_progress";
+pub const TRANSITION_FINISHED_EVENT: &str = "transition_finished";
+pub const AUDIO_ERROR_EVENT: &str = "audio_error";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
@@ -118,6 +134,102 @@ pub struct ImportResponse {
     pub tracks: Vec<ImportedTrack>,
     #[serde(default)]
     pub errors: Vec<ImportError>,
+}
+
+/// Parameters of a [`PLAY_METHOD`] or [`PRELOAD_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayRequest {
+    pub track_id: usize,
+}
+
+/// Parameters of a [`PRELOAD_METHOD`] request.
+pub type PreloadRequest = PlayRequest;
+
+/// Payload of a successful [`PLAY_METHOD`] response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayResponse {
+    pub deck: usize,
+    pub track_id: usize,
+}
+
+/// Payload of a successful [`PRELOAD_METHOD`] response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreloadResponse {
+    pub deck: usize,
+    pub track_id: usize,
+}
+
+/// Parameters of a [`SEEK_METHOD`] request, in track seconds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeekRequest {
+    pub position: f64,
+}
+
+/// Payload of a successful [`SEEK_METHOD`] response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeekResponse {
+    pub deck: usize,
+    pub track_id: usize,
+    pub position: f64,
+}
+
+/// Transport state reported by playback events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportState {
+    Stopped,
+    Playing,
+    Paused,
+}
+
+/// Payload of a [`PLAYBACK_STATE_EVENT`] event and of pause/resume/next/stop responses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackStateEvent {
+    pub state: TransportState,
+    pub deck: Option<usize>,
+    pub track_id: Option<usize>,
+    pub position: f64,
+    pub duration: f64,
+    pub preloaded_track_id: Option<usize>,
+}
+
+/// Payload of a [`PLAYBACK_POSITION_EVENT`] event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackPositionEvent {
+    pub deck: usize,
+    pub track_id: usize,
+    pub position: f64,
+    pub duration: f64,
+}
+
+/// Payload of a [`TRACK_FINISHED_EVENT`] event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrackFinishedEvent {
+    pub deck: usize,
+    pub track_id: usize,
+    pub position: f64,
+    pub duration: f64,
+}
+
+/// Payload of a [`TRANSITION_PROGRESS_EVENT`] event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionProgressEvent {
+    pub from_track_id: Option<usize>,
+    pub to_track_id: usize,
+    pub progress: f64,
+}
+
+/// Payload of a [`TRANSITION_FINISHED_EVENT`] event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionFinishedEvent {
+    pub from_track_id: Option<usize>,
+    pub to_track_id: usize,
+}
+
+/// Payload of an [`AUDIO_ERROR_EVENT`] event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioErrorEvent {
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

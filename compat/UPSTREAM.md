@@ -21,6 +21,7 @@ paths = [
   "../opendj/crates/engine",
   "../opendj/crates/library",
   "../opendj/crates/app-core",
+  "../opendj/crates/control",
 ]
 ```
 

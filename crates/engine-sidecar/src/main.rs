@@ -1,13 +1,15 @@
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, BufWriter};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use autodj_protocol::{IMPORT_METHOD, ImportRequest, Message, Request};
+use autodj_protocol::Message;
 use opendj_app_core as _;
 use opendj_engine as _;
 use opendj_library::Library;
 
+mod control;
 mod import;
+mod playback;
 
 const SENDER_NAME: &str = "autodj-engine-sidecar";
 
@@ -23,7 +25,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let library_path = library_path()?;
-    let mut library = Library::open(&library_path).map_err(|error| {
+    let library = Library::open(&library_path).map_err(|error| {
         format!(
             "failed to open Library at {}: {error}",
             library_path.display()
@@ -33,8 +35,8 @@ fn run() -> Result<(), String> {
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
+    let mut reader = BufReader::new(stdin);
+    let mut writer = BufWriter::new(stdout);
 
     Message::handshake(SENDER_NAME, env!("CARGO_PKG_VERSION"))
         .write_to(&mut writer)
@@ -59,46 +61,8 @@ fn run() -> Result<(), String> {
         handshake.sender.name, handshake.sender.version, handshake.protocol_version
     );
 
-    loop {
-        let Some(line) = read_line(&mut reader)? else {
-            eprintln!("{SENDER_NAME}: link closed");
-            return Ok(());
-        };
-        match parse_line(&line)? {
-            Message::Request(request) => {
-                handle_request(&mut library, &request)
-                    .write_to(&mut writer)
-                    .map_err(|error| format!("failed to write response: {error}"))?;
-            }
-            Message::Handshake(_) | Message::Response(_) | Message::Event(_) => {
-                return Err(format!("unexpected message: {}", offending(&line)));
-            }
-        }
-    }
-}
-
-fn handle_request(library: &mut Library, request: &Request) -> Message {
-    match request.method.as_str() {
-        IMPORT_METHOD => match serde_json::from_value::<ImportRequest>(request.params.clone()) {
-            Ok(params) => match import::import_paths(library, &params.paths) {
-                Ok(payload) => Message::response_ok(
-                    request.id,
-                    serde_json::to_value(payload).expect("import response serializes"),
-                ),
-                Err(message) => Message::response_error(request.id, "import_failed", message),
-            },
-            Err(error) => Message::response_error(
-                request.id,
-                "invalid_request",
-                format!("invalid import params: {error}"),
-            ),
-        },
-        _ => Message::response_error(
-            request.id,
-            "unknown_method",
-            format!("unknown method: {}", request.method),
-        ),
-    }
+    let input = control::spawn_reader(reader)?;
+    control::run(input, writer, library)
 }
 
 fn library_path() -> Result<PathBuf, String> {
@@ -124,6 +88,6 @@ fn parse_line(line: &str) -> Result<Message, String> {
         .map_err(|error| format!("malformed message: {error}: {}", offending(line)))
 }
 
-fn offending(line: &str) -> String {
+pub(crate) fn offending(line: &str) -> String {
     format!("offending line {:?}", line.trim_end_matches(['\r', '\n']))
 }

@@ -341,6 +341,7 @@ version = "0.1.0"
 dependencies = [
  "autodj-protocol",
  "opendj-app-core",
+ "opendj-control",
  "opendj-engine",
  "opendj-library",
  "serde",
@@ -361,6 +362,7 @@ name = "autodj-terminal-driver"
 version = "0.1.0"
 dependencies = [
  "autodj-protocol",
+ "serde",
  "serde_json",
 ]
 
