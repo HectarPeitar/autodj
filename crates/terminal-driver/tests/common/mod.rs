@@ -96,6 +96,7 @@ pub fn driver_command(root: &Path, library: &Path, args: &[&str]) -> Command {
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("AUTODJ_LOG_DIR", root.join("logs"))
         .env_remove("OPENDJ_CONFIG")
         .env_remove("OPENDJ_MUSIC")
         .args(args);

@@ -30,6 +30,7 @@ pub struct Session {
     pub played_tracks: Vec<u64>,
     pub removed_tracks: Vec<u64>,
     pub pending_queue_inserts: Vec<PendingQueueInsert>,
+    pub log_directory: Option<str>,
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -92,6 +93,7 @@ pub fn Session.new() -> Session {
         played_tracks: [],
         removed_tracks: [],
         pending_queue_inserts: [],
+        log_directory: .None,
     }
 }
 
@@ -114,6 +116,7 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         analysis_progress: s.analysis_progress.clone(),
         warnings: s.warnings.clone(),
         errors: s.errors.clone(),
+        log_directory: s.log_directory.clone(),
     }
 }
 

@@ -128,6 +128,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.transition is .None && idle.import_progress is .None
         assert idle.analysis_progress.len() == 0u64
         assert idle.warnings.len() == 0u64 && idle.errors.len() == 0u64
+        assert idle.log_directory is .None
 
         let active = snapshots[1u64].clone()
         assert active.pool == [1000000u64, 1000001u64]
@@ -166,6 +167,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.errors.len() == 1u64
         assert active.errors[0u64].code == "not_found"
         assert active.errors[0u64].path == .Some("/music/missing.wav")
+        assert active.log_directory == .Some("logs/session-1")
     }
 }
 

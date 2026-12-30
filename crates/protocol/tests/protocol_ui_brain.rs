@@ -178,6 +178,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert!(idle.analysis_progress.is_empty());
     assert!(idle.warnings.is_empty());
     assert!(idle.errors.is_empty());
+    assert_eq!(idle.log_directory, None);
 
     let active = &snapshots[1];
     assert_eq!(active.pool, [1_000_000, 1_000_001]);
@@ -243,6 +244,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
             path: Some("/music/missing.wav".into()),
         }]
     );
+    assert_eq!(active.log_directory.as_deref(), Some("logs/session-1"));
 }
 
 #[test]

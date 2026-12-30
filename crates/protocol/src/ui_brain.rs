@@ -153,4 +153,7 @@ pub struct SessionSnapshot {
     pub warnings: Vec<Diagnostic>,
     #[serde(default)]
     pub errors: Vec<Diagnostic>,
+    /// Directory holding this Session's `brain.jsonl` and `engine.jsonl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_directory: Option<String>,
 }

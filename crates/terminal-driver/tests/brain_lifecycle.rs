@@ -120,6 +120,7 @@ impl BrainProcess {
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("AUTODJ_LOG_DIR", root.join("logs"))
             .env_remove("AUTODJ_ENGINE_PATH")
             .env_remove("OPENDJ_CONFIG")
             .env_remove("OPENDJ_MUSIC")
@@ -203,6 +204,52 @@ fn handshake_and_snapshot(brain: &mut BrainProcess) -> Message {
     snapshot
 }
 
+fn read_jsonl(path: &Path) -> Vec<serde_json::Value> {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let mut values = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|error| {
+            panic!("{}:{} invalid JSON ({error}): {line}", path.display(), index + 1)
+        });
+        assert!(
+            value.get("session_id").and_then(|value| value.as_str()).is_some(),
+            "{}:{} missing session_id: {line}",
+            path.display(),
+            index + 1
+        );
+        assert!(
+            value.get("event").and_then(|value| value.as_str()).is_some(),
+            "{}:{} missing event: {line}",
+            path.display(),
+            index + 1
+        );
+        values.push(value);
+    }
+    values
+}
+
+fn events_named<'a>(logs: &'a [serde_json::Value], name: &str) -> Vec<&'a serde_json::Value> {
+    logs.iter().filter(|entry| entry["event"] == name).collect()
+}
+
+fn only_session_log_dir(root: &Path) -> PathBuf {
+    let logs_root = root.join("logs");
+    let dirs: Vec<PathBuf> = fs::read_dir(&logs_root)
+        .unwrap_or_else(|error| panic!("read {}: {error}", logs_root.display()))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(dirs.len(), 1, "expected one session log directory in {}", logs_root.display());
+    dirs.into_iter().next().expect("session log directory")
+}
+
+fn assert_session_log_files(log_dir: &Path) {
+    assert!(log_dir.join("brain.jsonl").is_file(), "missing brain.jsonl in {}", log_dir.display());
+    assert!(log_dir.join("engine.jsonl").is_file(), "missing engine.jsonl in {}", log_dir.display());
+}
+
 #[cfg(unix)]
 fn fake_engine(root: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -251,6 +298,25 @@ fn terminal_brain_client_launches_brain_and_engine_prints_snapshot_and_stops() {
         stderr.contains("handshake with autodj-brain"),
         "engine handshake log should reach stderr: {stderr}"
     );
+    let log_line = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Log directory: "))
+        .unwrap_or_else(|| panic!("missing log directory line: {stdout}"));
+    let log_dir = PathBuf::from(log_line.trim());
+    assert!(
+        log_dir.starts_with(root.join("logs")),
+        "log directory {log_dir:?} should be under the temp root"
+    );
+    assert_session_log_files(&log_dir);
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    assert!(!events_named(&brain_logs, "session_start").is_empty());
+    assert!(!events_named(&brain_logs, "intent").is_empty());
+    assert!(!events_named(&brain_logs, "response").is_empty());
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "stop");
+    assert!(!events_named(&engine_logs, "engine_request").is_empty());
+    assert!(!events_named(&engine_logs, "engine_response").is_empty());
 }
 
 #[test]
@@ -371,6 +437,12 @@ fn brain_rejects_mismatched_ui_protocol_version_naming_both_versions() {
         stderr.contains(&PROTOCOL_VERSION.to_string()),
         "stderr: {stderr}"
     );
+    let log_dir = only_session_log_dir(root);
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let handshakes = events_named(&brain_logs, "handshake");
+    assert!(handshakes.iter().any(|entry| entry["data"]["ok"] == false));
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "ui_handshake_failed");
 }
 
 #[cfg(unix)]
@@ -404,6 +476,13 @@ printf '%s\n' '{"type":"handshake","protocol_version":2,"sender":{"name":"autodj
     );
     assert!(stderr.contains("protocol 2"), "stderr: {stderr}");
     assert!(stderr.contains("expected 1"), "stderr: {stderr}");
+    let log_dir = only_session_log_dir(root);
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let handshakes = events_named(&engine_logs, "handshake");
+    assert!(handshakes.iter().any(|entry| entry["data"]["ok"] == false));
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "engine_handshake_failed");
 }
 
 #[test]
@@ -422,6 +501,18 @@ fn brain_treats_malformed_ui_message_as_fatal_and_logs_offending_line() {
         "stderr: {stderr}"
     );
     assert!(stderr.contains("{not json"), "stderr: {stderr}");
+    let log_dir = only_session_log_dir(root);
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let malformed = events_named(&brain_logs, "malformed_message");
+    assert!(malformed.iter().any(|entry| {
+        entry["data"]["line"]
+            .as_str()
+            .is_some_and(|line| line.contains("{not json"))
+    }));
+    let ends = events_named(&brain_logs, "session_end");
+    let end = ends.last().expect("session_end log");
+    assert_eq!(end["data"]["reason"], "malformed_ui_message");
+    assert_eq!(end["data"]["exit_code"], 1);
 }
 
 #[test]
@@ -468,6 +559,19 @@ printf '%s\n' '{not json'"#,
         "stderr: {stderr}"
     );
     assert!(stderr.contains("{not json"), "stderr: {stderr}");
+    let log_dir = only_session_log_dir(root);
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let malformed = events_named(&engine_logs, "malformed_message");
+    assert!(malformed.iter().any(|entry| {
+        entry["data"]["line"]
+            .as_str()
+            .is_some_and(|line| line.contains("{not json"))
+    }));
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let ends = events_named(&brain_logs, "session_end");
+    let end = ends.last().expect("session_end log");
+    assert_eq!(end["data"]["reason"], "malformed_engine_message");
+    assert_eq!(end["data"]["exit_code"], 1);
 }
 
 #[test]
@@ -487,6 +591,16 @@ fn closed_ui_link_ends_brain_and_engine_with_a_quick_fade() {
         "stderr: {stderr}"
     );
     assert!(stderr.contains("fading quickly"), "stderr: {stderr}");
+    let log_dir = only_session_log_dir(root);
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let failures = events_named(&brain_logs, "link_failure");
+    assert!(
+        failures
+            .iter()
+            .any(|entry| entry["data"]["link"] == "ui" && entry["data"]["kind"] == "eof")
+    );
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "ui_link_eof");
 }
 
 #[cfg(unix)]
@@ -509,6 +623,17 @@ printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj
     assert!(status.success(), "stderr: {stderr}");
     assert!(stderr.contains("engine link closed"), "stderr: {stderr}");
     assert!(closed_stdout, "brain stdout should close");
+    let log_dir = only_session_log_dir(root);
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let failures = events_named(&engine_logs, "link_failure");
+    assert!(
+        failures
+            .iter()
+            .any(|entry| entry["data"]["link"] == "engine" && entry["data"]["kind"] == "eof")
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "engine_link_eof");
 }
 
 #[test]
@@ -587,7 +712,12 @@ printf '%s\n' '{"type":"event","event":"audio_error","data":{"message":"interlea
 printf '{"type":"response","id":%s,"ok":{}}\n' "$id""#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     brain.send(&Message::request(42, STOP_METHOD, serde_json::json!({})));
     loop {
         match brain.read_message() {
@@ -602,6 +732,16 @@ printf '{"type":"response","id":%s,"ok":{}}\n' "$id""#,
     }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let audio_event = events_named(&engine_logs, "engine_event")
+        .into_iter()
+        .find(|entry| entry["data"]["engine_event"] == "audio_error")
+        .expect("engine audio_error event log");
+    assert_eq!(audio_event["data"]["data"]["message"], "interleaved");
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "audio_error" && entry["data"]["message"] == "interleaved"
+    }));
 }
 
 #[cfg(unix)]
@@ -637,7 +777,12 @@ while read line; do
 done"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     brain.send(&Message::request(
         1,
         OPEN_POOL_METHOD,
@@ -718,6 +863,33 @@ done"#,
             total_paths: 4,
         })
     );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "intent").iter().any(|entry| {
+        entry["data"]["method"] == "open_pool" && entry["data"]["id"] == 1
+    }));
+    assert!(events_named(&brain_logs, "response").iter().any(|entry| {
+        entry["data"]["id"] == 1 && entry["data"]["ok"] == true
+    }));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "not_found"
+            && entry["data"]["path"] == "/music/missing.wav"
+    }));
+    assert!(events_named(&brain_logs, "warning").iter().any(|entry| {
+        entry["data"]["code"] == "analysis_failed"
+            && entry["data"]["track_id"] == 101
+            && entry["data"]["message"] == "could not decode audio"
+    }));
+    assert!(!events_named(&brain_logs, "ordering_decision").is_empty());
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let engine_events = events_named(&engine_logs, "engine_event");
+    for event_name in ["analysis_progress", "analysis_finished", "analysis_failed"] {
+        assert!(
+            engine_events
+                .iter()
+                .any(|entry| entry["data"]["engine_event"] == event_name),
+            "engine log should record {event_name}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -935,7 +1107,12 @@ while read line; do
 done"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     let _ = assert_snapshot_event(&brain.read_message());
     let _ = assert_snapshot_event(&brain.read_message());
 
@@ -1061,6 +1238,31 @@ done"#,
         stderr.contains("\"plan\":{\"start\":140.0"),
         "arm should carry the phrase plan: {stderr}"
     );
+    assert_session_log_files(&log_dir);
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    assert!(!events_named(&brain_logs, "ordering_decision").is_empty());
+    assert!(!events_named(&brain_logs, "next_track_decision").is_empty());
+    assert!(!events_named(&brain_logs, "intent").is_empty());
+    assert!(!events_named(&brain_logs, "response").is_empty());
+    let transitions = events_named(&brain_logs, "transition");
+    assert!(transitions.iter().any(|entry| entry["data"]["mode"] == "phrase_plan"));
+    let locks = events_named(&brain_logs, "preload_lock");
+    assert!(locks.iter().any(|entry| entry["data"]["active"] == true));
+    assert!(locks.iter().any(|entry| entry["data"]["active"] == false));
+    let requests = events_named(&engine_logs, "engine_request");
+    for method in ["mix_plan", "play", "arm", "pause", "resume", "stop"] {
+        assert!(
+            requests.iter().any(|entry| entry["data"]["method"] == method),
+            "engine log should record {method} request"
+        );
+    }
+    assert!(!events_named(&engine_logs, "engine_response").is_empty());
+    let engine_events = events_named(&engine_logs, "engine_event");
+    assert!(engine_events.iter().any(|entry| entry["data"]["engine_event"] == "playback_state"));
+    assert!(engine_events.iter().any(|entry| entry["data"]["engine_event"] == "playback_position"));
+    let ends = events_named(&brain_logs, "session_end");
+    assert_eq!(ends.last().expect("session_end log")["data"]["reason"], "stop");
 }
 
 #[cfg(unix)]
@@ -1097,7 +1299,12 @@ while read line; do
 done"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     let _ = assert_snapshot_event(&brain.read_message());
     let _ = assert_snapshot_event(&brain.read_message());
 
@@ -1152,6 +1359,25 @@ done"#,
         stderr.contains("\"method\":\"arm\"") && stderr.contains("\"plan\":null"),
         "arm should request the Default fade: {stderr}"
     );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let transition = events_named(&brain_logs, "transition")
+        .into_iter()
+        .find(|entry| entry["data"]["mode"] == "default_fade")
+        .expect("default fade transition log");
+    assert_eq!(transition["data"]["fallback_reason"], "no_usable_plan");
+    assert!(
+        transition["data"]["warning"]
+            .as_str()
+            .is_some_and(|warning| warning.contains("Default fade"))
+    );
+    let warnings = events_named(&brain_logs, "warning");
+    assert!(warnings.iter().any(|entry| {
+        entry["data"]["code"] == "transition_fallback"
+            && entry["data"]["track_id"] == 101
+            && entry["data"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("no phrase mix fits"))
+    }));
 }
 
 #[test]
@@ -1278,7 +1504,12 @@ fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
     let library = root.join("library.sqlite");
     let fake = next_flow_engine(root, "engine-next-flow");
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     loop {
         let snapshot = assert_snapshot_event(&brain.read_message());
         if snapshot.pool.len() == 3 {
@@ -1389,6 +1620,28 @@ fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
         stderr.contains("\"to_track_id\":102") && stderr.contains("\"method\":\"arm\""),
         "Brain should request a mix plan and arm the following pair: {stderr}"
     );
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let engine_events = events_named(&engine_logs, "engine_event");
+    assert!(
+        engine_events
+            .iter()
+            .any(|entry| entry["data"]["engine_event"] == "transition_progress")
+    );
+    assert!(
+        engine_events
+            .iter()
+            .any(|entry| entry["data"]["engine_event"] == "transition_finished")
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    let transitions = events_named(&brain_logs, "transition");
+    assert!(transitions.iter().any(|entry| entry["data"]["reason"] == "next"));
+    let next_decisions = events_named(&brain_logs, "next_track_decision");
+    assert!(next_decisions
+        .iter()
+        .any(|entry| entry["data"]["reason"] == "transition_finished"));
+    let locks = events_named(&brain_logs, "preload_lock");
+    assert!(locks.iter().any(|entry| entry["data"]["active"] == true && entry["data"]["track_id"] == 102));
+    assert!(locks.iter().any(|entry| entry["data"]["active"] == false));
 }
 
 #[cfg(unix)]

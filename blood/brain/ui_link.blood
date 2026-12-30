@@ -57,18 +57,23 @@ pub fn send_ui(message: protocol.Message) -> bool needs { std.sys.Stdio } {
     }
 }
 
-pub fn ui_handshake(ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.Stdio } {
+pub fn ui_handshake(mut logs: SessionLog, ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     if !send_ui(local_handshake_message()) {
+        logs.ui_link_failure("write_failed", "failed to write the UI handshake", .None)
         return false
     }
     let event = match std.sync.Channel.recv_timeout(ui_ch, HANDSHAKE_TIMEOUT_NS) {
         .Ok(event) => event,
         .Err(.Timeout) => {
-            log("timed out waiting for the UI handshake")
+            let reason = "timed out waiting for the UI handshake"
+            log(reason)
+            logs.ui_handshake(false, reason, .None)
             return false
         },
         .Err(.Closed) => {
-            log("UI link closed before handshake")
+            let reason = "UI link closed before handshake"
+            log(reason)
+            logs.ui_link_failure("eof", reason, .None)
             return false
         },
     }
@@ -77,17 +82,21 @@ pub fn ui_handshake(ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.St
             let parsed = try { protocol.Message.from_json_line(line)? } catch {
                 protocol.ProtocolError { message } => {
                     log("malformed UI handshake: ${message}: offending line \"${line}\"")
+                    logs.ui_malformed_message(message, line)
                     return false
                 },
             }
-            accept_handshake(parsed, line, "UI client")
+            accept_handshake(mut logs, parsed, line, "UI client")
         },
         .Eof => {
-            log("expected UI handshake, got end of input")
+            let reason = "expected UI handshake, got end of input"
+            log(reason)
+            logs.ui_link_failure("eof", reason, .None)
             false
         },
         .Failed(reason) => {
             log("failed to read the UI handshake: $reason")
+            logs.ui_link_failure("failed", reason, .None)
             false
         },
     }
