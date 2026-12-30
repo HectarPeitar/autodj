@@ -254,12 +254,14 @@ autodj/
 ### Phase 2: Blood brain
 
 - [x] Shared UI↔Brain wire contract and Blood protocol mirror checked against the shared fixtures.
+- [x] Three-process lifecycle without Rune: terminal Brain client, Brain spawning the sibling Engine, version handshakes, initial Session snapshot, fatal link errors and link-loss shutdown.
+- [x] Terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
 - [ ] Read track features and maintain Pool, Queue, Pins, Preload lock and Session state.
 - [ ] Implement openDJ's six baseline orders and compare against fixtures.
 - [ ] Next-track picker and default-fade fallback when tracks lack analysis.
 - [ ] Arm transition plans with the Engine; handle Next, pause, queue edits and warnings.
 - [ ] Gate Start on two analyzed tracks; loop the Pool or stop at the planned end.
-- [ ] Log decisions and transitions; terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
+- [ ] Log decisions and transitions.
 
 ### Phase 3: energy-aware ordering experiment
 
