@@ -1,0 +1,31 @@
+/// The Session state owned by the Brain event loop.
+namespace autodj.brain
+
+@derive(std.Eq, std.Show, Copy)
+pub struct Session {
+    pub order_mode: protocol.OrderMode,
+}
+
+pub fn Session.new() -> Session {
+    Session { order_mode: .SmoothFlow }
+}
+
+pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
+    protocol.SessionSnapshot {
+        pool: [],
+        queue: [],
+        pins: [],
+        track_features: [],
+        current_track_id: .None,
+        next_track_id: .None,
+        playback_state: protocol.TransportState.Stopped,
+        order_mode: s.order_mode,
+        planned_length_seconds: .None,
+        preload_lock: protocol.PreloadLock { active: false, track_id: .None },
+        transition: .None,
+        import_progress: .None,
+        analysis_progress: [],
+        warnings: [],
+        errors: [],
+    }
+}

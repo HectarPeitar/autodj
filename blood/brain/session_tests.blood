@@ -1,0 +1,31 @@
+namespace autodj.brain
+
+test "initial Session snapshot is stopped with smooth flow defaults" {
+    let snapshot = Session.snapshot(Session.new())
+    assert snapshot.pool.len() == 0u64
+    assert snapshot.queue.len() == 0u64
+    assert snapshot.pins.len() == 0u64
+    assert snapshot.track_features.len() == 0u64
+    assert snapshot.current_track_id is .None
+    assert snapshot.next_track_id is .None
+    assert snapshot.playback_state == protocol.TransportState.Stopped
+    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+    assert snapshot.planned_length_seconds is .None
+    assert snapshot.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert snapshot.transition is .None
+    assert snapshot.import_progress is .None
+    assert snapshot.analysis_progress.len() == 0u64
+    assert snapshot.warnings.len() == 0u64
+    assert snapshot.errors.len() == 0u64
+}
+
+test "initial snapshot encodes to the shared idle fixture fields" {
+    let snapshot = Session.snapshot(Session.new())
+    let encoded = std.json.encode(snapshot)
+    assert encoded.contains("\"pool\":[]")
+    assert encoded.contains("\"playback_state\":\"stopped\"")
+    assert encoded.contains("\"order_mode\":\"smooth_flow\"")
+    assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
+    assert encoded.contains("\"transition\":null")
+    assert encoded.contains("\"import_progress\":null")
+}

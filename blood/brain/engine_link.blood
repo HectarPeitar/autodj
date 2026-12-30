@@ -1,0 +1,179 @@
+/// Engine child process link: sibling discovery, line reads and handshake.
+namespace autodj.brain
+
+pub const HANDSHAKE_TIMEOUT_NS: u64 = 30_000_000_000u64
+
+@derive(std.Eq, std.Show)
+pub enum EngineRead {
+    Line(str),
+    Invalid(str),
+    Timeout,
+    Eof,
+    Failed(str),
+}
+
+priv fn find_newline(buffer: std.bytes.Bytes) -> Option<u64> {
+    let bytes = buffer.view_of()
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 10u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn next_engine_line(
+    mut engine: std.sys.IoChild,
+    mut buffer: std.bytes.Bytes,
+    timeout_ns: u64,
+) -> EngineRead needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    loop {
+        if find_newline(buffer) is .Some(nl) {
+            let end = if nl > 0u64 && buffer.byte(nl - 1u64) == 13u8 {
+                nl - 1u64
+            } else {
+                nl
+            }
+            let raw = buffer.view_range(0u64, end)
+            let text = try { std.bytes.to_str(raw)? } catch {
+                std.Malformed { .. } => {
+                    let lossy = std.text.from_utf8_lossy(raw)
+                    buffer.consume(nl + 1u64)
+                    return .Invalid(lossy)
+                },
+            }
+            buffer.consume(nl + 1u64)
+            return .Line(text)
+        }
+        let elapsed = timer.elapsed_ns()
+        let wait = if timeout_ns == 0u64 {
+            0u64
+        } else if elapsed >= timeout_ns {
+            return .Timeout
+        } else {
+            timeout_ns - elapsed
+        }
+        let read = try {
+            std.sys.IoChild.read_stdout_within(mut engine, mut buffer, wait)?
+        } catch {
+            e => match e.kind {
+                .TimedOut => return .Timeout,
+                _ => return .Failed("$e"),
+            },
+        }
+        if read == 0u64 {
+            return .Eof
+        }
+        if timeout_ns == 0u64 && find_newline(buffer) is .None {
+            return .Timeout
+        }
+    }
+}
+
+pub fn engine_executable_path() -> str needs { std.sys.Process, std.sys.Env } fails { protocol.ProtocolError } {
+    if std.sys.Env.var("AUTODJ_ENGINE_PATH") is .Some(override_path) {
+        if !override_path.is_empty() {
+            return override_path
+        }
+    }
+    let self_path = try {
+        std.sys.Process.self_path()?
+    } catch {
+        e => fail protocol.ProtocolError { message: "failed to locate the Brain executable: $e" },
+    }
+    let flavor = std.path.host_flavor()
+    let parent = try {
+        std.path.parent_in(flavor, self_path)?
+    } catch {
+        _ => fail protocol.ProtocolError {
+            message: "the Brain executable has no parent directory: $self_path",
+        },
+    }
+    std.path.join_in(flavor, parent, "autodj-engine-sidecar${std.os.EXE_SUFFIX}")
+}
+
+pub fn send_engine(mut engine: std.sys.IoChild, message: protocol.Message) -> bool needs { std.sys.Stdio } {
+    let line = protocol.Message.to_json_line(message)
+    try {
+        std.sys.IoChild.write_all(mut engine, std.bytes.of_str(line))?
+        true
+    } catch {
+        e => {
+            log("failed to write to the engine link: $e")
+            false
+        },
+    }
+}
+
+pub fn close_engine(move engine: std.sys.IoChild) needs { std.sys.Process, std.sys.Stdio } {
+    try {
+        let _ = std.sys.IoChild.close(move engine)?
+    } catch {
+        e => log("failed to close the engine link: $e"),
+    }
+}
+
+pub fn engine_handshake(
+    mut engine: std.sys.IoChild,
+    mut buffer: std.bytes.Bytes,
+) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    let local = protocol.Message.Handshake {
+        protocol_version: protocol.PROTOCOL_VERSION,
+        sender: protocol.Sender { name: "autodj-brain", version: "0.1.0" },
+    }
+    if !send_engine(mut engine, local) {
+        return false
+    }
+    match next_engine_line(mut engine, mut buffer, HANDSHAKE_TIMEOUT_NS) {
+        .Line(line) => {
+            let parsed = try { protocol.Message.from_json_line(line)? } catch {
+                protocol.ProtocolError { message } => {
+                    log("malformed engine handshake: ${message}: offending line \"${line}\"")
+                    return false
+                },
+            }
+            match parsed {
+                .Handshake { protocol_version, sender } => {
+                    let handshake = protocol.Handshake { protocol_version, sender }
+                    let compatible = try {
+                        handshake.check_compatible()?
+                        true
+                    } catch {
+                        protocol.ProtocolError { message } => {
+                            log("${message}: offending line \"${line}\"")
+                            false
+                        },
+                    }
+                    if !compatible {
+                        return false
+                    }
+                    log("handshake with engine ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
+                    true
+                },
+                _ => {
+                    log("unexpected message before engine handshake: offending line \"${line}\"")
+                    false
+                },
+            }
+        },
+        .Invalid(line) => {
+            log("malformed engine handshake: invalid UTF-8: offending line \"${line}\"")
+            false
+        },
+        .Timeout => {
+            log("timed out waiting for the engine handshake")
+            false
+        },
+        .Eof => {
+            log("engine link closed before handshake")
+            false
+        },
+        .Failed(reason) => {
+            log("failed to read the engine handshake: $reason")
+            false
+        },
+    }
+}

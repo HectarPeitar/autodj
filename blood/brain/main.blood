@@ -1,13 +1,243 @@
+/// The Brain process: owns Session state and the two protocol links.
 namespace autodj.brain
 
-pub fn greet() -> str {
-    "hello from autodj.brain\n"
+const TICK_NS: u64 = 10_000_000u64
+
+@derive(std.Eq, std.Show, std.Copy)
+struct PendingRequest {
+    engine_id: u64,
+    ui_id: u64,
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    provide { std.tasks.PoolTasks } {
+        let ui_ch = std.sync.Channel.new<UiEvent>(0)
+        let ui_sink = ui_ch.sink()
+        scope {
+            let reader = fork {
+                let sink = ui_sink.share()
+                ui_reader(move sink)
+            }
+            let code = run_session(ui_ch)
+            std.sys.Process.exit(code)
+            // The process has exited here; consume the task handle for linear checking.
+            std.tasks.Task.cancel(move reader)
+        }
+        std.sync.Sink.close(ui_sink)
+        std.sync.Sink.release(move ui_sink)
+        std.sync.Channel.release(move ui_ch)
+    }
+    0
 }
 
-test "greets" {
-    assert greet() == "hello from autodj.brain\n"
+fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    if !ui_handshake(ui_ch) {
+        return 1
+    }
+
+    let engine_path = try { engine_executable_path()? } catch {
+        protocol.ProtocolError { message } => {
+            log(message)
+            return 1
+        },
+    }
+    let cmd = std.sys.command(engine_path)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stderr = std.sys.Stream.Inherit
+    let engine = try { std.sys.spawn_io(cmd, opts)? } catch {
+        e => {
+            log("failed to spawn engine at $engine_path: $e")
+            return 1
+        },
+    }
+    let engine_buffer = std.bytes.Bytes.with_capacity(4096)
+    if !engine_handshake(mut engine, mut engine_buffer) {
+        close_engine(engine)
+        return 1
+    }
+
+    let session = Session.new()
+    let snapshot = Session.snapshot(session)
+    let snapshot_value = try { std.json.Value.parse(std.json.encode(snapshot))? } catch {
+        std.json.Bad { .. } => {
+            log("failed to encode the initial Session snapshot")
+            std.json.Value.Null
+        },
+    }
+    let initial_event = protocol.Message.Event {
+        event: protocol.SESSION_SNAPSHOT_EVENT,
+        data: snapshot_value,
+    }
+    if !send_ui(initial_event) {
+        close_engine(engine)
+        return 0
+    }
+
+    let pending: Option<PendingRequest> = .None
+    let next_engine_id = 1u64
+    let running = true
+    let exit_code = 0u8
+
+    while running {
+        match next_engine_line(mut engine, mut engine_buffer, TICK_NS) {
+            .Line(line) => {
+                let parsed: Option<protocol.Message> = try {
+                    .Some(protocol.Message.from_json_line(line)?)
+                } catch {
+                    protocol.ProtocolError { message } => {
+                        log("malformed message from engine: ${message}: offending line \"${line}\"")
+                        exit_code = 1u8
+                        running = false
+                        .None
+                    },
+                }
+                if parsed is .Some(message) {
+                    match message {
+                        .Response { id, ok, error } => {
+                            match pending {
+                                .Some(request) if request.engine_id == id => {
+                                    let response = protocol.Message.Response {
+                                        id: request.ui_id,
+                                        ok: ok,
+                                        error: error,
+                                    }
+                                    pending = .None
+                                    let _ = send_ui(response)
+                                    exit_code = 0u8
+                                    running = false
+                                },
+                                _ => {
+                                    log("unexpected engine response id $id: offending line \"${line}\"")
+                                    exit_code = 1u8
+                                    running = false
+                                },
+                            }
+                        },
+                        .Event { .. } => (),
+                        _ => {
+                            log("unexpected message from engine: offending line \"${line}\"")
+                            exit_code = 1u8
+                            running = false
+                        },
+                    }
+                }
+            },
+            .Invalid(line) => {
+                log("malformed message from engine: invalid UTF-8: offending line \"${line}\"")
+                exit_code = 1u8
+                running = false
+            },
+            .Timeout => (),
+            .Eof => {
+                log("engine link closed: end of input")
+                exit_code = 0u8
+                running = false
+            },
+            .Failed(reason) => {
+                log("engine link failed: $reason")
+                exit_code = 0u8
+                running = false
+            },
+        }
+        if !running {
+            break
+        }
+
+        let draining = true
+        while draining && running {
+            match std.sync.Channel.try_recv(ui_ch) {
+                .Ok(UiEvent.Line(line)) => {
+                    let parsed: Option<protocol.Message> = try {
+                        .Some(protocol.Message.from_json_line(line)?)
+                    } catch {
+                        protocol.ProtocolError { message } => {
+                            log("malformed message from UI: ${message}: offending line \"${line}\"")
+                            exit_code = 1u8
+                            running = false
+                            .None
+                        },
+                    }
+                    if parsed is .Some(message) {
+                        match message {
+                            .Request { id, method, .. } => {
+                                if method == protocol.STOP_METHOD {
+                                    match pending {
+                                        .Some(_) => {
+                                            let error = protocol.Message.Response {
+                                                id: id,
+                                                ok: .Unchanged,
+                                                error: .Some(protocol.ResponseError {
+                                                    code: "busy",
+                                                    message: "a request is already in flight",
+                                                }),
+                                            }
+                                            if !send_ui(error) {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                        .None => {
+                                            let engine_id = next_engine_id
+                                            next_engine_id += 1u64
+                                            let request = protocol.Message.Request {
+                                                id: engine_id,
+                                                method: protocol.STOP_METHOD,
+                                                params: std.json.object().finish(),
+                                            }
+                                            if send_engine(mut engine, request) {
+                                                pending = .Some(PendingRequest {
+                                                    engine_id: engine_id,
+                                                    ui_id: id,
+                                                })
+                                            } else {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                    }
+                                } else {
+                                    let error = protocol.Message.Response {
+                                        id: id,
+                                        ok: .Unchanged,
+                                        error: .Some(protocol.ResponseError {
+                                            code: "not_implemented",
+                                            message: "method ${method} is not implemented",
+                                        }),
+                                    }
+                                    if !send_ui(error) {
+                                        exit_code = 0u8
+                                        running = false
+                                    }
+                                }
+                            },
+                            _ => {
+                                log("unexpected message from UI: offending line \"${line}\"")
+                                exit_code = 1u8
+                                running = false
+                            },
+                        }
+                    }
+                },
+                .Ok(UiEvent.Eof) => {
+                    log("UI link closed: end of input")
+                    exit_code = 0u8
+                    running = false
+                },
+                .Ok(UiEvent.Failed(reason)) => {
+                    log(reason)
+                    exit_code = 1u8
+                    running = false
+                },
+                .Err(.Empty) => draining = false,
+                .Err(.Closed) => {
+                    log("UI link closed: end of input")
+                    exit_code = 0u8
+                    running = false
+                },
+            }
+        }
+    }
+
+    close_engine(engine)
+    exit_code
 }

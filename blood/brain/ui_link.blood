@@ -1,0 +1,120 @@
+/// UI link: standard-input reader task, handshake and line writes.
+namespace autodj.brain
+
+@derive(std.Eq, std.Show)
+pub enum UiEvent {
+    Line(str),
+    Eof,
+    Failed(str),
+}
+
+pub fn log(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("autodj-brain: $message")
+}
+
+pub fn ui_reader(move sink: std.sync.Sink<UiEvent>) needs { std.sys.Stdio } {
+    let reader = std.io.StdinLineReader.new(std.io.Options.default())
+    loop {
+        let next = try { reader.next_line()? } catch {
+            std.sys.IoError { .. } => {
+                let _ = sink.send(UiEvent.Failed("failed to read UI standard input"))
+                break
+            },
+            std.Malformed { .. } => {
+                let _ = sink.send(UiEvent.Failed("UI standard input was not valid UTF-8"))
+                break
+            },
+            std.io.TooLong { .. } => {
+                let _ = sink.send(UiEvent.Failed("UI input line exceeded the maximum length"))
+                break
+            },
+        }
+        match next {
+            .Some(line) => match sink.send(UiEvent.Line(line)) {
+                .Ok(()) => (),
+                .Err(_) => break,
+            },
+            .None => {
+                let _ = sink.send(UiEvent.Eof)
+                break
+            },
+        }
+    }
+    std.sync.Sink.close(sink)
+    std.sync.Sink.release(move sink)
+}
+
+pub fn send_ui(message: protocol.Message) -> bool needs { std.sys.Stdio } {
+    let line = protocol.Message.to_json_line(message)
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(line))?
+        true
+    } catch {
+        e => {
+            log("failed to write to the UI link: $e")
+            false
+        },
+    }
+}
+
+pub fn ui_handshake(ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.Stdio } {
+    let local = protocol.Message.Handshake {
+        protocol_version: protocol.PROTOCOL_VERSION,
+        sender: protocol.Sender { name: "autodj-brain", version: "0.1.0" },
+    }
+    if !send_ui(local) {
+        return false
+    }
+    let event = match std.sync.Channel.recv_timeout(ui_ch, 30_000_000_000u64) {
+        .Ok(event) => event,
+        .Err(.Timeout) => {
+            log("timed out waiting for the UI handshake")
+            return false
+        },
+        .Err(.Closed) => {
+            log("UI link closed before handshake")
+            return false
+        },
+    }
+    match event {
+        .Line(line) => {
+            let parsed = try { protocol.Message.from_json_line(line)? } catch {
+                protocol.ProtocolError { message } => {
+                    log("malformed UI handshake: ${message}: offending line \"${line}\"")
+                    return false
+                },
+            }
+            match parsed {
+                .Handshake { protocol_version, sender } => {
+                    let handshake = protocol.Handshake { protocol_version, sender }
+                    let compatible = try {
+                        handshake.check_compatible()?
+                        true
+                    } catch {
+                        protocol.ProtocolError { message } => {
+                            log("${message}: offending line \"${line}\"")
+                            false
+                        },
+                    }
+                    if !compatible {
+                        return false
+                    }
+                    log("handshake with UI client ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
+                    true
+                },
+                _ => {
+                    log("unexpected message before UI handshake: offending line \"${line}\"")
+                    false
+                },
+            }
+        },
+        .Eof => {
+            log("expected UI handshake, got end of input")
+            false
+        },
+        .Failed(reason) => {
+            log("failed to read the UI handshake: $reason")
+            false
+        },
+    }
+}

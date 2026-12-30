@@ -4,10 +4,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ArmMode, ArmResponse, Event, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
-    PhraseFeatures, TransportState,
+    ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, AddToPoolRequest, AddToQueueRequest, ArmMode,
+    ArmResponse, Event, MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse,
+    MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode,
+    PAUSE_METHOD, PhraseFeatures, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
+    RemoveQueueEntryRequest, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
+    STOP_METHOD, SetOrderModeRequest, SetPlannedLengthRequest, TransportState,
 };
-use autodj_terminal_driver::{AnalysisEvent, EngineClient, EngineError};
+use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
@@ -38,7 +43,9 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("handshake") => handshake().map_err(|error| error.to_string()),
+        Some("brain-handshake") => brain_handshake().map_err(|error| error.to_string()),
         Some("session") => session().map_err(|error| error.to_string()),
+        Some("brain") => brain_session().map_err(|error| error.to_string()),
         Some(_) => {
             let command = parse_args(&args)?;
             one_shot(command)
@@ -194,26 +201,7 @@ fn session() -> Result<(), EngineError> {
         "Engine session: {} {} (protocol {})",
         peer.sender.name, peer.sender.version, peer.protocol_version
     );
-    let (command_tx, command_rx) = mpsc::channel::<String>();
-    thread::Builder::new()
-        .name("session-input".into())
-        .spawn(move || {
-            let stdin = io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(line) => {
-                        if command_tx.send(line).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        })
-        .map_err(|source| EngineError::Io {
-            context: "failed to start session input thread".into(),
-            source,
-        })?;
+    let command_rx = spawn_input_thread()?;
 
     let mut exit = false;
     while !exit {
@@ -532,4 +520,243 @@ fn state_name(state: TransportState) -> &'static str {
 fn print_event(event: &Event) {
     let data = serde_json::to_string(&event.data).unwrap_or_else(|_| event.data.to_string());
     println!("Event {} {}", event.event, data);
+}
+
+fn spawn_input_thread() -> Result<mpsc::Receiver<String>, ClientError> {
+    let (command_tx, command_rx) = mpsc::channel::<String>();
+    thread::Builder::new()
+        .name("input".into())
+        .spawn(move || {
+            let stdin = io::stdin();
+            for line in stdin.lock().lines() {
+                match line {
+                    Ok(line) => {
+                        if command_tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
+        .map_err(|source| ClientError::Io {
+            context: "failed to start input thread".into(),
+            source,
+        })?;
+    Ok(command_rx)
+}
+
+#[derive(Debug)]
+enum BrainCommand {
+    Intent { method: String, params: Value },
+    Wait(u64),
+}
+
+fn brain_handshake() -> Result<(), ClientError> {
+    let client = BrainClient::connect_sibling()?;
+    let peer = client.peer();
+    println!(
+        "Brain handshake ok: {} {} (protocol {})",
+        peer.sender.name, peer.sender.version, peer.protocol_version
+    );
+    client.close();
+    Ok(())
+}
+
+fn brain_session() -> Result<(), ClientError> {
+    let mut client = BrainClient::connect_sibling()?;
+    let peer = client.peer().clone();
+    println!(
+        "Brain session: {} {} (protocol {})",
+        peer.sender.name, peer.sender.version, peer.protocol_version
+    );
+    match client.next_event(Duration::from_secs(10))? {
+        Some(event) => print_event(&event),
+        None => {
+            return Err(ClientError::Protocol(
+                "timed out waiting for the initial Session snapshot".into(),
+            ));
+        }
+    }
+    let command_rx = spawn_input_thread()?;
+    let mut exit = false;
+    while !exit {
+        while let Some(event) = client.next_event(Duration::ZERO)? {
+            print_event(&event);
+        }
+        match command_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let tokens: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+                match parse_brain_args(&tokens) {
+                    Ok(BrainCommand::Wait(millis)) => {
+                        wait_brain_with_events(&mut client, Duration::from_millis(millis))?;
+                    }
+                    Ok(BrainCommand::Intent { method, params }) => {
+                        let is_stop = method == STOP_METHOD;
+                        execute_brain_intent(&mut client, &method, params)?;
+                        if is_stop {
+                            exit = true;
+                        }
+                    }
+                    Err(message) => eprintln!("session: {message}"),
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                execute_brain_intent(&mut client, STOP_METHOD, json!({}))?;
+                exit = true;
+            }
+        }
+    }
+    client.close();
+    Ok(())
+}
+
+fn wait_brain_with_events(client: &mut BrainClient, duration: Duration) -> Result<(), ClientError> {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        if let Some(event) = client.next_event(left)? {
+            print_event(&event);
+        }
+    }
+    Ok(())
+}
+
+fn execute_brain_intent(
+    client: &mut BrainClient,
+    method: &str,
+    params: Value,
+) -> Result<(), ClientError> {
+    let result = client.request(method, params);
+    match result {
+        Ok(payload) => {
+            drain_brain_events(client)?;
+            let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
+            println!("Response {method} ok {text}");
+            Ok(())
+        }
+        Err(ClientError::Remote { code, message }) => {
+            drain_brain_events(client)?;
+            println!("Response {method} error {code}: {message}");
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn drain_brain_events(client: &mut BrainClient) -> Result<(), ClientError> {
+    while let Some(event) = client.next_event(Duration::ZERO)? {
+        print_event(&event);
+    }
+    Ok(())
+}
+
+fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
+    let Some(name) = args.first() else {
+        return Err("usage: autodj-terminal-driver brain".into());
+    };
+    let usage = |suffix: &str| format!("usage: autodj-terminal-driver brain: {suffix}");
+    let no_params = |method: &str| BrainCommand::Intent {
+        method: method.to_string(),
+        params: json!({}),
+    };
+    let to_params = |method: &str, value: Value| BrainCommand::Intent {
+        method: method.to_string(),
+        params: value,
+    };
+    match name.as_str() {
+        "stop" if args.len() == 1 => Ok(no_params(STOP_METHOD)),
+        "start" if args.len() == 1 => Ok(no_params(START_METHOD)),
+        "pause" if args.len() == 1 => Ok(no_params(PAUSE_METHOD)),
+        "resume" if args.len() == 1 => Ok(no_params(RESUME_METHOD)),
+        "next" if args.len() == 1 => Ok(no_params(NEXT_METHOD)),
+        "open_pool" if args.len() >= 2 => {
+            let paths = args[1..].to_vec();
+            let params = serde_json::to_value(OpenPoolRequest { paths })
+                .map_err(|error| format!("invalid open_pool params: {error}"))?;
+            Ok(to_params(OPEN_POOL_METHOD, params))
+        }
+        "add_to_pool" if args.len() == 2 => {
+            let track_id = parse_id("track id", &args[1])?;
+            let params = serde_json::to_value(AddToPoolRequest { track_id })
+                .map_err(|error| format!("invalid add_to_pool params: {error}"))?;
+            Ok(to_params(ADD_TO_POOL_METHOD, params))
+        }
+        "add_to_queue" if args.len() == 3 => {
+            let track_id = parse_id("track id", &args[1])?;
+            let position = parse_id("queue position", &args[2])?;
+            let params = serde_json::to_value(AddToQueueRequest { track_id, position })
+                .map_err(|error| format!("invalid add_to_queue params: {error}"))?;
+            Ok(to_params(ADD_TO_QUEUE_METHOD, params))
+        }
+        "move_queue_entry" if args.len() == 3 => {
+            let from_position = parse_id("from position", &args[1])?;
+            let to_position = parse_id("to position", &args[2])?;
+            let params = serde_json::to_value(MoveQueueEntryRequest {
+                from_position,
+                to_position,
+            })
+            .map_err(|error| format!("invalid move_queue_entry params: {error}"))?;
+            Ok(to_params(MOVE_QUEUE_ENTRY_METHOD, params))
+        }
+        "remove_queue_entry" if args.len() == 2 => {
+            let position = parse_id("queue position", &args[1])?;
+            let params = serde_json::to_value(RemoveQueueEntryRequest { position })
+                .map_err(|error| format!("invalid remove_queue_entry params: {error}"))?;
+            Ok(to_params(REMOVE_QUEUE_ENTRY_METHOD, params))
+        }
+        "set_order_mode" if args.len() == 2 => {
+            let order_mode: OrderMode = serde_json::from_value(json!(args[1]))
+                .map_err(|error| format!("invalid order mode {:?}: {error}", args[1]))?;
+            let params = serde_json::to_value(SetOrderModeRequest { order_mode })
+                .map_err(|error| format!("invalid set_order_mode params: {error}"))?;
+            Ok(to_params(SET_ORDER_MODE_METHOD, params))
+        }
+        "set_planned_length" if args.len() == 2 => {
+            let planned_length_seconds = if args[1] == "none" || args[1] == "null" {
+                None
+            } else {
+                Some(
+                    args[1]
+                        .parse::<f64>()
+                        .map_err(|_| format!("invalid seconds: {}", args[1]))?,
+                )
+            };
+            let params = serde_json::to_value(SetPlannedLengthRequest {
+                planned_length_seconds,
+            })
+            .map_err(|error| format!("invalid set_planned_length params: {error}"))?;
+            Ok(to_params(SET_PLANNED_LENGTH_METHOD, params))
+        }
+        "wait" if args.len() == 2 => {
+            let millis: u64 = args[1]
+                .parse()
+                .map_err(|_| format!("invalid milliseconds: {}", args[1]))?;
+            Ok(BrainCommand::Wait(millis))
+        }
+        "stop" | "start" | "pause" | "resume" | "next" => {
+            Err(usage("<command> takes no arguments"))
+        }
+        "open_pool" => Err(usage("open_pool <path>...")),
+        "add_to_pool" => Err(usage("add_to_pool <track-id>")),
+        "add_to_queue" => Err(usage("add_to_queue <track-id> <position>")),
+        "move_queue_entry" => Err(usage("move_queue_entry <from-position> <to-position>")),
+        "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),
+        "set_order_mode" => Err(usage("set_order_mode <mode>")),
+        "set_planned_length" => Err(usage("set_planned_length <seconds|none>")),
+        "wait" => Err(usage("wait <milliseconds>")),
+        other => Err(format!("unknown command: {other}")),
+    }
+}
+
+fn parse_id(label: &str, raw: &str) -> Result<usize, String> {
+    raw.parse::<usize>()
+        .map_err(|error| format!("invalid {label} {raw:?}: {error}"))
 }
