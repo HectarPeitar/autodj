@@ -627,3 +627,423 @@ test "audio_error during playback keeps the active pair" {
     assert snapshot.errors.len() == 1u64
     assert snapshot.errors[0u64].code == "audio_error"
 }
+
+priv fn start_session_with_tracks(track_ids: Vec<u64>) -> Session {
+    let session = Session.new()
+    let i = 0u64
+    while i < track_ids.len() {
+        let track_id = track_ids[i]
+        session.finish_analysis(sample_features_with(
+            track_id,
+            119.0 + track_id.to_f64(),
+            "8A",
+        ))
+        i += 1u64
+    }
+    let started = try {
+        let _ = session.begin_start()?
+        true
+    } catch {
+        StartRejected { .. } => false,
+    }
+    assert started
+    session
+}
+
+priv fn arm_locked_default_fade(mut session: Session, to_track_id: u64) -> () {
+    session.apply_mix_plan(.Fallback {
+        from_track_id: 10u64,
+        to_track_id: to_track_id,
+        reason: protocol.MixPlanFallbackReason.NoUsablePlan,
+        message: "no phrase mix fits",
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: to_track_id,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 40.0,
+        mix_end: 42.0,
+        plan: .None,
+        warning: .None,
+        fallback_reason: .None,
+    })
+}
+
+test "add_to_pool and add_to_queue intents update the snapshot and create Pins" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.track_features.push(sample_features_with(12u64, 122.0, "8A"))
+
+    assert !session.try_add_to_pool(99u64)
+    assert Session.snapshot(session).pool == [10u64, 11u64]
+
+    assert session.try_add_to_pool(12u64)
+    let pooled = Session.snapshot(session)
+    assert pooled.pool == [10u64, 11u64, 12u64]
+    assert pooled.queue == [10u64, 11u64, 12u64]
+
+    session.track_features.push(sample_features_with(20u64, 124.0, "8A"))
+    let outcome = session.add_to_queue(20u64, 1u64)?
+    assert !outcome.next_changed
+    let queued = Session.snapshot(session)
+    assert queued.queue == [10u64, 20u64, 11u64, 12u64]
+    assert queued.pins == [1u64]
+
+    session.track_features.push(sample_features_with(21u64, 125.0, "8A"))
+    let appended = session.add_to_queue(21u64, 4u64)?
+    assert !appended.next_changed
+    let after_append = Session.snapshot(session)
+    assert after_append.queue == [10u64, 20u64, 11u64, 12u64, 21u64]
+    assert after_append.pins == [1u64, 4u64]
+
+    let duplicate = try {
+        let _ = session.add_to_queue(20u64, 0u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert duplicate.contains("already in the Queue")
+    let out_of_range = try {
+        let _ = session.add_to_queue(20u64, 99u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert out_of_range == "queue position out of range"
+}
+
+test "moving and removing Queue entries remap existing Pins" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    session.finish_analysis(sample_features_with(13u64, 123.0, "8A"))
+    session.track_features.push(sample_features_with(20u64, 124.0, "8A"))
+    let _ = session.add_to_queue(20u64, 3u64)?
+    assert Session.snapshot(session).pins == [3u64]
+
+    let moved = session.move_queue_entry(3u64, 0u64)?
+    assert !moved.next_changed
+    let after_move = Session.snapshot(session)
+    assert after_move.queue == [20u64, 10u64, 11u64, 12u64, 13u64]
+    assert after_move.pins == [0u64]
+
+    let removed = session.remove_queue_entry(2u64)?
+    assert !removed.next_changed
+    let after_remove = Session.snapshot(session)
+    assert after_remove.queue == [20u64, 10u64, 12u64, 13u64]
+    assert after_remove.pins == [0u64]
+
+    let bad_move = try {
+        let _ = session.move_queue_entry(0u64, 90u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert bad_move == "queue position out of range"
+    let bad_remove = try {
+        let _ = session.remove_queue_entry(90u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert bad_remove == "queue position out of range"
+}
+
+test "Pins survive automatic re-planning and newly analysed tracks joining the Pool" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    assert Session.snapshot(session).queue == [11u64, 13u64, 12u64]
+    assert Session.snapshot(session).pins == [1u64]
+
+    session.finish_analysis(sample_features_with(14u64, 124.0, "8A"))
+    let replanned = Session.snapshot(session)
+    assert replanned.current_track_id == .Some(10u64)
+    assert replanned.next_track_id == .Some(11u64)
+    assert replanned.queue == [11u64, 13u64, 12u64, 14u64]
+    assert replanned.pins == [1u64]
+
+    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
+    let reordered = Session.snapshot(session)
+    assert reordered.pins.len() == 0u64
+    assert reordered.queue == [11u64, 12u64, 13u64, 14u64]
+    assert reordered.next_track_id == .Some(11u64)
+}
+
+test "mid-session analysis excludes the current and played tracks from the Queue" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+    })
+    assert Session.snapshot(session).queue == [12u64]
+
+    session.finish_analysis(sample_features_with(13u64, 123.0, "8A"))
+    let snapshot = Session.snapshot(session)
+    assert snapshot.current_track_id == .Some(11u64)
+    assert snapshot.next_track_id == .Some(12u64)
+    assert snapshot.queue == [12u64, 13u64]
+    assert !snapshot.queue.contains(10u64)
+    assert !snapshot.queue.contains(11u64)
+    assert snapshot.pool.contains(10u64)
+}
+
+test "during the Preload lock the locked next track is protected while other Queue entries stay editable" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    arm_locked_default_fade(mut session, 11u64)
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock {
+        active: true,
+        track_id: .Some(11u64),
+    }
+    session.track_features.push(sample_features_with(20u64, 124.0, "8A"))
+
+    let move_head = try {
+        let _ = session.move_queue_entry(0u64, 1u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "preload_lock"
+            message
+        },
+    }
+    assert move_head == "next track is locked by the Preload lock"
+    let into_head = try {
+        let _ = session.move_queue_entry(1u64, 0u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "preload_lock"
+            message
+        },
+    }
+    assert into_head == "next track is locked by the Preload lock"
+    let remove_head = try {
+        let _ = session.remove_queue_entry(0u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "preload_lock"
+            message
+        },
+    }
+    assert remove_head == "next track is locked by the Preload lock"
+    let insert_head = try {
+        let _ = session.add_to_queue(20u64, 0u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "preload_lock"
+            message
+        },
+    }
+    assert insert_head == "next track is locked by the Preload lock"
+    let refused = Session.snapshot(session)
+    assert refused.queue == [11u64, 12u64, 13u64]
+    let warning_index = refused.warnings.find_index { item => item.code == "preload_lock" }
+    match warning_index {
+        .Some(i) => {
+            assert refused.warnings[i].message == "next track is locked by the Preload lock"
+            assert refused.warnings[i].track_id == .Some(11u64)
+        },
+        .None => assert false,
+    }
+    assert refused.transition is .Some(_)
+
+    let moved_after = session.move_queue_entry(1u64, 2u64)?
+    assert !moved_after.next_changed
+    let inserted_after = session.add_to_queue(20u64, 1u64)?
+    assert !inserted_after.next_changed
+    let after_edits = Session.snapshot(session)
+    assert after_edits.queue == [11u64, 20u64, 13u64, 12u64]
+    assert after_edits.pins == [1u64, 3u64]
+    assert after_edits.next_track_id == .Some(11u64)
+    assert after_edits.preload_lock.active
+    assert after_edits.transition is .Some(_)
+
+    let removed_after = session.remove_queue_entry(2u64)?
+    assert !removed_after.next_changed
+    let after_remove = Session.snapshot(session)
+    assert after_remove.queue == [11u64, 20u64, 12u64]
+    assert after_remove.preload_lock.active
+    assert after_remove.pins == [1u64, 2u64]
+}
+
+test "unlocked Queue edits change next and clear the stale transition" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(160.0, 192.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 160.0,
+        mix_end: 192.0,
+        plan: .Some(sample_plan(160.0, 192.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).transition is .Some(_)
+    assert !Session.snapshot(session).preload_lock.active
+
+    let moved = session.move_queue_entry(0u64, 1u64)?
+    assert moved.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [12u64, 11u64, 13u64]
+    assert snapshot.next_track_id == .Some(12u64)
+    assert snapshot.transition is .None
+    assert snapshot.pins == [1u64]
+
+    let removed = session.remove_queue_entry(0u64)?
+    assert removed.next_changed
+    let after_remove = Session.snapshot(session)
+    assert after_remove.queue == [11u64, 13u64]
+    assert after_remove.next_track_id == .Some(11u64)
+    assert after_remove.pins == [0u64]
+}
+
+test "pending Queue inserts land at their pinned position after analysis" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    session.queue_pending_insert(20u64, 1u64)
+    session.record_warning("missing_analysis", "track 20 has no analysis yet", .Some(20u64))
+    session.finish_analysis(sample_features_with(20u64, 124.0, "8A"))
+    let placed = Session.snapshot(session)
+    assert placed.queue == [11u64, 20u64, 12u64, 13u64]
+    assert placed.pins == [1u64]
+    assert placed.next_track_id == .Some(11u64)
+    assert placed.pool.contains(20u64)
+    assert placed.warnings.find_index { item => item.code == "missing_analysis" } is .None
+
+    session.queue_pending_insert(21u64, 0u64)
+    session.record_warning("missing_analysis", "track 21 has no analysis yet", .Some(21u64))
+    session.finish_analysis(sample_features_with(21u64, 125.0, "8A"))
+    let head = Session.snapshot(session)
+    assert head.queue == [21u64, 11u64, 20u64, 12u64, 13u64]
+    assert head.next_track_id == .Some(21u64)
+    assert head.pins == [0u64, 2u64]
+}
+
+test "pending Queue inserts during the Preload lock fall back to Pool placement" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    arm_locked_default_fade(mut session, 11u64)
+    session.queue_pending_insert(20u64, 0u64)
+    session.record_warning("missing_analysis", "track 20 has no analysis yet", .Some(20u64))
+    session.finish_analysis(sample_features_with(20u64, 124.0, "8A"))
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue[0u64] == 11u64
+    assert snapshot.next_track_id == .Some(11u64)
+    assert snapshot.queue.contains(20u64)
+    assert snapshot.preload_lock.active
+    assert snapshot.transition is .Some(_)
+    let lock_warning = snapshot.warnings.find_index { item => item.code == "preload_lock" }
+    assert lock_warning is .Some(_)
+    assert snapshot.warnings.find_index { item => item.code == "missing_analysis" } is .None
+}
+
+test "failed analysis excludes queued and pending tracks with a warning" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    let _ = session.move_queue_entry(1u64, 0u64)?
+    assert Session.snapshot(session).queue == [12u64, 11u64]
+    assert Session.snapshot(session).pins == [0u64]
+    session.queue_pending_insert(20u64, 1u64)
+    session.fail_analysis(protocol.AnalysisFailure {
+        track_id: 20u64,
+        code: "analysis_failed",
+        message: "could not decode audio",
+    })
+    session.fail_analysis(protocol.AnalysisFailure {
+        track_id: 12u64,
+        code: "analysis_failed",
+        message: "could not decode audio",
+    })
+    let snapshot = Session.snapshot(session)
+    assert !snapshot.pool.contains(12u64)
+    assert !snapshot.pool.contains(20u64)
+    assert snapshot.queue == [11u64]
+    assert snapshot.next_track_id == .Some(11u64)
+    assert snapshot.pins.len() == 0u64
+    let warning_12 = snapshot.warnings.find_index { item => item.track_id == .Some(12u64) && item.code == "analysis_failed" }
+    let warning_20 = snapshot.warnings.find_index { item => item.track_id == .Some(20u64) && item.code == "analysis_failed" }
+    assert warning_12 is .Some(_)
+    assert warning_20 is .Some(_)
+}
+
+test "fallback and missing-analysis warnings persist across later arms until replaced" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    session.apply_mix_plan(.Fallback {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        reason: protocol.MixPlanFallbackReason.MissingFeatures,
+        message: "track 10 has not been analysed",
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 40.0,
+        mix_end: 42.0,
+        plan: .None,
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let first = Session.snapshot(session)
+    assert first.warnings.find_index { item => item.code == "transition_fallback" && item.track_id == .Some(11u64) } is .Some(_)
+    assert first.warnings.find_index { item => item.code == "missing_analysis" && item.track_id == .Some(11u64) } is .Some(_)
+
+    session.clear_start_pending()
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 12u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 100.0,
+        mix_end: 120.0,
+        plan: .Some(sample_plan(100.0, 120.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let second = Session.snapshot(session)
+    assert second.warnings.find_index { item => item.code == "transition_fallback" && item.track_id == .Some(11u64) } is .Some(_)
+    assert second.warnings.find_index { item => item.code == "missing_analysis" && item.track_id == .Some(11u64) } is .Some(_)
+    assert second.warnings.find_index { item => item.track_id == .Some(12u64) } is .None
+    match second.transition {
+        .Some(transition) => {
+            assert transition.to_track_id == 12u64
+            assert transition.fallback_reason is .None
+            assert transition.warning is .None
+        },
+        .None => assert false,
+    }
+}
+
+test "removed Queue entries stay out of automatic re-planning until Order mode changes" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    let removed = session.remove_queue_entry(1u64)?
+    assert !removed.next_changed
+    assert Session.snapshot(session).queue == [11u64, 13u64]
+
+    session.finish_analysis(sample_features_with(14u64, 124.0, "8A"))
+    let replanned = Session.snapshot(session)
+    assert replanned.queue == [11u64, 13u64, 14u64]
+    assert !replanned.queue.contains(12u64)
+
+    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
+    let reordered = Session.snapshot(session)
+    assert reordered.queue == [11u64, 12u64, 13u64, 14u64]
+}
