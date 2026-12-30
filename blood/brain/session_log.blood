@@ -1,0 +1,474 @@
+/// Structured Session logs written under the ignored `logs/<session-id>/` tree.
+namespace autodj.brain
+
+@derive(std.Json)
+pub struct LogLine {
+    pub session_id: str,
+    pub seq: u64,
+    pub event: str,
+    @std.Json(omit_empty: true)
+    pub data: Option<std.json.Value>,
+}
+
+pub struct SessionLog {
+    pub session_id: str,
+    pub log_directory: Option<str>,
+    pub brain: Option<std.os.Fd>,
+    pub engine: Option<std.os.Fd>,
+    pub seq: u64,
+}
+
+pub struct TransitionLogDetails {
+    pub reason: str,
+    pub status: protocol.TransitionStatus,
+    pub in_point: Option<f64>,
+    pub from_phrase: Option<str>,
+    pub to_phrase: Option<str>,
+    pub from_energy: Option<u8>,
+    pub from_key: Option<str>,
+    pub from_bpm: Option<f64>,
+    pub to_energy: Option<u8>,
+    pub to_key: Option<str>,
+    pub to_bpm: Option<f64>,
+    pub skipped: bool,
+    pub audio_error: Option<str>,
+}
+
+fn json_of<T: std.Json>(value: T) -> std.json.Value {
+    let encoded = std.json.encode(value)
+    try {
+        std.json.Value.parse(encoded)?
+    } catch {
+        std.json.Bad { .. } => std.json.Value.Null,
+    }
+}
+
+fn push_opt_u64(mut obj: std.json.ObjectBuilder, key: str, value: Option<u64>) -> () {
+    match value {
+        .Some(number) => obj.push(key, json_of(number)),
+        .None => (),
+    }
+}
+
+fn push_opt_str(mut obj: std.json.ObjectBuilder, key: str, value: Option<str>) -> () {
+    match value {
+        .Some(text) => obj.push(key, json_of(text)),
+        .None => (),
+    }
+}
+
+fn push_opt_f64(mut obj: std.json.ObjectBuilder, key: str, value: Option<f64>) -> () {
+    match value {
+        .Some(number) => obj.push(key, json_of(number)),
+        .None => (),
+    }
+}
+
+fn order_mode_name(mode: protocol.OrderMode) -> str {
+    match mode {
+        .EnergyAware => "energy_aware",
+        .Shuffle => "shuffle",
+        .BpmLowToHigh => "bpm_low_to_high",
+        .BpmHighToLow => "bpm_high_to_low",
+        .HarmonicPath => "harmonic_path",
+        .SmoothFlow => "smooth_flow",
+        .Reverse => "reverse",
+    }
+}
+
+fn transition_mode_name(mode: protocol.ArmMode) -> str {
+    match mode {
+        .PhrasePlan => "phrase_plan",
+        .DefaultFade => "default_fade",
+    }
+}
+
+fn transition_state_name(state: protocol.TransitionState) -> str {
+    match state {
+        .Armed => "armed",
+        .InProgress => "in_progress",
+    }
+}
+
+fn fallback_reason_name(reason: protocol.MixPlanFallbackReason) -> str {
+    match reason {
+        .MissingFeatures => "missing_features",
+        .NoUsablePlan => "no_usable_plan",
+    }
+}
+
+fn make_session_id() -> str needs { std.sys.Clock, std.sys.Process } {
+    let id = "session-"
+    let wall = std.time.wall_ns()
+    let positive = if wall < 0i64 { 0u64 } else { wall.to_u64() }
+    std.text.push_u64(mut id, positive)
+    id.push("-")
+    std.text.push_u64(mut id, std.sys.Process.pid().to_u64())
+    id
+}
+
+pub fn log_root() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("AUTODJ_LOG_DIR") {
+        .Some(value) => if value.is_empty() { "logs" } else { value },
+        .None => "logs",
+    }
+}
+
+fn close_fd(move fd: Option<std.os.Fd>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    match move fd {
+        .Some(handle) => {
+            try {
+                std.sys.Fs.sync(handle, std.os.SyncMode.Ordered)?
+            } catch {
+                e => std.sys.Stdio.eprintln("autodj-brain: failed to sync a session log: $e"),
+            }
+            std.sys.Fs.close_quiet(move handle)
+        },
+        .None => (),
+    }
+}
+
+fn append_line(fd: Option<std.os.Fd>, text: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    match fd {
+        .Some(handle) => {
+            try {
+                std.sys.Fs.write_all(handle, std.bytes.of_str(text))?
+            } catch {
+                e => std.sys.Stdio.eprintln("autodj-brain: failed to write a session log line: $e"),
+            }
+        },
+        .None => (),
+    }
+}
+
+fn SessionLog.disabled(move session_id: str) -> SessionLog {
+    SessionLog {
+        session_id: session_id,
+        log_directory: .None,
+        brain: .None,
+        engine: .None,
+        seq: 0u64,
+    }
+}
+
+pub fn SessionLog.open() -> SessionLog needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let session_id = make_session_id()
+    let root = log_root()
+    let flavor = std.path.host_flavor()
+    let dir = std.path.join_in(flavor, root, session_id)
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("autodj-brain: failed to create session log directory $dir: $e")
+            false
+        },
+    }
+    if !made {
+        return SessionLog.disabled(session_id)
+    }
+    let brain_path = std.path.join_in(flavor, dir, "brain.jsonl")
+    let brain: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(brain_path, std.sys.OpenHow.Append)?)
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("autodj-brain: failed to open $brain_path: $e")
+            .None
+        },
+    }
+    let engine_path = std.path.join_in(flavor, dir, "engine.jsonl")
+    let engine: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(engine_path, std.sys.OpenHow.Append)?)
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("autodj-brain: failed to open $engine_path: $e")
+            .None
+        },
+    }
+    match brain {
+        .Some(brain_fd) => match engine {
+            .Some(engine_fd) => SessionLog {
+                session_id: session_id,
+                log_directory: .Some(dir),
+                brain: .Some(brain_fd),
+                engine: .Some(engine_fd),
+                seq: 0u64,
+            },
+            .None => {
+                std.sys.Fs.close_quiet(move brain_fd)
+                SessionLog.disabled(session_id)
+            },
+        },
+        .None => {
+            match engine {
+                .Some(engine_fd) => std.sys.Fs.close_quiet(move engine_fd),
+                .None => (),
+            }
+            SessionLog.disabled(session_id)
+        },
+    }
+}
+
+pub fn SessionLog.close(move l: SessionLog) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let SessionLog { brain, engine, .. } = move l
+    close_fd(move brain)
+    close_fd(move engine)
+}
+
+fn SessionLog.record_line(mut l: SessionLog, to_engine: bool, event: str, move data: Option<std.json.Value>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let line = LogLine {
+        session_id: l.session_id.clone(),
+        seq: l.seq,
+        event: event.clone(),
+        data: data,
+    }
+    l.seq += 1u64
+    let text: str = std.json.encode(line)
+    text.push("\n")
+    if to_engine {
+        append_line(l.engine, text)
+    } else {
+        append_line(l.brain, text)
+    }
+}
+
+pub fn SessionLog.record_brain(mut l: SessionLog, event: str, move data: Option<std.json.Value>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_line(false, event, move data)
+}
+
+pub fn SessionLog.record_engine(mut l: SessionLog, event: str, move data: Option<std.json.Value>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_line(true, event, move data)
+}
+
+pub fn SessionLog.session_start(mut l: SessionLog, log_directory: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("log_directory", json_of(log_directory))
+    l.record_brain("session_start", .Some(data.finish()))
+}
+
+pub fn SessionLog.session_end(mut l: SessionLog, reason: str, exit_code: u8) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("reason", json_of(reason))
+    data.push("exit_code", json_of(exit_code))
+    l.record_brain("session_end", .Some(data.finish()))
+}
+
+pub fn SessionLog.intent(mut l: SessionLog, id: u64, method: str, params: std.json.Value) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("id", json_of(id))
+    data.push("method", json_of(method))
+    data.push("params", params)
+    l.record_brain("intent", .Some(data.finish()))
+}
+
+pub fn SessionLog.response(mut l: SessionLog, id: u64, ok: bool, code: Option<str>, message: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("id", json_of(id))
+    data.push("ok", json_of(ok))
+    push_opt_str(mut data, "code", code)
+    push_opt_str(mut data, "message", message)
+    l.record_brain("response", .Some(data.finish()))
+}
+
+pub fn SessionLog.warning(mut l: SessionLog, code: str, message: str, track_id: Option<u64>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("code", json_of(code))
+    data.push("message", json_of(message))
+    push_opt_u64(mut data, "track_id", track_id)
+    l.record_brain("warning", .Some(data.finish()))
+}
+
+pub fn SessionLog.error(mut l: SessionLog, code: str, message: str, track_id: Option<u64>, path: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("code", json_of(code))
+    data.push("message", json_of(message))
+    push_opt_u64(mut data, "track_id", track_id)
+    push_opt_str(mut data, "path", path)
+    l.record_brain("error", .Some(data.finish()))
+}
+
+pub fn SessionLog.ordering_decision(mut l: SessionLog, reason: str, order_mode: protocol.OrderMode, queue: Vec<u64>, pins: Vec<u64>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("reason", json_of(reason))
+    data.push("order_mode", json_of(order_mode_name(order_mode)))
+    data.push("queue", json_of(queue))
+    data.push("pins", json_of(pins))
+    l.record_brain("ordering_decision", .Some(data.finish()))
+}
+
+pub fn SessionLog.next_track_decision(
+    mut l: SessionLog,
+    reason: str,
+    current_track_id: Option<u64>,
+    next_track_id: Option<u64>,
+    pass_number: u64,
+    fresh_pass_active: bool,
+    planned_length_seconds: Option<f64>,
+    elapsed_seconds: Option<f64>,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("reason", json_of(reason))
+    push_opt_u64(mut data, "current_track_id", current_track_id)
+    push_opt_u64(mut data, "next_track_id", next_track_id)
+    data.push("pass_number", json_of(pass_number))
+    data.push("fresh_pass_active", json_of(fresh_pass_active))
+    push_opt_f64(mut data, "planned_length_seconds", planned_length_seconds)
+    push_opt_f64(mut data, "elapsed_seconds", elapsed_seconds)
+    l.record_brain("next_track_decision", .Some(data.finish()))
+}
+
+pub fn SessionLog.preload_lock_change(mut l: SessionLog, active: bool, track_id: Option<u64>, reason: str, position: f64) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("active", json_of(active))
+    push_opt_u64(mut data, "track_id", track_id)
+    data.push("reason", json_of(reason))
+    data.push("position", json_of(position))
+    l.record_brain("preload_lock", .Some(data.finish()))
+}
+
+pub fn SessionLog.transition(mut l: SessionLog, details: TransitionLogDetails) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let status = details.status.clone()
+    let mode = transition_mode_name(status.mode)
+    let rule = match status.fallback_reason {
+        .Some(value) => "fallback:${fallback_reason_name(value)}",
+        .None => mode.clone(),
+    }
+    let mix_length = std.num.max(0.0, status.mix_end - status.mix_point)
+    let data = std.json.object()
+    data.push("reason", json_of(details.reason.clone()))
+    push_opt_u64(mut data, "from_track_id", status.from_track_id)
+    data.push("to_track_id", json_of(status.to_track_id))
+    data.push("mode", json_of(mode))
+    data.push("rule", json_of(rule))
+    data.push("state", json_of(transition_state_name(status.state)))
+    data.push("mix_point", json_of(status.mix_point))
+    data.push("mix_end", json_of(status.mix_end))
+    data.push("mix_length", json_of(mix_length))
+    data.push("in_point", json_of(details.in_point))
+    data.push("from_phrase", json_of(details.from_phrase))
+    data.push("to_phrase", json_of(details.to_phrase))
+    data.push("from_energy", json_of(details.from_energy))
+    data.push("from_key", json_of(details.from_key))
+    data.push("from_bpm", json_of(details.from_bpm))
+    data.push("to_energy", json_of(details.to_energy))
+    data.push("to_key", json_of(details.to_key))
+    data.push("to_bpm", json_of(details.to_bpm))
+    data.push("progress", json_of(status.progress))
+    match status.fallback_reason {
+        .Some(value) => data.push("fallback_reason", json_of(fallback_reason_name(value))),
+        .None => (),
+    }
+    data.push("skipped", json_of(details.skipped))
+    data.push("audio_error", json_of(details.audio_error))
+    push_opt_str(mut data, "warning", status.warning)
+    l.record_brain("transition", .Some(data.finish()))
+}
+
+fn link_is_engine(link: str) -> bool {
+    link == "engine"
+}
+
+fn SessionLog.record_link_event(
+    mut l: SessionLog,
+    link: str,
+    event: str,
+    move data: std.json.ObjectBuilder,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    data.push("link", json_of(link.clone()))
+    if link_is_engine(link) {
+        l.record_engine(event, .Some(data.finish()))
+    } else {
+        l.record_brain(event, .Some(data.finish()))
+    }
+}
+
+fn SessionLog.record_link_failure(
+    mut l: SessionLog,
+    link: str,
+    kind: str,
+    reason: str,
+    line: Option<str>,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("kind", json_of(kind))
+    data.push("reason", json_of(reason))
+    push_opt_str(mut data, "line", line)
+    l.record_link_event(link, "link_failure", move data)
+}
+
+pub fn SessionLog.ui_link_failure(mut l: SessionLog, kind: str, reason: str, line: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_link_failure("ui", kind, reason, line)
+}
+
+fn SessionLog.record_malformed_message(
+    mut l: SessionLog,
+    link: str,
+    reason: str,
+    line: str,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("kind", json_of("malformed_message"))
+    data.push("reason", json_of(reason))
+    data.push("line", json_of(line))
+    l.record_link_event(link, "malformed_message", move data)
+}
+
+pub fn SessionLog.ui_malformed_message(mut l: SessionLog, reason: str, line: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_malformed_message("ui", reason, line)
+}
+
+fn SessionLog.record_handshake(
+    mut l: SessionLog,
+    link: str,
+    ok: bool,
+    message: str,
+    line: Option<str>,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("ok", json_of(ok))
+    data.push("message", json_of(message))
+    push_opt_str(mut data, "line", line)
+    l.record_link_event(link, "handshake", move data)
+}
+
+pub fn SessionLog.ui_handshake(mut l: SessionLog, ok: bool, message: str, line: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_handshake("ui", ok, message, line)
+}
+
+pub fn SessionLog.engine_request(mut l: SessionLog, id: u64, method: str, params: std.json.Value) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("id", json_of(id))
+    data.push("method", json_of(method))
+    data.push("params", params)
+    l.record_engine("engine_request", .Some(data.finish()))
+}
+
+pub fn SessionLog.engine_response(mut l: SessionLog, id: u64, ok: bool, code: Option<str>, message: Option<str>, line: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("id", json_of(id))
+    data.push("ok", json_of(ok))
+    push_opt_str(mut data, "code", code)
+    push_opt_str(mut data, "message", message)
+    data.push("line", json_of(line))
+    l.record_engine("engine_response", .Some(data.finish()))
+}
+
+pub fn SessionLog.engine_event(mut l: SessionLog, event: str, data_value: std.json.Value) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let data = std.json.object()
+    data.push("engine_event", json_of(event))
+    data.push("data", data_value)
+    l.record_engine("engine_event", .Some(data.finish()))
+}
+
+pub fn SessionLog.engine_link_failure(mut l: SessionLog, kind: str, reason: str, line: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_link_failure("engine", kind, reason, line)
+}
+
+pub fn SessionLog.engine_malformed_message(mut l: SessionLog, reason: str, line: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_malformed_message("engine", reason, line)
+}
+
+pub fn SessionLog.engine_handshake(mut l: SessionLog, ok: bool, message: str, line: Option<str>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    l.record_handshake("engine", ok, message, line)
+}

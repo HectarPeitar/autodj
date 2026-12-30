@@ -1,7 +1,8 @@
 use autodj_protocol::{
-    ARM_METHOD, ArmMode, ArmRequest, ArmResponse, Message, MixPlan, MixPlanStart, PhraseFeatures,
+    ARM_METHOD, ArmMode, ArmRequest, ArmResponse, DISARM_METHOD, Message, MixPlan,
+    MixPlanFallbackReason, MixPlanStart, PhraseFeatures, PlaybackStateEvent,
     TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TransitionFinishedEvent,
-    TransitionProgressEvent,
+    TransitionProgressEvent, TransportState,
 };
 
 mod common;
@@ -32,7 +33,7 @@ fn sample_plan() -> MixPlan {
 #[test]
 fn transition_fixture_lines_round_trip_through_json_lines() {
     let lines = fixture_lines("transition.jsonl");
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 8);
     for line in &lines {
         let expected: serde_json::Value =
             serde_json::from_str(line).expect("fixture line is valid JSON");
@@ -90,6 +91,7 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
             mix_end: 192.0,
             plan: Some(sample_plan()),
             warning: None,
+            fallback_reason: None,
         }
     );
 
@@ -106,6 +108,10 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
     assert_eq!(
         fallback.warning.as_deref(),
         Some("track 1000002 has not been analysed; using Default fade")
+    );
+    assert_eq!(
+        fallback.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
     );
 }
 
@@ -130,4 +136,22 @@ fn transition_events_remain_valid_after_arming() {
         serde_json::from_value(finished.data).expect("finished payload");
     assert_eq!(finished.from_track_id, Some(1_000_000));
     assert_eq!(finished.to_track_id, 1_000_001);
+}
+
+#[test]
+fn disarm_fixture_carries_the_cancelled_playback_state() {
+    let lines = fixture_lines("transition.jsonl");
+    let Message::Request(disarm) = Message::from_json_line(&lines[6]).unwrap() else {
+        panic!("expected disarm request");
+    };
+    assert_eq!(disarm.method, DISARM_METHOD);
+    assert_eq!(disarm.params, serde_json::json!({}));
+    let Message::Response(response) = Message::from_json_line(&lines[7]).unwrap() else {
+        panic!("expected disarm response");
+    };
+    let state: PlaybackStateEvent =
+        serde_json::from_value(response.ok.expect("disarm ok payload")).expect("state");
+    assert_eq!(state.state, TransportState::Playing);
+    assert_eq!(state.track_id, Some(1_000_000));
+    assert_eq!(state.preloaded_track_id, None);
 }

@@ -73,6 +73,19 @@ test "ui_brain fixtures decode to every typed intent" {
                         assert std.json.encode(params) == "{}"
                     }
                 },
+                .Response { id, ok, .. } => {
+                    if id == 30u64 {
+                        match ok {
+                            .Set { value } => {
+                                let response = params_of<ImportResponse>(value)?
+                                assert response.tracks.len() == 2u64
+                                assert response.tracks[0u64].track_id == 1000000u64
+                                assert response.errors.len() == 0u64
+                            },
+                            _ => assert false,
+                        }
+                    }
+                },
                 _ => (),
             }
         }
@@ -122,10 +135,13 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.playback_state == TransportState.Stopped
         assert idle.order_mode == OrderMode.SmoothFlow
         assert idle.planned_length_seconds is .None
+        assert idle.pass_number == 0u64
+        assert !idle.fresh_pass_active
         assert idle.preload_lock == PreloadLock { active: false, track_id: .None }
         assert idle.transition is .None && idle.import_progress is .None
         assert idle.analysis_progress.len() == 0u64
         assert idle.warnings.len() == 0u64 && idle.errors.len() == 0u64
+        assert idle.log_directory is .None
 
         let active = snapshots[1u64].clone()
         assert active.pool == [1000000u64, 1000001u64]
@@ -139,6 +155,8 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.next_track_id == .Some(1000001u64)
         assert active.playback_state == TransportState.Playing
         assert active.planned_length_seconds == .Some(5400.0)
+        assert active.pass_number == 1u64
+        assert !active.fresh_pass_active
         assert active.preload_lock == PreloadLock { active: true, track_id: .Some(1000001u64) }
         match active.transition {
             .Some(transition) => {
@@ -162,6 +180,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.errors.len() == 1u64
         assert active.errors[0u64].code == "not_found"
         assert active.errors[0u64].path == .Some("/music/missing.wav")
+        assert active.log_directory == .Some("logs/session-1")
     }
 }
 

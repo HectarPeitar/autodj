@@ -140,6 +140,10 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
+    #[serde(default)]
+    pub pass_number: u64,
+    #[serde(default)]
+    pub fresh_pass_active: bool,
     pub preload_lock: PreloadLock,
     pub transition: Option<TransitionStatus>,
     pub import_progress: Option<ImportProgress>,
@@ -149,4 +153,7 @@ pub struct SessionSnapshot {
     pub warnings: Vec<Diagnostic>,
     #[serde(default)]
     pub errors: Vec<Diagnostic>,
+    /// Directory holding this Session's `brain.jsonl` and `engine.jsonl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_directory: Option<String>,
 }

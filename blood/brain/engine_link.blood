@@ -93,14 +93,20 @@ pub fn engine_executable_path() -> str needs { std.sys.Process, std.sys.Env } fa
     std.path.join_in(flavor, parent, "autodj-engine-sidecar${std.os.EXE_SUFFIX}")
 }
 
-pub fn send_engine(mut engine: std.sys.IoChild, message: protocol.Message) -> bool needs { std.sys.Stdio } {
+pub fn send_engine(mut logs: SessionLog, mut engine: std.sys.IoChild, message: protocol.Message) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    match message {
+        .Request { id, method, params } => logs.engine_request(id, method, params),
+        _ => (),
+    }
     let line = protocol.Message.to_json_line(message)
     try {
         std.sys.IoChild.write_all(mut engine, std.bytes.of_str(line))?
         true
     } catch {
         e => {
-            log("failed to write to the engine link: $e")
+            let reason = "failed to write to the engine link: $e"
+            log(reason)
+            logs.engine_link_failure("write_failed", reason, .None)
             false
         },
     }
@@ -115,10 +121,11 @@ pub fn close_engine(move engine: std.sys.IoChild) needs { std.sys.Process, std.s
 }
 
 pub fn engine_handshake(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut buffer: std.bytes.Bytes,
-) -> bool needs { std.sys.Clock, std.sys.Stdio } {
-    if !send_engine(mut engine, local_handshake_message()) {
+) -> bool needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    if !send_engine(mut logs, mut engine, local_handshake_message()) {
         return false
     }
     match next_engine_line(mut engine, mut buffer, HANDSHAKE_TIMEOUT_NS) {
@@ -126,25 +133,32 @@ pub fn engine_handshake(
             let parsed = try { protocol.Message.from_json_line(line)? } catch {
                 protocol.ProtocolError { message } => {
                     log("malformed engine handshake: ${message}: offending line \"${line}\"")
+                    logs.engine_malformed_message(message, line)
                     return false
                 },
             }
-            accept_handshake(parsed, line, "engine")
+            accept_handshake(mut logs, parsed, line, "engine")
         },
         .Invalid(line) => {
             log("malformed engine handshake: invalid UTF-8: offending line \"${line}\"")
+            logs.engine_malformed_message("invalid UTF-8", line)
             false
         },
         .Timeout => {
-            log("timed out waiting for the engine handshake")
+            let reason = "timed out waiting for the engine handshake"
+            log(reason)
+            logs.engine_handshake(false, reason, .None)
             false
         },
         .Eof => {
-            log("engine link closed before handshake")
+            let reason = "engine link closed before handshake"
+            log(reason)
+            logs.engine_handshake(false, reason, .None)
             false
         },
         .Failed(reason) => {
             log("failed to read the engine handshake: $reason")
+            logs.engine_handshake(false, reason, .None)
             false
         },
     }

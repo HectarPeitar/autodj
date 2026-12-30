@@ -2,8 +2,9 @@ use std::thread;
 use std::time::Duration;
 
 use autodj_protocol::{
-    ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, AnalysisFailure, ArmMode, ArmResponse, Message,
-    MixPlan, MixPlanResponse, MixPlanStart, PlayResponse, PlaybackStateEvent, PreloadResponse,
+    ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, AnalysisFailure, ArmMode, ArmResponse,
+    DISARM_METHOD, Message, MixPlan, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
+    NEXT_METHOD, PlayResponse, PlaybackPositionEvent, PlaybackStateEvent, PreloadResponse,
     STOP_METHOD, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures,
     TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
@@ -141,6 +142,69 @@ fn arm_phrase_plan_preloads_next_and_transitions_at_mix_point() {
 }
 
 #[test]
+fn disarm_cancels_the_preloaded_armed_transition_before_it_fires() {
+    let temp = TempDir::new("disarm");
+    let root = temp.path();
+    let a_path = root.join("a.wav");
+    let b_path = root.join("b.wav");
+    write_fixture_wav(&a_path, 2);
+    write_fixture_wav(&b_path, 2);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&a_path, &b_path]);
+    let (a, b) = (imported.tracks[0].track_id, imported.tracks[1].track_id);
+    let _ = analyse_features(&mut engine, 2, &[a, b]);
+
+    let _: PlayResponse = ok_payload(engine.play(3, a));
+    engine.wait_for_state(Duration::from_secs(5), |state| {
+        state.state == TransportState::Playing && state.track_id == Some(a)
+    });
+    let armed: ArmResponse = ok_payload(engine.arm(4, b, Some(sample_plan(0.8, 1.2))));
+    assert_eq!(armed.mode, ArmMode::PhrasePlan);
+    engine.wait_for_state(Duration::from_secs(5), |state| {
+        state.preloaded_track_id == Some(b)
+    });
+
+    let disarmed: PlaybackStateEvent =
+        ok_payload(engine.request(5, DISARM_METHOD, serde_json::json!({})));
+    assert_eq!(disarmed.state, TransportState::Playing);
+    assert_eq!(disarmed.track_id, Some(a));
+    assert_eq!(disarmed.preloaded_track_id, None);
+    let next = engine.request(6, NEXT_METHOD, serde_json::json!({}));
+    assert_eq!(next.error.expect("cancelled preload is gone").code, "nothing_preloaded");
+
+    let _ = engine.seek(7, 1.1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut saw_position_past_mix = false;
+    while std::time::Instant::now() < deadline && !saw_position_past_mix {
+        let Some(message) = engine.next_event(Duration::from_millis(100)) else {
+            continue;
+        };
+        let Message::Event(event) = message else {
+            continue;
+        };
+        assert_ne!(
+            event.event, TRANSITION_PROGRESS_EVENT,
+            "disarmed transition must not progress: {event:?}"
+        );
+        assert_ne!(
+            event.event, TRANSITION_FINISHED_EVENT,
+            "disarmed transition must not finish: {event:?}"
+        );
+        if event.event == autodj_protocol::PLAYBACK_POSITION_EVENT {
+            let position: PlaybackPositionEvent =
+                serde_json::from_value(event.data).expect("position payload");
+            if position.track_id == a && position.position >= 1.3 {
+                saw_position_past_mix = true;
+            }
+        }
+    }
+    assert!(saw_position_past_mix, "outgoing track should keep playing past the cancelled mix point");
+    let _: PlaybackStateEvent = ok_payload(engine.request(8, STOP_METHOD, serde_json::json!({})));
+    let output = engine.finish();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+}
+
+#[test]
 fn arm_unusable_plan_falls_back_to_default_fade_with_warning_and_completes() {
     let temp = TempDir::new("unusable-plan");
     let root = temp.path();
@@ -212,6 +276,10 @@ fn arm_missing_analysis_uses_default_fade_with_warning_and_completes() {
         (armed.mix_end - 2.0).abs() < 0.1,
         "default fade end: {}",
         armed.mix_end
+    );
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
     );
     let warning = armed.warning.expect("missing analysis warning");
     assert!(warning.contains(&a.to_string()), "warning: {warning}");
@@ -364,6 +432,10 @@ fn next_without_a_fitting_boundary_falls_back_to_default_fade_with_warning() {
         armed.mix_end
     );
     assert!(armed.mix_end <= duration + 0.5);
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::NoUsablePlan)
+    );
     let warning = armed.warning.expect("no-fit warning");
     assert!(warning.contains("phrase boundary"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");
@@ -408,6 +480,10 @@ fn next_missing_analysis_uses_default_fade_with_warning() {
     assert_eq!(armed.track_id, b);
     assert_eq!(armed.plan, None);
     assert!(armed.mix_end > armed.mix_point && armed.mix_end <= 4.5);
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
+    );
     let warning = armed.warning.expect("missing analysis warning");
     assert!(warning.contains(&a.to_string()), "warning: {warning}");
     assert!(warning.contains(&b.to_string()), "warning: {warning}");

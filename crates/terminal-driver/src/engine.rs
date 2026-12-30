@@ -7,8 +7,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use autodj_protocol::{
-    ANALYSE_METHOD, ARM_METHOD, AnalyseRequest, AnalyseResponse, ArmRequest, ArmResponse, Event,
-    Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, MIX_PLAN_METHOD, Message, MixPlan,
+    ANALYSE_METHOD, ARM_METHOD, AnalyseRequest, AnalyseResponse, ArmRequest, ArmResponse,
+    DISARM_METHOD, Event, Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, MIX_PLAN_METHOD,
+    Message, MixPlan,
     MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD,
     PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId,
     SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
@@ -157,6 +158,10 @@ impl EngineClient {
 
     pub fn next_track(&mut self) -> Result<ArmResponse, EngineError> {
         self.request_payload(NEXT_METHOD, no_params())
+    }
+
+    pub fn disarm(&mut self) -> Result<PlaybackStateEvent, EngineError> {
+        self.request_payload(DISARM_METHOD, no_params())
     }
 
     pub fn stop(&mut self) -> Result<PlaybackStateEvent, EngineError> {

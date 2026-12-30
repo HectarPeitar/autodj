@@ -344,6 +344,32 @@ impl Playback {
         Ok(())
     }
 
+    /// Cancels the preloaded next track and its armed transition without stopping playback.
+    pub fn disarm(&mut self) -> Result<PlaybackStateEvent, PlaybackError> {
+        if let Some(op) = self.load_op.as_ref() {
+            match op.purpose {
+                LoadPurpose::Preload | LoadPurpose::Arm(_) => {}
+                LoadPurpose::Play => return Err(busy()),
+            }
+        }
+        if matches!(
+            self.load_op.as_ref().map(|op| &op.purpose),
+            Some(LoadPurpose::Preload | LoadPurpose::Arm(_))
+        ) {
+            self.load_op = None;
+        }
+        if let Some(transition) = self.transition.take() {
+            self.restore_eq_low(transition.saved_low);
+            self.decks[transition.to.deck].play.set_bool(false);
+            self.decks[transition.to.deck].beatsync.set(0.0);
+            self.decks[transition.to.deck].volume.set(1.0);
+            self.crossfader.force(crossfader_side(transition.from.deck));
+        }
+        self.armed = None;
+        self.preloaded = None;
+        Ok(self.snapshot())
+    }
+
     pub fn pause(&mut self) -> Result<(), PlaybackError> {
         if self.stop_fade.is_some() || self.pause_ramp.is_some() {
             return Err(busy());
@@ -529,6 +555,7 @@ impl Playback {
             mix_end: 0.0,
             plan: None,
             warning: None,
+            fallback_reason: None,
         })
     }
 
@@ -774,6 +801,8 @@ impl Playback {
             self.transport = Transport::Stopped;
             self.active = None;
             self.preloaded = None;
+            let snapshot = self.snapshot();
+            self.events.push(PlaybackEvent::State(snapshot));
         }
         self.events
             .push(PlaybackEvent::Completed(Completion::LoadFailed {
@@ -1045,6 +1074,7 @@ impl Playback {
         self.transport = Transport::Stopped;
         self.active = None;
         self.armed = None;
+        self.preloaded = None;
         self.events
             .push(PlaybackEvent::TrackFinished(TrackFinishedEvent {
                 deck: active.deck,
@@ -1116,6 +1146,7 @@ fn arm_response(deck: usize, track_id: usize, resolved: ResolvedArm) -> ArmRespo
         mix_end: resolved.plan.end,
         plan: resolved.mix_plan,
         warning: resolved.warning,
+        fallback_reason: resolved.fallback_reason,
     }
 }
 
@@ -1199,6 +1230,7 @@ mod tests {
             },
             mix_plan: None,
             warning: None,
+            fallback_reason: None,
         }
     }
 
@@ -1241,6 +1273,43 @@ mod tests {
             assert_eq!(playback.decks[0].volume.get(), 0.0);
             assert_eq!(playback.transport, Transport::Paused);
             assert!(!playback.decks[0].play.get_bool());
+        });
+    }
+
+    #[test]
+    fn disarm_clears_the_armed_preloaded_transition_before_it_fires() {
+        with_headless_playback(|playback| {
+            let plan = phrase_plan(2.0, 6.0, None);
+            playback.transport = Transport::Playing;
+            playback.active = Some(ActiveTrack {
+                deck: 0,
+                track_id: 1,
+                duration: 10.0,
+            });
+            playback.preloaded = Some(PreloadedTrack {
+                deck: 1,
+                track_id: 2,
+                duration: 10.0,
+            });
+            playback.armed = Some(TransitionDriver::new(Some(1), 2, plan.plan));
+            playback.decks[0].play.set_bool(true);
+            playback.decks[0].playposition.set(0.5);
+
+            let state = playback.disarm().expect("disarm succeeds");
+            assert_eq!(state.preloaded_track_id, None);
+            assert_eq!(state.track_id, Some(1));
+            assert!(playback.armed.is_none());
+            assert!(playback.preloaded.is_none());
+
+            playback.tick(0.01);
+            assert!(playback.transition.is_none());
+            assert!(playback
+                .take_events()
+                .iter()
+                .all(|event| !matches!(
+                    event,
+                    PlaybackEvent::TransitionProgress(_) | PlaybackEvent::TransitionFinished(_)
+                )));
         });
     }
 

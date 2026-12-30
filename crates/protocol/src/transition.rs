@@ -2,10 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::MixPlan;
+use crate::{MixPlan, MixPlanFallbackReason};
 
 /// Request method that preloads the next track and arms its transition.
 pub const ARM_METHOD: &str = "arm";
+/// Request method that cancels the preloaded/armed transition without stopping playback.
+pub const DISARM_METHOD: &str = "disarm";
 
 /// Parameters of an [`ARM_METHOD`] request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,4 +41,7 @@ pub struct ArmResponse {
     pub plan: Option<MixPlan>,
     /// Why the armed plan fell back to the Default fade, if it did.
     pub warning: Option<String>,
+    /// Structured fallback reason when the transition fell back to the Default fade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<MixPlanFallbackReason>,
 }

@@ -11,6 +11,7 @@ pub const ANALYSE_METHOD: str = "analyse"
 pub const TRACK_FEATURES_METHOD: str = "track_features"
 pub const MIX_PLAN_METHOD: str = "mix_plan"
 pub const ARM_METHOD: str = "arm"
+pub const DISARM_METHOD: str = "disarm"
 pub const PLAY_METHOD: str = "play"
 pub const PRELOAD_METHOD: str = "preload"
 pub const PAUSE_METHOD: str = "pause"
@@ -360,6 +361,8 @@ pub struct ArmResponse {
     pub mix_end: f64,
     pub plan: Option<MixPlan>,
     pub warning: Option<str>,
+    @std.Json(omit_empty: true)
+    pub fallback_reason: Option<MixPlanFallbackReason> = .None,
 }
 
 @derive(std.Json, std.Eq)
@@ -464,12 +467,16 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
+    pub pass_number: u64 = 0u64,
+    pub fresh_pass_active: bool = false,
     pub preload_lock: PreloadLock,
     pub transition: Option<TransitionStatus>,
     pub import_progress: Option<ImportProgress>,
     pub analysis_progress: Vec<AnalysisProgress> = [],
     pub warnings: Vec<Diagnostic> = [],
     pub errors: Vec<Diagnostic> = [],
+    @std.Json(omit_empty: true)
+    pub log_directory: Option<str> = .None,
 }
 
 // Variant fields are inline because @std.Json(tag) flattens them into the envelope.

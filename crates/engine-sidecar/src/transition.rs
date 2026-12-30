@@ -5,7 +5,9 @@
 //! and mixer controls from these decisions and supplies the outgoing
 //! playback position.
 
-use autodj_protocol::{ArmMode, MixPlan, MixPlanStart, PhraseFeatures, TrackFeatures};
+use autodj_protocol::{
+    ArmMode, MixPlan, MixPlanFallbackReason, MixPlanStart, PhraseFeatures, TrackFeatures,
+};
 
 use crate::mix_plan::phrase_at;
 
@@ -87,6 +89,7 @@ pub struct ResolvedArm {
     pub plan: TransitionPlan,
     pub mix_plan: Option<MixPlan>,
     pub warning: Option<String>,
+    pub fallback_reason: Option<MixPlanFallbackReason>,
 }
 
 /// Validates a requested phrase plan and falls back to the Default fade when
@@ -96,6 +99,7 @@ pub fn resolve_arm(requested_plan: Option<&MixPlan>, context: &ArmContext) -> Re
         return fallback(
             context.outgoing_duration,
             format!("{message}; using Default fade"),
+            MixPlanFallbackReason::MissingFeatures,
         );
     }
     let Some(plan) = requested_plan else {
@@ -103,6 +107,7 @@ pub fn resolve_arm(requested_plan: Option<&MixPlan>, context: &ArmContext) -> Re
             plan: TransitionPlan::default_fade(context.outgoing_duration),
             mix_plan: None,
             warning: None,
+            fallback_reason: None,
         };
     };
     match validate_phrase_plan(plan, context.outgoing_duration, context.incoming_duration) {
@@ -117,19 +122,22 @@ pub fn resolve_arm(requested_plan: Option<&MixPlan>, context: &ArmContext) -> Re
             },
             mix_plan: Some(plan.clone()),
             warning: None,
+            fallback_reason: None,
         },
         Err(reason) => fallback(
             context.outgoing_duration,
             format!("phrase plan is unusable ({reason}); using Default fade"),
+            MixPlanFallbackReason::NoUsablePlan,
         ),
     }
 }
 
-fn fallback(outgoing_duration: f64, warning: String) -> ResolvedArm {
+fn fallback(outgoing_duration: f64, warning: String, reason: MixPlanFallbackReason) -> ResolvedArm {
     ResolvedArm {
         plan: TransitionPlan::default_fade(outgoing_duration),
         mix_plan: None,
         warning: Some(warning),
+        fallback_reason: Some(reason),
     }
 }
 
@@ -173,6 +181,7 @@ pub fn resolve_next(
             position,
             context.outgoing_duration,
             format!("{message}; using Default fade"),
+            MixPlanFallbackReason::MissingFeatures,
         );
     }
     let Some(pair) = pair_plan else {
@@ -181,6 +190,7 @@ pub fn resolve_next(
             position,
             context.outgoing_duration,
             format!("{reason}; using Default fade"),
+            MixPlanFallbackReason::NoUsablePlan,
         );
     };
     let phrases = outgoing_features.map_or(&[][..], |features| features.phrases.as_slice());
@@ -199,11 +209,13 @@ pub fn resolve_next(
                     },
                     mix_plan: Some(plan),
                     warning: None,
+                    fallback_reason: None,
                 },
                 Err(reason) => next_fallback(
                     position,
                     context.outgoing_duration,
                     format!("phrase plan is unusable ({reason}); using Default fade"),
+                    MixPlanFallbackReason::NoUsablePlan,
                 ),
             }
         }
@@ -211,15 +223,22 @@ pub fn resolve_next(
             position,
             context.outgoing_duration,
             format!("{reason}; using Default fade"),
+            MixPlanFallbackReason::NoUsablePlan,
         ),
     }
 }
 
-fn next_fallback(position: f64, outgoing_duration: f64, warning: String) -> ResolvedArm {
+fn next_fallback(
+    position: f64,
+    outgoing_duration: f64,
+    warning: String,
+    reason: MixPlanFallbackReason,
+) -> ResolvedArm {
     ResolvedArm {
         plan: TransitionPlan::immediate_default_fade(position, outgoing_duration),
         mix_plan: None,
         warning: Some(warning),
+        fallback_reason: Some(reason),
     }
 }
 
@@ -514,6 +533,10 @@ mod tests {
         assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
         assert_eq!(resolved.plan, TransitionPlan::default_fade(192.0));
         assert_eq!(resolved.mix_plan, None);
+        assert_eq!(
+            resolved.fallback_reason,
+            Some(MixPlanFallbackReason::MissingFeatures)
+        );
         let warning = resolved.warning.expect("fallback warning");
         assert!(warning.contains("1000001"), "warning: {warning}");
         assert!(warning.contains("not been analysed"), "warning: {warning}");
@@ -521,6 +544,10 @@ mod tests {
 
         let resolved = resolve_arm(None, &context);
         assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
+        assert_eq!(
+            resolved.fallback_reason,
+            Some(MixPlanFallbackReason::MissingFeatures)
+        );
         assert!(
             resolved.warning.is_some(),
             "missing analysis should warn even for default fade"
@@ -585,6 +612,11 @@ mod tests {
                 "{case}: should fall back"
             );
             assert_eq!(resolved.mix_plan, None, "{case}");
+            assert_eq!(
+                resolved.fallback_reason,
+                Some(MixPlanFallbackReason::NoUsablePlan),
+                "{case}"
+            );
             let warning = resolved.warning.expect("warning");
             assert!(warning.contains("unusable"), "{case}: {warning}");
             assert!(warning.contains("Default fade"), "{case}: {warning}");
@@ -738,6 +770,10 @@ mod tests {
         assert_eq!(late.plan.mode, ArmMode::DefaultFade);
         assert_eq!((late.plan.start, late.plan.end), (180.0, 182.0));
         assert_eq!(late.mix_plan, None);
+        assert_eq!(
+            late.fallback_reason,
+            Some(MixPlanFallbackReason::NoUsablePlan)
+        );
         let warning = late.warning.expect("no-fit warning");
         assert!(warning.contains("phrase boundary"), "warning: {warning}");
         assert!(warning.contains("Default fade"), "warning: {warning}");
@@ -774,6 +810,10 @@ mod tests {
         assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
         assert_eq!((resolved.plan.start, resolved.plan.end), (20.0, 22.0));
         assert_eq!(resolved.mix_plan, None);
+        assert_eq!(
+            resolved.fallback_reason,
+            Some(MixPlanFallbackReason::MissingFeatures)
+        );
         let warning = resolved.warning.expect("missing analysis warning");
         assert!(warning.contains("1000001"), "warning: {warning}");
         assert!(warning.contains("not been analysed"), "warning: {warning}");
@@ -795,6 +835,10 @@ mod tests {
         assert_eq!(resolved.plan.mode, ArmMode::DefaultFade);
         assert_eq!((resolved.plan.start, resolved.plan.end), (20.0, 22.0));
         assert_eq!(resolved.mix_plan, None);
+        assert_eq!(
+            resolved.fallback_reason,
+            Some(MixPlanFallbackReason::NoUsablePlan)
+        );
         let warning = resolved.warning.expect("unavailable plan warning");
         assert!(warning.contains("no phrase mix fits"), "warning: {warning}");
         assert!(warning.contains("Default fade"), "warning: {warning}");

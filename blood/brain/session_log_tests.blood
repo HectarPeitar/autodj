@@ -1,0 +1,131 @@
+namespace autodj.brain
+
+priv fn session_dir(log: SessionLog) -> str {
+    match log.log_directory {
+        .Some(dir) => dir.clone(),
+        .None => "",
+    }
+}
+
+test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid JSON events" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let temp = std.r#test.TempDir.with_prefix("autodj-logs")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path()
+        std.sys.Env.Test.set("AUTODJ_LOG_DIR", root)
+        let log = SessionLog.open()
+        let dir = session_dir(log)
+        assert dir.starts_with("${root}/session-")
+        log.session_start(dir)
+        log.intent(1u64, "start", std.json.object().finish())
+        log.response(1u64, true, .None, .None)
+        log.warning("preload_lock", "next track is locked by the Preload lock", .Some(1000001u64))
+        log.error("invalid_request", "queue position out of range", .None, .None)
+        log.ordering_decision("analysis_finished", protocol.OrderMode.SmoothFlow, [10u64, 11u64], [0u64])
+        log.next_track_decision("fresh_pass", .Some(11u64), .Some(10u64), 2u64, true, .None, .Some(30.0))
+        log.preload_lock_change(true, .Some(11u64), "arm", 100.0)
+        log.transition(TransitionLogDetails {
+            reason: "next",
+            status: protocol.TransitionStatus {
+                from_track_id: .Some(10u64),
+                to_track_id: 11u64,
+                mode: protocol.ArmMode.PhrasePlan,
+                state: protocol.TransitionState.Armed,
+                mix_point: 40.0,
+                mix_end: 48.0,
+                progress: 0.0,
+                fallback_reason: .None,
+                warning: .None,
+            },
+            in_point: .Some(0.5),
+            from_phrase: .Some("Outro"),
+            to_phrase: .Some("Intro"),
+            from_energy: .Some(6u8),
+            from_key: .Some("8A"),
+            from_bpm: .Some(120.0),
+            to_energy: .Some(7u8),
+            to_key: .Some("9A"),
+            to_bpm: .Some(124.0),
+            skipped: true,
+            audio_error: .Some("audio output lost"),
+        })
+        log.ui_malformed_message("invalid JSON", "{not json \"broken\"")
+        log.session_end("stop", 0u8)
+        log.engine_request(7u64, "mix_plan", std.json.object().finish())
+        log.engine_response(7u64, true, .None, .None, "{\"type\":\"response\",\"id\":7,\"ok\":{}}")
+        log.engine_event("audio_error", std.json.object().finish())
+        log.engine_link_failure("eof", "engine link closed", .None)
+        log.close()
+
+        let brain_text = std.sys.Fs.read_text("$dir/brain.jsonl")?
+        let engine_text = std.sys.Fs.read_text("$dir/engine.jsonl")?
+        let brain_lines = brain_text.lines()
+        let engine_lines = engine_text.lines()
+        assert brain_lines.len() == 11u64
+        assert engine_lines.len() == 4u64
+        for line in brain_lines {
+            let value = std.json.Value.parse(line)?
+            assert value.is_object()
+            assert value.get_view("session_id") is .Some(_)
+            assert value.get_view("event") is .Some(_)
+            assert value.get_view("seq") is .Some(_)
+        }
+        for line in engine_lines {
+            let value = std.json.Value.parse(line)?
+            assert value.is_object()
+            assert value.get_view("session_id") is .Some(_)
+            assert value.get_view("event") is .Some(_)
+        }
+        assert brain_text.contains("\"event\":\"intent\"")
+        assert brain_text.contains("\"method\":\"start\"")
+        assert brain_text.contains("\"event\":\"warning\"")
+        assert brain_text.contains("\"code\":\"preload_lock\"")
+        assert brain_text.contains("\"event\":\"ordering_decision\"")
+        assert brain_text.contains("\"event\":\"next_track_decision\"")
+        assert brain_text.contains("\"event\":\"preload_lock\"")
+        assert brain_text.contains("\"active\":true")
+        assert brain_text.contains("\"event\":\"transition\"")
+        for field in [
+            "from_track_id", "to_track_id", "mix_point", "mix_end", "mix_length",
+            "in_point", "from_phrase", "to_phrase", "from_energy", "from_key",
+            "from_bpm", "to_energy", "to_key", "to_bpm", "rule", "skipped", "audio_error",
+        ] {
+            assert brain_text.contains("\"${field}\":")
+        }
+        assert brain_text.contains("\"mix_length\":8.0")
+        assert brain_text.contains("\"from_phrase\":\"Outro\"")
+        assert brain_text.contains("\"skipped\":true")
+        assert brain_text.contains("\"audio_error\":\"audio output lost\"")
+        assert brain_text.contains("\"event\":\"malformed_message\"")
+        assert brain_text.contains("\\\"broken\\\"")
+        assert brain_text.contains("\"event\":\"session_end\"")
+        assert engine_text.contains("\"event\":\"engine_request\"")
+        assert engine_text.contains("\"method\":\"mix_plan\"")
+        assert engine_text.contains("\"event\":\"engine_response\"")
+        assert engine_text.contains("\"event\":\"engine_event\"")
+        assert engine_text.contains("\"engine_event\":\"audio_error\"")
+        assert engine_text.contains("\"event\":\"link_failure\"")
+    }
+}
+
+test "session logs default to the relative logs root when AUTODJ_LOG_DIR is unset" {
+    provide { std.sys.SystemFs, std.sys.Env.Empty } {
+        assert log_root() == "logs"
+    }
+}
+
+test "session logs degrade safely when the log directory cannot be created" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let temp = std.r#test.TempDir.with_prefix("autodj-logs-blocked")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path()
+        let blocked = std.path.join_in(std.path.host_flavor(), root, "blocked")
+        std.sys.write_text(blocked, "not a directory")?
+        std.sys.Env.Test.set("AUTODJ_LOG_DIR", blocked)
+        let log = SessionLog.open()
+        assert log.log_directory is .None
+        log.session_start("")
+        log.warning("preload_lock", "ignored", .None)
+        log.close()
+    }
+}
