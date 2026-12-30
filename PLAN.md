@@ -258,7 +258,8 @@ autodj/
 - [x] Terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
 - [x] Pool import and analysis progress: forward open_pool imports to Engine, request analysis, fill the feature cache, join analysed tracks to the Pool, exclude failed tracks with warnings, and surface per-path and request errors in snapshots.
 - [ ] Maintain Queue, Pins, Preload lock and remaining Session state.
-- [ ] Implement Smooth flow ordering and compare against the Smooth flow fixture cases; other baseline orders deferred (see #14).
+- [x] Implement Smooth flow ordering and compare against the Smooth flow fixture cases.
+- [ ] Implement the remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse) against fixtures; deferred from #14.
 - [ ] Next-track picker and default-fade fallback when tracks lack analysis.
 - [ ] Arm transition plans with the Engine; handle Next, pause, queue edits and warnings.
 - [ ] Gate Start on two analyzed tracks; loop the Pool or stop at the planned end.
