@@ -3,7 +3,8 @@ use common::fixture_lines;
 
 use autodj_protocol::{
     ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, AddToPoolRequest, AddToQueueRequest, ArmMode,
-    Diagnostic, ImportProgress, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest,
+    Diagnostic, ImportProgress, ImportResponse, MOVE_QUEUE_ENTRY_METHOD, Message,
+    MoveQueueEntryRequest,
     NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode, PAUSE_METHOD, PreloadLock,
     REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT,
     SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot,
@@ -257,7 +258,11 @@ fn ui_response_fixtures_keep_ok_and_error_envelopes() {
             _ => None,
         })
         .expect("ok response fixture");
-    assert_eq!(ok.ok, Some(serde_json::json!({})));
+    let payload: ImportResponse = serde_json::from_value(ok.ok.clone().expect("ok payload"))
+        .expect("open_pool response payload");
+    assert_eq!(payload.tracks.len(), 2);
+    assert_eq!(payload.tracks[1].track_id, 1_000_001);
+    assert!(payload.errors.is_empty());
     assert_eq!(ok.error, None);
 
     let error = fixture

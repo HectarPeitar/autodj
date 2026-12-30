@@ -4,3 +4,5 @@
 {"type":"response","id":21,"ok":{"deck":1,"track_id":1000002,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":"track 1000002 has not been analysed; using Default fade","fallback_reason":"missing_features"}}
 {"type":"event","event":"transition_progress","data":{"from_track_id":1000000,"to_track_id":1000001,"progress":0.0}}
 {"type":"event","event":"transition_finished","data":{"from_track_id":1000000,"to_track_id":1000001}}
+{"type":"request","id":22,"method":"disarm","params":{}}
+{"type":"response","id":22,"ok":{"state":"playing","deck":0,"track_id":1000000,"position":12.0,"duration":180.0,"preloaded_track_id":null}}

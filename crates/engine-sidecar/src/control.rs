@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
     ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, ArmRequest,
-    IMPORT_METHOD, ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
+    DISARM_METHOD, IMPORT_METHOD, ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
     MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
     PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
     PreloadResponse, RESUME_METHOD, Request, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
@@ -835,6 +835,18 @@ impl<W: Write> Server<W> {
             },
             NEXT_METHOD => match expect_no_params(&request.params) {
                 Ok(()) => self.handle_next(id),
+                Err(message) => {
+                    RequestResult::Respond(Message::response_error(id, "invalid_request", message))
+                }
+            },
+            DISARM_METHOD => match expect_no_params(&request.params) {
+                Ok(()) => match self.playback.as_mut() {
+                    Some(playback) => match playback.disarm() {
+                        Ok(state) => RequestResult::Respond(response_ok(id, state)),
+                        Err(error) => RequestResult::Respond(playback_error(id, error)),
+                    },
+                    None => RequestResult::Respond(response_ok(id, stopped_snapshot())),
+                },
                 Err(message) => {
                     RequestResult::Respond(Message::response_error(id, "invalid_request", message))
                 }

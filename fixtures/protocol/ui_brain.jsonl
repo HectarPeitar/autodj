@@ -1,6 +1,6 @@
 {"type":"handshake","protocol_version":1,"sender":{"name":"autodj-ui-rune","version":"0.1.0"}}
 {"type":"request","id":30,"method":"open_pool","params":{"paths":["/music/set","/music/list.m3u8","/music/a.wav"]}}
-{"type":"response","id":30,"ok":{}}
+{"type":"response","id":30,"ok":{"tracks":[{"track_id":1000000},{"track_id":1000001}],"errors":[]}}
 {"type":"request","id":31,"method":"add_to_pool","params":{"track_id":1000002}}
 {"type":"request","id":32,"method":"add_to_queue","params":{"track_id":1000002,"position":1}}
 {"type":"request","id":33,"method":"move_queue_entry","params":{"from_position":2,"to_position":0}}
