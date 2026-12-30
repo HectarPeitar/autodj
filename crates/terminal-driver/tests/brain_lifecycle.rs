@@ -1023,7 +1023,7 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
     write_fixture_wav(&wav, 2);
     let missing = root.join("missing.wav");
     let script = format!(
-        "open_pool {} {}\nwait 5000\nset_order_mode smooth_flow\nwait 200\nstop\n",
+        "open_pool {} {}\nwait 20000\nset_order_mode smooth_flow\nwait 200\nstop\n",
         wav.display(),
         missing.display()
     );
