@@ -40,7 +40,7 @@ pub fn CamelotKey.parse(text: str) -> Option<CamelotKey> {
     if number < 1u8 || number > 12u8 {
         return .None
     }
-    .Some(CamelotKey { number: number, minor: letter == 'B' })
+    .Some(CamelotKey { number: number, minor: letter == 'A' })
 }
 
 pub fn Item.from_features(features: autodj.brain.protocol.TrackFeatures) -> Item {
@@ -48,6 +48,14 @@ pub fn Item.from_features(features: autodj.brain.protocol.TrackFeatures) -> Item
         bpm: features.bpm,
         key: CamelotKey.parse(features.key),
     }
+}
+
+pub fn Item.unknown() -> Item {
+    Item { bpm: 0.0, key: .None }
+}
+
+pub fn Item.is_known(item: Item) -> bool {
+    item.key.is_some() || item.bpm > 0.0
 }
 
 fn mixes(a: CamelotKey, b: CamelotKey, mixing: Mixing) -> bool {
@@ -108,6 +116,7 @@ fn cost(a: Item, b: Item, mixing: Mixing) -> f64 {
 }
 
 fn take_index(mut values: Vec<u64>, index: u64) -> u64 {
+    // Callers pass an index below values.len(); the fallback keeps this pure.
     match std.Vec.try_remove(mut values, index) {
         .Some(value) => value,
         .None => 0u64,
@@ -208,7 +217,7 @@ pub fn smooth_flow(items: [Item], fixed: u64, mixing: Mixing) -> Vec<u64> {
     let unknown = std.Vec.new<u64>()
     for item_index in rest {
         let item = items[item_index]
-        if item.key.is_some() || item.bpm > 0.0 {
+        if item.is_known() {
             known.push(item_index)
         } else {
             unknown.push(item_index)

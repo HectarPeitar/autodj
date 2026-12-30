@@ -67,23 +67,27 @@ test "Smooth flow puts tracks with neither key nor BPM last" {
     let items: Vec<Item> = [
         Item { bpm: 0.0, key: .None },
         Item { bpm: 120.0, key: .None },
-        Item { bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: false }) },
+        Item { bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: true }) },
     ]
     let order = smooth_flow(items, 0u64, Mixing.Harmonic)
     assert order == [1u64, 2u64, 0u64]
 }
 
-test "key steps follow harmonic and fuzzy mixing" {
-    let a = CamelotKey { number: 8u8, minor: false }
-    let b = CamelotKey { number: 8u8, minor: true }
-    let c = CamelotKey { number: 9u8, minor: true }
-    let d = CamelotKey { number: 10u8, minor: false }
+test "key parsing and steps follow the Camelot rings" {
+    assert CamelotKey.parse("8A") == .Some(CamelotKey { number: 8u8, minor: true })
+    assert CamelotKey.parse("8B") == .Some(CamelotKey { number: 8u8, minor: false })
+    assert CamelotKey.parse("") == .None
+    assert CamelotKey.parse("13A") == .None
+    let a = CamelotKey { number: 8u8, minor: true }
+    let b = CamelotKey { number: 8u8, minor: false }
+    let c = CamelotKey { number: 9u8, minor: false }
+    let d = CamelotKey { number: 10u8, minor: true }
     assert key_steps(a, a, Mixing.Harmonic) == 0u32
     assert key_steps(a, b, Mixing.Harmonic) == 1u32
     assert key_steps(a, c, Mixing.Harmonic) == 2u32
     assert key_steps(a, c, Mixing.Fuzzy) == 1u32
     assert key_steps(a, d, Mixing.Harmonic) == 2u32
-    assert key_steps(CamelotKey { number: 12u8, minor: false }, CamelotKey { number: 1u8, minor: false }, Mixing.Harmonic) == 1u32
-    assert key_steps(a, CamelotKey { number: 2u8, minor: false }, Mixing.Harmonic) == 6u32
-    assert key_steps(a, CamelotKey { number: 9u8, minor: false }, Mixing.Harmonic) == 1u32
+    assert key_steps(CamelotKey { number: 12u8, minor: true }, CamelotKey { number: 1u8, minor: true }, Mixing.Harmonic) == 1u32
+    assert key_steps(a, CamelotKey { number: 2u8, minor: true }, Mixing.Harmonic) == 6u32
+    assert key_steps(a, CamelotKey { number: 9u8, minor: true }, Mixing.Harmonic) == 1u32
 }

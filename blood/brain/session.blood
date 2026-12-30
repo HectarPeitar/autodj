@@ -136,7 +136,7 @@ fn Session.replan(mut s: Session) -> () {
         if index is .Some(i) {
             items.push(ordering.Item.from_features(s.track_features[i]))
         } else {
-            items.push(ordering.Item { bpm: 0.0, key: .None })
+            items.push(ordering.Item.unknown())
         }
     }
     let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
