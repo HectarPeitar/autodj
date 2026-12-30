@@ -252,11 +252,11 @@ pub struct TrackFeatures {
     pub mix_points: Vec<MixPoint> = [],
 }
 
-/// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
-pub fn TrackFeatures.artist_identity(features: TrackFeatures) -> Option<str> {
-    match features.artist.clone() {
-        .Some(value) => {
-            let trimmed = value.trim()
+/// Trims an artist tag and maps missing or blank metadata to unknown (`None`).
+pub fn normalize_artist(value: Option<str>) -> Option<str> {
+    match value {
+        .Some(artist) => {
+            let trimmed = artist.trim()
             if trimmed.is_empty() {
                 .None
             } else {
@@ -267,12 +267,22 @@ pub fn TrackFeatures.artist_identity(features: TrackFeatures) -> Option<str> {
     }
 }
 
-/// True only when both tracks have the same known artist; unknown never matches unknown.
-pub fn same_artist(a: TrackFeatures, b: TrackFeatures) -> bool {
-    match (a.artist_identity(), b.artist_identity()) {
+/// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
+pub fn TrackFeatures.artist_identity(features: TrackFeatures) -> Option<str> {
+    normalize_artist(features.artist)
+}
+
+/// True only when both artist tags are known and equal; unknown never matches unknown.
+pub fn artist_names_match(a: Option<str>, b: Option<str>) -> bool {
+    match (normalize_artist(a), normalize_artist(b)) {
         (.Some(left), .Some(right)) => left == right,
         _ => false,
     }
+}
+
+/// True only when both tracks have the same known artist; unknown never matches unknown.
+pub fn same_artist(a: TrackFeatures, b: TrackFeatures) -> bool {
+    artist_names_match(a.artist, b.artist)
 }
 
 @derive(std.Json, std.Eq)
