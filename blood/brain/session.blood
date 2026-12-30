@@ -361,6 +361,9 @@ fn Session.refresh_preload_lock(mut s: Session) -> bool {
     }
     match s.transition.clone() {
         .Some(transition) => {
+            if transition.state != protocol.TransitionState.Armed {
+                return false
+            }
             if s.playback_position + PRELOAD_LOCK_SECONDS >= transition.mix_point {
                 s.preload_lock = protocol.PreloadLock {
                     active: true,
@@ -392,7 +395,7 @@ pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse
             .Some(message) => .Some(default_fade_warning(message)),
             .None => {
                 if response.mode == protocol.ArmMode.DefaultFade {
-                    .Some("no phrase mix plan is available; using Default fade")
+                    .Some("no Mix plan is available; using Default fade")
                 } else {
                     .None
                 }
@@ -400,6 +403,7 @@ pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse
         },
     }
     s.clear_warning_code("transition_fallback")
+    s.clear_warning_code("already_playing")
     if warning is .Some(text) {
         s.record_warning("transition_fallback", text, .Some(response.track_id))
     }
@@ -463,7 +467,7 @@ pub fn Session.apply_transition_progress(
                     fallback_reason: transition.fallback_reason,
                     warning: transition.warning,
                 })
-                let _ = s.refresh_preload_lock()
+                s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
                 true
             } else {
                 false

@@ -96,7 +96,7 @@ The Rune app renders the latest snapshot and translates input into intents. A ba
 ### Session flow
 
 1. UI sends Pool paths. Engine imports and analyses; Brain builds the Pool and enables Start once two tracks are analyzed. Remaining Pool tracks join as analysis completes.
-2. Start: Brain orders the Pool into the Queue (respecting Pins), takes the head as current and the following entry as next, asks Engine for the phrase mix plan for the pair, arms the next track and plan, and tells Engine to play.
+2. Start: Brain orders the Pool into the Queue (respecting Pins), takes the head as current and the following entry as next, asks Engine for the phrase mix plan for the pair, tells Engine to play the current track, then preloads and arms the next track with that plan or the Default fade.
 3. Engine starts the transition at the Mix point automatically. Brain starts the Preload lock 60 seconds before the Mix point, receives progress/finish events, logs the transition, advances the Queue and preloads the following pair.
 4. Queue edits, Next, Pause, Stop, order-mode changes and planned-length changes are intents; Brain applies them, sends only the resulting commands to Engine and publishes a fresh snapshot.
 

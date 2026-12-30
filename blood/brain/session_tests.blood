@@ -190,6 +190,20 @@ test "Start rejects fewer than two analysed Pool tracks with a warning" {
     assert snapshot.warnings[0u64].code == "not_enough_tracks"
 }
 
+test "Start respects pinned Queue entries when ordering" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 140.0, "8A"))
+    session.queue = [11u64, 10u64]
+    session.pins.push(0u64)
+    let plan = session.begin_start()?
+    let snapshot = Session.snapshot(session)
+    assert plan.from_track_id == 11u64 && plan.to_track_id == 10u64
+    assert snapshot.current_track_id == .Some(11u64)
+    assert snapshot.next_track_id == .Some(10u64)
+    assert snapshot.queue == [10u64]
+}
+
 test "Start orders the Pool, takes current and next off the Queue head" {
     let session = Session.new()
     session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
@@ -267,7 +281,7 @@ test "Preload lock engages immediately when the Mix point is already inside the 
     assert snapshot.preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
 }
 
-test "A missing or unusable phrase plan arms the Default fade with a warning" {
+test "A missing or unusable Mix plan arms the Default fade with a warning" {
     let session = Session.new()
     session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
     session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
@@ -345,6 +359,9 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
         },
         .None => assert false,
     }
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert !session.update_playback_position(32.0)
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: false, track_id: .None }
     assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
         from_track_id: .Some(10u64),
         to_track_id: 11u64,

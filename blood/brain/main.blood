@@ -645,33 +645,35 @@ fn handle_engine_response(
                 match move decoded {
                     .Some(response) => {
                         session.apply_mix_plan(move response)
-                        let current = match session.current_track_id {
-                            .Some(track_id) => track_id,
-                            .None => 0u64,
-                        }
-                        match encode_params(protocol.PlayRequest { track_id: current }) {
-                            .Some(params) => {
-                                let engine_id = next_engine_id
-                                next_engine_id += 1u64
-                                let play = protocol.Message.Request {
-                                    id: engine_id,
-                                    method: protocol.PLAY_METHOD,
-                                    params: params,
-                                }
-                                if send_engine(mut engine, play) {
-                                    pending.push(PendingRequest {
-                                        engine_id: engine_id,
-                                        ui_id: request.ui_id,
-                                        kind: .StartPlay,
-                                        total_paths: 0u64,
-                                    })
-                                    .Continue
-                                } else {
-                                    .ExitOk
-                                }
+                        match session.current_track_id {
+                            .Some(current) => match encode_params(protocol.PlayRequest { track_id: current }) {
+                                .Some(params) => {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let play = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.PLAY_METHOD,
+                                        params: params,
+                                    }
+                                    if send_engine(mut engine, play) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: request.ui_id,
+                                            kind: .StartPlay,
+                                            total_paths: 0u64,
+                                        })
+                                        .Continue
+                                    } else {
+                                        .ExitOk
+                                    }
+                                },
+                                .None => {
+                                    log("failed to encode play request params")
+                                    .ExitError
+                                },
                             },
                             .None => {
-                                log("failed to encode play request params")
+                                log("no current track is set to play")
                                 .ExitError
                             },
                         }
