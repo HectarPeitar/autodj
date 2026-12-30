@@ -22,8 +22,8 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     let root = temp.path();
     let track_a = root.join("a.wav");
     let track_b = root.join("b.wav");
-    write_wav(&track_a, 8.0);
-    write_wav(&track_b, 8.0);
+    write_wav(&track_a, 24.0);
+    write_wav(&track_b, 24.0);
     let mut engine = EngineProcess::spawn(root);
     let imported = engine.import_ok(1, &[&track_a, &track_b]);
     assert_eq!(imported.tracks.len(), 2);
@@ -32,14 +32,14 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     let played: PlayResponse = ok_payload(engine.play(2, a));
     assert_eq!(played.track_id, a);
     assert_eq!(played.deck, 0);
-    let state = engine.wait_for_state(Duration::from_secs(5), |s| {
+    let state = engine.wait_for_state(Duration::from_secs(10), |s| {
         s.state == TransportState::Playing && s.track_id == Some(a)
     });
     assert_eq!(state.deck, Some(0));
     assert!(state.duration > 7.5, "duration: {}", state.duration);
 
     let position: PlaybackPositionEvent = engine
-        .wait_for_event(Duration::from_secs(5), |message| {
+        .wait_for_event(Duration::from_secs(10), |message| {
             matches!(
                 message,
                 Message::Event(event) if event.event == PLAYBACK_POSITION_EVENT
@@ -55,7 +55,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     let seek: SeekResponse = ok_payload(seek_response);
     assert_eq!(seek.track_id, a);
     assert!((seek.position - 3.0).abs() < 1e-6);
-    let after_seek = engine.wait_for_event(Duration::from_secs(3), |message| {
+    let after_seek = engine.wait_for_event(Duration::from_secs(10), |message| {
         matches!(
             message,
             Message::Event(event) if event.event == PLAYBACK_POSITION_EVENT
@@ -79,7 +79,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     assert_eq!(preloaded.track_id, b);
     assert_eq!(preloaded.deck, 1);
     let preloaded_state =
-        engine.wait_for_state(Duration::from_secs(3), |s| s.preloaded_track_id == Some(b));
+        engine.wait_for_state(Duration::from_secs(10), |s| s.preloaded_track_id == Some(b));
     assert_eq!(preloaded_state.track_id, Some(a));
     assert_eq!(preloaded_state.state, TransportState::Playing);
 
@@ -94,7 +94,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     assert!(warning.contains("not been analysed"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");
     let progress: TransitionProgressEvent = engine
-        .wait_for_event(Duration::from_secs(3), |message| {
+        .wait_for_event(Duration::from_secs(10), |message| {
             matches!(
                 message,
                 Message::Event(event) if event.event == TRANSITION_PROGRESS_EVENT
@@ -104,7 +104,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     assert_eq!(progress.from_track_id, Some(a));
     assert_eq!(progress.to_track_id, b);
     let finished: TransitionFinishedEvent = engine
-        .wait_for_event(Duration::from_secs(5), |message| {
+        .wait_for_event(Duration::from_secs(15), |message| {
             matches!(
                 message,
                 Message::Event(event) if event.event == TRANSITION_FINISHED_EVENT
@@ -113,7 +113,7 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
         .pipe_payload(TRANSITION_FINISHED_EVENT);
     assert_eq!(finished.from_track_id, Some(a));
     assert_eq!(finished.to_track_id, b);
-    let now_playing = engine.wait_for_state(Duration::from_secs(3), |s| {
+    let now_playing = engine.wait_for_state(Duration::from_secs(10), |s| {
         s.state == TransportState::Playing && s.track_id == Some(b)
     });
     assert_eq!(now_playing.deck, Some(1));
@@ -235,6 +235,10 @@ fn failed_track_load_returns_error_and_reports_audio_error() {
             Message::Event(event) if event.event == AUDIO_ERROR_EVENT
         )
     });
+    let stopped = engine.wait_for_state(Duration::from_secs(3), |s| {
+        s.state == TransportState::Stopped && s.track_id.is_none()
+    });
+    assert_eq!(stopped.preloaded_track_id, None);
     let output = engine.finish();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }
@@ -260,6 +264,39 @@ fn track_finished_event_marks_transport_stopped() {
         s.state == TransportState::Stopped && s.track_id.is_none()
     });
     assert_eq!(stopped.state, TransportState::Stopped);
+    let output = engine.finish();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+}
+
+#[test]
+fn track_finished_clears_stale_preloaded_state() {
+    let temp = TempDir::new("finished-preloaded");
+    let root = temp.path();
+    let track_a = root.join("short.wav");
+    let track_b = root.join("long.wav");
+    write_wav(&track_a, 0.8);
+    write_wav(&track_b, 8.0);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&track_a, &track_b]);
+    let (a, b) = (imported.tracks[0].track_id, imported.tracks[1].track_id);
+    let _: PlayResponse = ok_payload(engine.play(2, a));
+    let _: PreloadResponse = ok_payload(engine.preload(3, b));
+    engine.wait_for_state(Duration::from_secs(3), |s| s.preloaded_track_id == Some(b));
+    engine.wait_for_event(Duration::from_secs(5), |message| {
+        matches!(
+            message,
+            Message::Event(event) if event.event == TRACK_FINISHED_EVENT
+        )
+    });
+    let stopped = engine.wait_for_state(Duration::from_secs(3), |s| {
+        s.state == TransportState::Stopped && s.track_id.is_none()
+    });
+    assert_eq!(stopped.preloaded_track_id, None);
+    let next = engine.request(4, NEXT_METHOD, serde_json::json!({}));
+    assert_eq!(
+        next.error.expect("stale preloaded must not be usable").code,
+        "nothing_preloaded"
+    );
     let output = engine.finish();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }

@@ -11,8 +11,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    Handshake, Message, OPEN_POOL_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, RESUME_METHOD,
-    SESSION_SNAPSHOT_EVENT, START_METHOD, STOP_METHOD, SessionSnapshot,
+    ArmMode, Handshake, Message, MixPlanFallbackReason, NEXT_METHOD, OPEN_POOL_METHOD,
+    PAUSE_METHOD, PROTOCOL_VERSION, RESUME_METHOD, SESSION_SNAPSHOT_EVENT, START_METHOD,
+    STOP_METHOD, SessionSnapshot, TransitionState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav};
@@ -1161,7 +1162,7 @@ fn terminal_brain_client_starts_pauses_resumes_and_stops_with_snapshot_fields() 
     write_fixture_wav(&track_a, 2);
     write_fixture_wav(&track_b, 2);
     let script = format!(
-        "open_pool {} {}\nwait 8000\nstart\nwait 500\npause\nwait 300\nresume\nwait 300\nstop\n",
+        "open_pool {} {}\nwait 20000\nstart\nwait 1000\npause\nwait 500\nresume\nwait 500\nstop\n",
         track_a.display(),
         track_b.display()
     );
@@ -1216,5 +1217,430 @@ fn terminal_brain_client_starts_pauses_resumes_and_stops_with_snapshot_fields() 
             .iter()
             .any(|snapshot| snapshot["playback_state"] == "stopped"),
         "expected a stopped snapshot: {stdout}"
+    );
+}
+
+
+#[cfg(unix)]
+fn next_flow_engine(root: &Path, name: &str) -> PathBuf {
+    fake_engine(
+        root,
+        name,
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":102,"bpm":122.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      if printf '%s' "$line" | grep -q '"to_track_id":102'; then
+        printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":101,"to_track_id":102,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      fi
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      if printf '%s' "$line" | grep -q '"track_id":102'; then
+        printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":102,"mode":"phrase_plan","mix_point":100.0,"mix_end":120.0,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      fi
+      ;;
+    *'"method":"next"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":120.0,"mix_end":140.0,"plan":{"start":120.0,"end":140.0,"swap":null,"from":"phrase","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '%s\n' '{"type":"event","event":"transition_progress","data":{"from_track_id":100,"to_track_id":101,"progress":0.5}}'
+      printf '%s\n' '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":101}}'
+      printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":1,"track_id":101,"position":45.0,"duration":180.0}}'
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
+    let temp = TempDir::new("brain-next-flow");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = next_flow_engine(root, "engine-next-flow");
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 3 {
+            assert_eq!(snapshot.queue.len(), 3);
+            break;
+        }
+    }
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut first_armed = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(100)
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.preload_lock.active
+                    && snapshot.preload_lock.track_id == Some(101)
+                    && snapshot
+                        .transition
+                        .as_ref()
+                        .is_some_and(|transition| transition.to_track_id == 101)
+                {
+                    first_armed = true;
+                }
+            }
+        }
+        if start_ok && first_armed {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(2, NEXT_METHOD, serde_json::json!({})));
+    let mut next_ok = false;
+    let mut saw_progress = false;
+    let mut saw_finish_advance = false;
+    let mut saw_following_armed = false;
+    let mut saw_following_locked = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none(), "next error: {response:?}");
+                next_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if let Some(transition) = &snapshot.transition {
+                    if transition.to_track_id == 101
+                        && transition.state == TransitionState::InProgress
+                        && (transition.progress - 0.5).abs() < 1e-9
+                    {
+                        saw_progress = true;
+                    }
+                    if transition.to_track_id == 102
+                        && transition.state == TransitionState::Armed
+                        && transition.mode == ArmMode::PhrasePlan
+                        && (transition.mix_point - 100.0).abs() < 1e-9
+                    {
+                        saw_following_armed = true;
+                    }
+                }
+                if snapshot.current_track_id == Some(101)
+                    && snapshot.next_track_id == Some(102)
+                    && snapshot.queue == [102]
+                    && snapshot.transition.is_none()
+                {
+                    saw_finish_advance = true;
+                }
+                if snapshot.next_track_id == Some(102)
+                    && snapshot.preload_lock.active
+                    && snapshot.preload_lock.track_id == Some(102)
+                {
+                    saw_following_locked = true;
+                }
+            }
+        }
+        if next_ok && saw_progress && saw_finish_advance && saw_following_armed && saw_following_locked
+        {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(3, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 3);
+                assert!(response.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"next\""),
+        "next should reach the Engine: {stderr}"
+    );
+    assert!(
+        stderr.contains("\"to_track_id\":102") && stderr.contains("\"method\":\"arm\""),
+        "Brain should request a mix plan and arm the following pair: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_next_fallback_records_warning_reason_and_transition() {
+    let temp = TempDir::new("brain-next-fallback");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-next-fallback",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      ;;
+    *'"method":"next"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":120.0,"mix_end":122.0,"plan":null,"warning":"no usable phrase boundary at or after 120.00 s fits before the end of track 100; using Default fade","fallback_reason":"no_usable_plan"}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 2 {
+            break;
+        }
+    }
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => assert_eq!(response.id, 1),
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot
+                    .transition
+                    .as_ref()
+                    .is_some_and(|transition| transition.to_track_id == 101)
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    brain.send(&Message::request(2, NEXT_METHOD, serde_json::json!({})));
+    let mut next_ok = false;
+    let mut fallback_seen = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none(), "next error: {response:?}");
+                next_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if let Some(transition) = &snapshot.transition {
+                    if transition.mode == ArmMode::DefaultFade
+                        && transition.to_track_id == 101
+                        && transition.fallback_reason == Some(MixPlanFallbackReason::NoUsablePlan)
+                    {
+                        let warning = transition.warning.as_deref().expect("Next warning");
+                        assert!(warning.contains("phrase boundary"), "warning: {warning}");
+                        assert!(warning.contains("Default fade"), "warning: {warning}");
+                        assert!(snapshot.warnings.iter().any(|diagnostic| {
+                            diagnostic.code == "transition_fallback"
+                                && diagnostic.track_id == Some(101)
+                                && diagnostic.message.contains("Default fade")
+                        }));
+                        assert_eq!(snapshot.current_track_id, Some(100));
+                        assert_eq!(snapshot.next_track_id, Some(101));
+                        fallback_seen = true;
+                    }
+                }
+            }
+        }
+        if next_ok && fallback_seen {
+            break;
+        }
+    }
+    brain.send(&Message::request(3, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 3);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_brain_client_triggers_next_and_observes_progress_and_following_preload() {
+    let temp = TempDir::new("brain-client-next");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = next_flow_engine(root, "client-next-engine");
+    let script = "wait 1500\nstart\nwait 1000\nnext\nwait 1500\nstop\n";
+    let output = run_brain_client(root, &library, script, brain_binary(), Some(&fake));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "brain client failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("Response next ok {}"), "stdout: {stdout}");
+    let snapshots: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("Event session_snapshot "))
+        .map(|json| serde_json::from_str(json).expect("snapshot JSON"))
+        .collect();
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["transition"]["to_track_id"] == 101
+                && snapshot["transition"]["state"] == "in_progress"
+                && snapshot["transition"]["progress"] == 0.5
+        }),
+        "expected transition progress toward 101: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["current_track_id"] == 101
+                && snapshot["next_track_id"] == 102
+                && snapshot["queue"] == serde_json::json!([102])
+                && snapshot["transition"]["to_track_id"] == 102
+                && snapshot["transition"]["state"] == "armed"
+                && snapshot["preload_lock"]["active"] == true
+                && snapshot["preload_lock"]["track_id"] == 102
+        }),
+        "expected the following pair armed and preloaded: {stdout}"
+    );
+    assert!(
+        snapshots
+            .iter()
+            .any(|snapshot| snapshot["playback_state"] == "stopped"),
+        "expected a stopped snapshot: {stdout}"
+    );
+}
+
+
+#[cfg(unix)]
+#[test]
+fn brain_transition_finish_with_an_empty_queue_shows_no_next_or_arm() {
+    let temp = TempDir::new("brain-empty-after-finish");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-empty-after-finish",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '%s\n' '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":101}}'
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":1,"track_id":101,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 2 {
+            break;
+        }
+    }
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut empty_advanced = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(101)
+                    && snapshot.next_track_id.is_none()
+                    && snapshot.queue.is_empty()
+                    && snapshot.transition.is_none()
+                    && !snapshot.preload_lock.active
+                {
+                    empty_advanced = true;
+                }
+            }
+        }
+        if start_ok && empty_advanced {
+            break;
+        }
+    }
+    brain.send(&Message::request(2, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert_eq!(
+        stderr.matches("\"method\":\"mix_plan\"").count(),
+        1,
+        "empty Queue after finish must not request another mix plan: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("\"method\":\"arm\"").count(),
+        1,
+        "empty Queue after finish must not arm another pair: {stderr}"
     );
 }

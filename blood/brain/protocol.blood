@@ -360,6 +360,8 @@ pub struct ArmResponse {
     pub mix_end: f64,
     pub plan: Option<MixPlan>,
     pub warning: Option<str>,
+    @std.Json(omit_empty: true)
+    pub fallback_reason: Option<MixPlanFallbackReason> = .None,
 }
 
 @derive(std.Json, std.Eq)

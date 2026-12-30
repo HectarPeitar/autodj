@@ -239,6 +239,7 @@ test "Preload lock waits until 60 seconds before the Mix point" {
         mix_end: 192.0,
         plan: .Some(sample_plan(160.0, 192.0)),
         warning: .None,
+        fallback_reason: .None,
     })
     let armed = Session.snapshot(session)
     assert armed.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
@@ -276,6 +277,7 @@ test "Preload lock engages immediately when the Mix point is already inside the 
         mix_end: 48.0,
         plan: .Some(sample_plan(40.0, 48.0)),
         warning: .None,
+        fallback_reason: .None,
     })
     let snapshot = Session.snapshot(session)
     assert snapshot.preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
@@ -305,6 +307,7 @@ test "A missing or unusable Mix plan arms the Default fade with a warning" {
         mix_end: 180.0,
         plan: .None,
         warning: .None,
+        fallback_reason: .None,
     })
     let snapshot = Session.snapshot(session)
     match snapshot.transition {
@@ -346,6 +349,7 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
         mix_end: 34.0,
         plan: .Some(sample_plan(30.0, 34.0)),
         warning: .None,
+        fallback_reason: .None,
     })
     assert session.apply_transition_progress(protocol.TransitionProgressEvent {
         from_track_id: .Some(10u64),
@@ -388,4 +392,238 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
     assert stopped.current_track_id is .None
     assert stopped.next_track_id is .None
     assert stopped.transition is .None
+}
+
+
+test "transition finish resets position and the following pair locks by its own Mix point" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(40.0, 48.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 40.0,
+        mix_end: 48.0,
+        plan: .Some(sample_plan(40.0, 48.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
+    assert !session.update_playback_position(45.0)
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+    })
+    let advanced = Session.snapshot(session)
+    assert advanced.current_track_id == .Some(11u64)
+    assert advanced.next_track_id == .Some(12u64)
+    assert advanced.queue == [12u64]
+    assert advanced.transition is .None
+    assert advanced.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+
+    session.apply_mix_plan(.Planned {
+        from_track_id: 11u64,
+        to_track_id: 12u64,
+        plan: sample_plan(100.0, 120.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 0u64,
+        track_id: 12u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 100.0,
+        mix_end: 120.0,
+        plan: .Some(sample_plan(100.0, 120.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let armed = Session.snapshot(session)
+    assert armed.transition is .Some(_)
+    assert armed.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert !session.update_playback_position(39.9)
+    assert session.update_playback_position(40.0)
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: true, track_id: .Some(12u64) }
+}
+
+test "Re-arming a transition clears the old Preload lock before applying its window" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 40.0,
+        mix_end: 48.0,
+        plan: .Some(sample_plan(40.0, 48.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 160.0,
+        mix_end: 192.0,
+        plan: .Some(sample_plan(160.0, 192.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let rearmed = Session.snapshot(session)
+    assert rearmed.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert !session.update_playback_position(99.9)
+    assert session.update_playback_position(100.0)
+    assert Session.snapshot(session).preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
+}
+
+test "Next fallback keeps the Engine fallback reason and records the warning" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    session.apply_mix_plan(.Fallback {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        reason: protocol.MixPlanFallbackReason.NoUsablePlan,
+        message: "stale fallback message",
+    })
+    session.clear_start_pending()
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 12.0,
+        mix_end: 14.0,
+        plan: .None,
+        warning: .Some("track 10 has not been analysed; using Default fade"),
+        fallback_reason: .Some(protocol.MixPlanFallbackReason.MissingFeatures),
+    })
+    let snapshot = Session.snapshot(session)
+    assert snapshot.next_track_id == .Some(11u64)
+    match snapshot.transition {
+        .Some(transition) => {
+            assert transition.mode == protocol.ArmMode.DefaultFade
+            assert transition.fallback_reason == .Some(protocol.MixPlanFallbackReason.MissingFeatures)
+            match transition.warning {
+                .Some(text) => assert text.contains("not been analysed") && text.contains("Default fade"),
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let index = snapshot.warnings.find_index { item => item.code == "transition_fallback" }
+    match index {
+        .Some(i) => {
+            assert snapshot.warnings[i].track_id == .Some(11u64)
+            assert snapshot.warnings[i].message.contains("Default fade")
+        },
+        .None => assert false,
+    }
+}
+
+test "transition finish empties the Queue and track finished clears stale now and next" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(40.0, 48.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 40.0,
+        mix_end: 48.0,
+        plan: .Some(sample_plan(40.0, 48.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+    })
+    let advanced = Session.snapshot(session)
+    assert advanced.current_track_id == .Some(11u64)
+    assert advanced.next_track_id is .None
+    assert advanced.queue.len() == 0u64
+    assert advanced.transition is .None
+    assert advanced.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+
+    assert session.apply_track_finished(protocol.TrackFinishedEvent {
+        deck: 1u64,
+        track_id: 11u64,
+        position: 180.0,
+        duration: 180.0,
+    })
+    let stopped = Session.snapshot(session)
+    assert stopped.playback_state == protocol.TransportState.Stopped
+    assert stopped.current_track_id is .None
+    assert stopped.next_track_id is .None
+    assert stopped.transition is .None
+    assert stopped.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert !session.apply_track_finished(protocol.TrackFinishedEvent {
+        deck: 0u64,
+        track_id: 10u64,
+        position: 180.0,
+        duration: 180.0,
+    })
+}
+
+test "audio_error records the error and clears stale stopped playback state" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_audio_error("audio output lost")
+    let snapshot = Session.snapshot(session)
+    assert snapshot.playback_state == protocol.TransportState.Stopped
+    assert snapshot.current_track_id is .None
+    assert snapshot.next_track_id is .None
+    assert snapshot.transition is .None
+    assert snapshot.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert snapshot.errors.len() == 1u64
+    assert snapshot.errors[0u64].code == "audio_error"
+    assert snapshot.errors[0u64].message == "audio output lost"
+}
+
+test "audio_error during playback keeps the active pair" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 178.0,
+        mix_end: 180.0,
+        plan: .None,
+        warning: .Some("no Mix plan is available; using Default fade"),
+        fallback_reason: .Some(protocol.MixPlanFallbackReason.NoUsablePlan),
+    })
+    session.apply_audio_error("Deck 2 refused the load")
+    let snapshot = Session.snapshot(session)
+    assert snapshot.playback_state == protocol.TransportState.Playing
+    assert snapshot.current_track_id == .Some(10u64)
+    assert snapshot.next_track_id == .Some(11u64)
+    assert snapshot.errors.len() == 1u64
+    assert snapshot.errors[0u64].code == "audio_error"
 }
