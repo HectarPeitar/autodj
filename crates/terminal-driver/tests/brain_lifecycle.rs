@@ -359,7 +359,8 @@ fn brain_rejects_mismatched_engine_protocol_version_naming_both_versions() {
     let fake = fake_engine(
         root,
         "engine-mismatch",
-        r#"printf '%s\n' '{"type":"handshake","protocol_version":2,"sender":{"name":"autodj-engine-sidecar","version":"9.9.9"}}'"#,
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":2,"sender":{"name":"autodj-engine-sidecar","version":"9.9.9"}}'"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     match brain.read_message() {
@@ -430,7 +431,8 @@ fn brain_treats_malformed_engine_message_as_fatal_and_logs_offending_line() {
     let fake = fake_engine(
         root,
         "engine-malformed",
-        r#"printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
 printf '%s\n' '{not json'"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
@@ -473,7 +475,8 @@ fn closed_engine_link_ends_brain() {
     let fake = fake_engine(
         root,
         "engine-eof",
-        r#"printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'"#,
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
@@ -553,8 +556,8 @@ fn brain_handles_engine_events_before_matching_response() {
     let fake = fake_engine(
         root,
         "engine-event",
-        r#"printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
-read handshake
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
 read line
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 printf '%s\n' '{"type":"event","event":"audio_error","data":{"message":"interleaved"}}'
