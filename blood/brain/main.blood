@@ -806,10 +806,7 @@ fn handle_engine_response(
         },
         .StartMixPlan => {
             if error is .Some(err) {
-                let warnings = session.apply_mix_plan_error(err.code, err.message)
-                for warning in warnings {
-                    logs.warning(warning.code, warning.message, warning.track_id)
-                }
+                log_mix_plan_error(mut logs, mut session, err.code, err.message)
                 match session.current_track_id {
                     .Some(current) => send_play_request(
                         mut logs,
@@ -945,10 +942,7 @@ fn handle_engine_response(
         },
         .AdvanceMixPlan => {
             if error is .Some(err) {
-                let warnings = session.apply_mix_plan_error(err.code, err.message)
-                for warning in warnings {
-                    logs.warning(warning.code, warning.message, warning.track_id)
-                }
+                log_mix_plan_error(mut logs, mut session, err.code, err.message)
                 if session.next_track_id is .Some(_) {
                     send_arm_request(
                         mut logs,
@@ -1859,6 +1853,18 @@ fn decide_playback_continuation(
         }
     }
     ContinuationDecision { start: start, planned_stop: planned_stop }
+}
+
+fn log_mix_plan_error(
+    mut logs: SessionLog,
+    mut session: Session,
+    code: str,
+    message: str,
+) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    let warnings = session.apply_mix_plan_error(code, message)
+    for warning in warnings {
+        logs.warning(warning.code, warning.message, warning.track_id)
+    }
 }
 
 fn log_ordering(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {

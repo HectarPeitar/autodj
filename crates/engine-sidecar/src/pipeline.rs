@@ -247,6 +247,7 @@ fn features_from(track: &Track, analysis: &Analysis) -> TrackFeatures {
 }
 
 /// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
+/// Mirrors `blood/brain/protocol.blood` `normalize_artist`; keep both rules aligned.
 fn artist_identity(artist: &str) -> Option<String> {
     let trimmed = artist.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())

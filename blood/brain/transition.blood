@@ -19,8 +19,6 @@ pub struct PendingTransition {
 
 pub struct ArmedTransition {
     pub status: autodj.brain.protocol.TransitionStatus,
-    pub fallback_reason: Option<autodj.brain.protocol.MixPlanFallbackReason>,
-    pub warning: Option<str>,
     pub warnings: Vec<autodj.brain.protocol.Diagnostic>,
     pub clear_missing_analysis: Option<u64>,
 }
@@ -171,8 +169,6 @@ pub fn decide_arm(
     }
     ArmedTransition {
         status: status,
-        fallback_reason: fallback_reason,
-        warning: warning,
         warnings: warnings,
         clear_missing_analysis: clear_missing_analysis,
     }

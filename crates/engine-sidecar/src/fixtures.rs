@@ -9,6 +9,7 @@ use opendj_engine::beats::BeatGrid;
 use opendj_engine::key::{Key, Mixing};
 use opendj_engine::mix_order::{self, Order};
 use opendj_engine::track::{LibraryInfo, Marker, MarkerKind, Source, Track};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const FORMAT_VERSION: u32 = 1;
@@ -180,32 +181,47 @@ pub fn write_fixture<T: Serialize>(path: &Path, fixture: &T) -> Result<(), Strin
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn load_ordering(path: &Path) -> Result<OrderingFixture, String> {
+trait VersionedFixture {
+    fn format_version(&self) -> u32;
+}
+
+impl VersionedFixture for OrderingFixture {
+    fn format_version(&self) -> u32 {
+        self.format_version
+    }
+}
+
+impl VersionedFixture for EnergyAwareFixture {
+    fn format_version(&self) -> u32 {
+        self.format_version
+    }
+}
+
+impl VersionedFixture for PlansFixture {
+    fn format_version(&self) -> u32 {
+        self.format_version
+    }
+}
+
+fn load_fixture<T: DeserializeOwned + VersionedFixture>(path: &Path) -> Result<T, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let fixture: OrderingFixture =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if fixture.format_version != FORMAT_VERSION {
+    let fixture: T = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if fixture.format_version() != FORMAT_VERSION {
         return Err(format!(
             "{}: unsupported format version {}",
             path.display(),
-            fixture.format_version
+            fixture.format_version()
         ));
     }
     Ok(fixture)
 }
 
+pub fn load_ordering(path: &Path) -> Result<OrderingFixture, String> {
+    load_fixture(path)
+}
+
 pub fn load_energy_aware(path: &Path) -> Result<EnergyAwareFixture, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let fixture: EnergyAwareFixture =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if fixture.format_version != FORMAT_VERSION {
-        return Err(format!(
-            "{}: unsupported format version {}",
-            path.display(),
-            fixture.format_version
-        ));
-    }
-    Ok(fixture)
+    load_fixture(path)
 }
 
 fn parse_order(name: &str) -> Result<Order, String> {
@@ -313,17 +329,7 @@ impl From<automix_phrases::Plan> for FixturePlan {
 }
 
 pub fn load_plans(path: &Path) -> Result<PlansFixture, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let fixture: PlansFixture =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if fixture.format_version != FORMAT_VERSION {
-        return Err(format!(
-            "{}: unsupported format version {}",
-            path.display(),
-            fixture.format_version
-        ));
-    }
-    Ok(fixture)
+    load_fixture(path)
 }
 
 fn find_track<'a>(tracks: &'a [FixtureTrack], id: &str) -> Result<&'a FixtureTrack, String> {

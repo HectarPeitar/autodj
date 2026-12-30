@@ -78,10 +78,10 @@ test "Energy aware shapes the Pool along warm-up build peak and cool-down" {
     let ordered = energy_aware(items, .None, Mixing.Harmonic)
     assert ordered.order.len() == 10u64
     assert ordered.placements.len() == 10u64
-    assert ordered.placements[0u64].phase == "warm_up"
-    assert ordered.placements[9u64].phase == "cool_down"
-    assert ordered.placements.find_index { p => p.phase == "build" } is .Some(_)
-    assert ordered.placements.find_index { p => p.phase == "peak" } is .Some(_)
+    assert ordered.placements[0u64].phase == ArcPhase.WarmUp
+    assert ordered.placements[9u64].phase == ArcPhase.CoolDown
+    assert ordered.placements.find_index { p => p.phase == ArcPhase.Build } is .Some(_)
+    assert ordered.placements.find_index { p => p.phase == ArcPhase.Peak } is .Some(_)
     let energies = std.Vec.new<u8>()
     for placement in ordered.placements {
         let deviation = std.f64.abs(placement.energy_rating.unwrap_or(5u8).to_f64() - placement.target_energy)
@@ -143,6 +143,32 @@ test "Energy aware long runs use waves instead of one monotone ramp" {
     assert short_peaks == 1u64
     assert long_peaks >= 2u64
     assert long_run.notes.find_index { note => note.contains("wave") } is .Some(_)
+}
+
+test "Energy aware planned set length reshapes the arc on long Pools" {
+    let items = std.Vec.new<Item>()
+    let id = 1u64
+    for energy in [3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 7u8, 5u8, 3u8, 6u8, 8u8] {
+        items.push(Item {
+            track_id: id,
+            bpm: 120.0 + id.to_f64(),
+            key: .Some(CamelotKey { number: 8u8, minor: true }),
+            energy: .Some(energy),
+        })
+        id += 1u64
+    }
+    let open_run = energy_aware(items, .None, Mixing.Harmonic)
+    let planned_run = energy_aware(items, .Some(3600.0), Mixing.Harmonic)
+    assert open_run.order.len() == 12u64
+    assert planned_run.order.len() == 12u64
+    let differing_targets = 0u64
+    for i in 0..12u64 {
+        if open_run.placements[i].target_energy != planned_run.placements[i].target_energy {
+            differing_targets += 1u64
+        }
+    }
+    assert differing_targets > 0u64
+    assert planned_run.notes.find_index { note => note.contains("planned length") } is .Some(_)
 }
 
 test "Energy aware balances key and tempo when energy is smooth and narrow" {
@@ -235,8 +261,8 @@ test "Energy aware never places the same artist back-to-back while another artis
     let ordered = energy_aware(items, .None, Mixing.Harmonic)
     assert ordered.order == [0u64, 2u64, 1u64]
     for position in 1..ordered.order.len() {
-        let previous = items[ordered.order[position - 1u64]].artist_identity()
-        let current = items[ordered.order[position]].artist_identity()
+        let previous = autodj.brain.protocol.normalize_artist(items[ordered.order[position - 1u64]].artist)
+        let current = autodj.brain.protocol.normalize_artist(items[ordered.order[position]].artist)
         assert previous is .None || current is .None || previous != current
     }
 }
@@ -258,6 +284,45 @@ test "Energy aware logs a forced same-artist repeat when no alternative artist r
             assert repeated.terms[index].detail.contains("forced repeat")
         },
         .None => assert false,
+    }
+}
+
+test "Energy aware uses lookahead to avoid an avoidable same-artist repeat after history" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(4u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 121.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(4u8), artist: .Some("artist-a") },
+        Item { track_id: 3u64, bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(5u8), artist: .Some("artist-b") },
+        Item { track_id: 4u64, bpm: 123.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-c") },
+    ]
+    let ordered = energy_aware_with_history(items, .None, Mixing.Harmonic, [.Some("artist-a")])
+    assert ordered.order.len() == 4u64
+    let previous_artist: Option<str> = .Some("artist-a")
+    for position in 0..ordered.order.len() {
+        let current = items[ordered.order[position]].artist
+        let adjacent = if position == 0u64 {
+            autodj.brain.protocol.artist_names_match(previous_artist, current)
+        } else {
+            autodj.brain.protocol.artist_names_match(items[ordered.order[position - 1u64]].artist, current)
+        }
+        assert !adjacent
+    }
+    for placement in ordered.placements {
+        assert placement.notes.find_index { note => note.contains("no alternative in the Pool") } is .None
+    }
+}
+
+test "Energy aware does not claim no alternative when an alternative exists in the Pool" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(4u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 121.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(4u8), artist: .Some("artist-a") },
+        Item { track_id: 3u64, bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-b") },
+    ]
+    let ordered = energy_aware_with_history(items, .None, Mixing.Harmonic, [.Some("artist-a")])
+    assert ordered.order.len() == 3u64
+    let forced = ordered.placements.find_index { placement => placement.notes.find_index { note => note.contains("same artist repeat forced") } is .Some(_) }
+    assert forced is .Some(_)
+    for placement in ordered.placements {
+        assert placement.notes.find_index { note => note.contains("no alternative in the Pool") } is .None
     }
 }
 
@@ -435,7 +500,7 @@ fn order_metrics(
         let target = arc.0
         let effective: f64 = match current.energy {
             .Some(energy) => energy.to_f64(),
-            .None => 5.0,
+            .None => MISSING_ENERGY_FALLBACK,
         }
         arc_sum += std.f64.abs(effective - target)
         if pos > 0u64 {
@@ -448,15 +513,15 @@ fn order_metrics(
             }
             match (previous.key, current.key) {
                 (.Some(a), .Some(b)) => key_sum += key_steps(a, b, mixing).to_f64(),
-                _ => key_sum += 4.0,
+                _ => key_sum += KEY_MISSING_COST,
             }
             match bpm_jump(previous.bpm, current.bpm) {
-                .Some(jump) => tempo_sum += std.num.min(std.f64.abs(jump) / 6.0, 5.0),
-                .None => tempo_sum += 3.0,
+                .Some(jump) => tempo_sum += tempo_jump_value(jump),
+                .None => tempo_sum += TEMPO_MISSING_COST,
             }
             if autodj.brain.protocol.artist_names_match(
-                previous.artist_identity(),
-                current.artist_identity(),
+                autodj.brain.protocol.normalize_artist(previous.artist),
+                autodj.brain.protocol.normalize_artist(current.artist),
             ) {
                 artist_repeats += 1u64
             }
@@ -553,6 +618,130 @@ priv fn decision_features(
     }
 }
 
+test "plan_queue fills unpinned slots without avoidable same-artist adjacency" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(20u64, 120.0, .Some(6u8), .Some("artist-b")),
+        decision_features(21u64, 121.0, .Some(6u8), .Some("artist-a")),
+        decision_features(22u64, 122.0, .Some(6u8), .Some("artist-c")),
+        decision_features(23u64, 123.0, .Some(6u8), .Some("artist-a")),
+    ]
+    let result = plan_queue(features, OrderInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        tracks: [20u64, 21u64, 22u64, 23u64],
+        history: [],
+        pins: [0u64],
+        old_queue: [22u64, 20u64, 21u64, 23u64],
+        pin_active_head: false,
+    })
+    assert result.queue[0u64] == 22u64
+    assert result.pins == [0u64]
+    for position in 1..result.queue.len() {
+        let previous = features.find_index { item => item.track_id == result.queue[position - 1u64] }
+        let current = features.find_index { item => item.track_id == result.queue[position] }
+        match (previous, current) {
+            (.Some(left), .Some(right)) => assert !autodj.brain.protocol.artist_names_match(features[left].artist, features[right].artist),
+            _ => assert false,
+        }
+    }
+}
+
+test "reorder_artist_safe avoids an avoidable same-artist adjacency" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(20u64, 120.0, .Some(6u8), .Some("artist-b")),
+        decision_features(21u64, 121.0, .Some(6u8), .Some("artist-a")),
+        decision_features(22u64, 122.0, .Some(6u8), .Some("artist-a")),
+    ]
+    let ordered = reorder_artist_safe(features, [20u64, 21u64, 22u64])
+    assert ordered.len() == 3u64
+    for position in 1..ordered.len() {
+        let previous = features.find_index { item => item.track_id == ordered[position - 1u64] }
+        let current = features.find_index { item => item.track_id == ordered[position] }
+        match (previous, current) {
+            (.Some(left), .Some(right)) => assert !autodj.brain.protocol.artist_names_match(features[left].artist, features[right].artist),
+            _ => assert false,
+        }
+    }
+}
+
+test "fresh_pass_order reorders when no rotation is artist safe" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(4u8), .Some("artist-a")),
+        decision_features(11u64, 120.0, .Some(4u8), .Some("artist-a")),
+        decision_features(12u64, 120.0, .Some(4u8), .Some("artist-a")),
+        decision_features(13u64, 120.0, .Some(3u8), .Some("artist-b")),
+        decision_features(14u64, 120.0, .Some(5u8), .Some("artist-c")),
+    ]
+    let rotated = fresh_pass_order(features, OrderInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        tracks: [10u64, 11u64, 12u64, 13u64, 14u64],
+        history: [],
+        previous_track_id: .None,
+        pass_number: 1u64,
+        pins: [],
+        old_queue: [],
+    })
+    assert rotated.queue.len() == 5u64
+    for position in 1..rotated.queue.len() {
+        let previous = features.find_index { item => item.track_id == rotated.queue[position - 1u64] }
+        let current = features.find_index { item => item.track_id == rotated.queue[position] }
+        match (previous, current) {
+            (.Some(left), .Some(right)) => assert !autodj.brain.protocol.artist_names_match(features[left].artist, features[right].artist),
+            _ => assert false,
+        }
+    }
+    assert rotated.placements.len() == rotated.queue.len()
+    for position in 0..rotated.placements.len() {
+        assert rotated.placements[position].track_id == rotated.queue[position]
+        assert rotated.placements[position].position == position
+    }
+}
+
+test "explain_queue recomputes phase target and terms for the final Pinned Queue" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(2u8), .None),
+        decision_features(11u64, 121.0, .Some(8u8), .None),
+        decision_features(12u64, 122.0, .Some(4u8), .None),
+        decision_features(13u64, 123.0, .Some(6u8), .None),
+    ]
+    let result = plan_queue(features, OrderInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        tracks: [10u64, 11u64, 12u64, 13u64],
+        history: [],
+        pins: [0u64],
+        old_queue: [11u64, 10u64, 12u64, 13u64],
+        pin_active_head: false,
+    })
+    assert result.queue[0u64] == 11u64
+    let explained = explain_queue(features, ExplanationInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        queue: result.queue.clone(),
+        pins: result.pins.clone(),
+    })
+    assert explained.len() == 4u64
+    for position in 0..explained.len() {
+        assert explained[position].track_id == result.queue[position]
+        assert explained[position].position == position
+    }
+    let expected = arc_for_position(0u64, 4u64, .None)
+    assert explained[0u64].phase == expected.1
+    assert explained[0u64].target_energy == expected.0
+    let previous_energy = feature_energy(features, result.queue[0u64])
+    let current_energy = feature_energy(features, result.queue[1u64])
+    match (previous_energy, current_energy) {
+        (.Some(before), .Some(after)) => {
+            let jump = explained[1u64].terms.find_index { term => term.name == "energy_jump" }
+            match jump {
+                .Some(index) => assert explained[1u64].terms[index].detail.contains("energy jump ${before} -> ${after}"),
+                .None => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
 test "plan_queue orders Smooth flow purely over features Pins and explanations" {
     let features: Vec<autodj.brain.protocol.TrackFeatures> = [
         decision_features(10u64, 120.0, .Some(6u8), .None),
@@ -560,10 +749,10 @@ test "plan_queue orders Smooth flow purely over features Pins and explanations" 
         decision_features(12u64, 121.0, .Some(6u8), .None),
         decision_features(13u64, 139.0, .Some(6u8), .None),
     ]
-    let result = plan_queue(features, QueueInput {
+    let result = plan_queue(features, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.SmoothFlow,
         planned_length_seconds: .None,
-        candidates: [10u64, 11u64, 12u64, 13u64],
+        tracks: [10u64, 11u64, 12u64, 13u64],
         history: [],
         pins: [0u64],
         old_queue: [13u64, 10u64, 11u64, 12u64],
@@ -573,9 +762,9 @@ test "plan_queue orders Smooth flow purely over features Pins and explanations" 
     assert result.pins == [0u64]
     assert result.placements.is_empty()
     assert result.notes.is_empty()
-    let explained = explain_queue(features, autodj.brain.protocol.OrderMode.SmoothFlow, result.queue, result.pins, false, result.placements)
+    let explained = explain_queue(features, ExplanationInput { order_mode: autodj.brain.protocol.OrderMode.SmoothFlow, queue: result.queue, pins: result.pins, preserved_head: false })
     assert explained.len() == 4u64
-    assert explained[0u64].phase == "smooth_flow"
+    assert explained[0u64].phase == ArcPhase.SmoothFlow
     assert explained[0u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
 }
 
@@ -585,10 +774,10 @@ test "plan_queue is a pure Energy aware decision over features history Pins and 
         decision_features(11u64, 121.0, .Some(6u8), .Some("artist-b")),
         decision_features(12u64, 122.0, .Some(9u8), .Some("artist-c")),
     ]
-    let plain = plan_queue(features, QueueInput {
+    let plain = plan_queue(features, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
         planned_length_seconds: .None,
-        candidates: [10u64, 11u64, 12u64],
+        tracks: [10u64, 11u64, 12u64],
         history: [],
         pins: [],
         old_queue: [],
@@ -597,17 +786,17 @@ test "plan_queue is a pure Energy aware decision over features history Pins and 
     assert plain.queue == [10u64, 11u64, 12u64]
     assert plain.pins.is_empty()
     assert plain.placements.len() == 3u64
-    assert plain.placements[2u64].phase == "cool_down"
+    assert plain.placements[2u64].phase == ArcPhase.CoolDown
     assert plain.placements[0u64].terms.find_index { term => term.name == "energy_arc" } is .Some(_)
 
     let same_energy: Vec<autodj.brain.protocol.TrackFeatures> = [
         decision_features(10u64, 120.0, .Some(3u8), .Some("artist-a")),
         decision_features(11u64, 121.0, .Some(3u8), .Some("artist-b")),
     ]
-    let avoided = plan_queue(same_energy, QueueInput {
+    let avoided = plan_queue(same_energy, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
         planned_length_seconds: .None,
-        candidates: [10u64, 11u64],
+        tracks: [10u64, 11u64],
         history: [.Some("artist-a")],
         pins: [],
         old_queue: [],
@@ -615,10 +804,10 @@ test "plan_queue is a pure Energy aware decision over features history Pins and 
     })
     assert avoided.queue == [11u64, 10u64]
 
-    let pinned = plan_queue(features, QueueInput {
+    let pinned = plan_queue(features, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
         planned_length_seconds: .Some(3600.0),
-        candidates: [10u64, 11u64, 12u64],
+        tracks: [10u64, 11u64, 12u64],
         history: [],
         pins: [0u64],
         old_queue: [12u64, 10u64, 11u64],
@@ -635,24 +824,24 @@ test "fresh_pass_order is pure over features history and pass rotation" {
         decision_features(11u64, 121.0, .Some(6u8), .Some("artist-b")),
         decision_features(12u64, 122.0, .Some(6u8), .Some("artist-a")),
     ]
-    let rotated = fresh_pass_order(features, FreshPassInput {
+    let rotated = fresh_pass_order(features, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
         planned_length_seconds: .None,
-        pool: [10u64, 11u64, 12u64],
+        tracks: [10u64, 11u64, 12u64],
         history: [],
-        last_played: .None,
+        previous_track_id: .None,
         pass_number: 2u64,
         pins: [],
         old_queue: [],
     })
     assert rotated.queue == [10u64, 11u64, 12u64]
     assert rotated.placements.len() == 3u64
-    let fresh = plan_start_fresh_pass(features, FreshPassInput {
+    let fresh = plan_start_fresh_pass(features, OrderInput {
         order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
         planned_length_seconds: .None,
-        pool: [10u64, 11u64, 12u64],
+        tracks: [10u64, 11u64, 12u64],
         history: [],
-        last_played: .Some(10u64),
+        previous_track_id: .Some(10u64),
         pass_number: 2u64,
         pins: [1u64],
         old_queue: [11u64, 12u64],

@@ -121,8 +121,8 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
     assert planned.status.to_track_id == 11u64
     assert planned.status.state == autodj.brain.protocol.TransitionState.Armed
     assert planned.status.mode == autodj.brain.protocol.ArmMode.PhrasePlan
-    assert planned.fallback_reason is .None
-    assert planned.warning is .None
+    assert planned.status.fallback_reason is .None
+    assert planned.status.warning is .None
     assert planned.warnings.is_empty()
     assert planned.clear_missing_analysis == .Some(11u64)
     let request = arm_request(.Some(11u64), .Some(plan.clone()))
@@ -149,8 +149,8 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
             fallback_reason: .None,
         },
     )
-    assert fade.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
-    assert fade.warning == .Some("no phrase mix fits; using Default fade")
+    assert fade.status.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+    assert fade.status.warning == .Some("no phrase mix fits; using Default fade")
     assert fade.status.warning == .Some("no phrase mix fits; using Default fade")
     assert fade.warnings.len() == 1u64
     assert fade.warnings[0u64].code == "transition_fallback"
@@ -172,8 +172,8 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
             fallback_reason: .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures),
         },
     )
-    assert missing.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures)
-    assert missing.warning == .Some("track 11 has not been analysed; using Default fade")
+    assert missing.status.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures)
+    assert missing.status.warning == .Some("track 11 has not been analysed; using Default fade")
     assert missing.warnings.len() == 2u64
     assert missing.warnings[0u64].code == "transition_fallback"
     assert missing.warnings[1u64].code == "missing_analysis"
