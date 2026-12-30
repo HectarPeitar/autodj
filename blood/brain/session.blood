@@ -32,6 +32,9 @@ pub struct Session {
     pub log_directory: Option<str>,
     pub last_arm_plan: Option<protocol.MixPlan>,
     pub last_audio_error: Option<str>,
+    pub last_ordering: Vec<ordering.Placement>,
+    pub last_ordering_notes: Vec<str>,
+    pub head_preserved: bool,
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -73,9 +76,8 @@ pub struct StartRejected {
 }
 
 pub fn Session.new() -> Session {
-    // Smooth flow is the interim default until Energy aware arrives in Phase 3.
     Session {
-        order_mode: .SmoothFlow,
+        order_mode: .EnergyAware,
         pool: [],
         queue: [],
         pins: [],
@@ -102,6 +104,9 @@ pub fn Session.new() -> Session {
         log_directory: .None,
         last_arm_plan: .None,
         last_audio_error: .None,
+        last_ordering: [],
+        last_ordering_notes: [],
+        head_preserved: false,
     }
 }
 
@@ -214,28 +219,6 @@ fn pins_after_removal(pins: Vec<u64>, removed: u64) -> Vec<u64> {
     kept
 }
 
-fn add_pin_sorted(pins: Vec<u64>, pin: u64) -> Vec<u64> {
-    let out = std.Vec.new<u64>()
-    if (pins.find_index { item => item == pin }).is_some() {
-        for existing in pins {
-            out.push(existing)
-        }
-        return out
-    }
-    let inserted = false
-    for existing in pins {
-        if !inserted && existing > pin {
-            out.push(pin)
-            inserted = true
-        }
-        out.push(existing)
-    }
-    if !inserted {
-        out.push(pin)
-    }
-    out
-}
-
 fn pins_after_insert(pins: Vec<u64>, position: u64) -> Vec<u64> {
     let shifted = std.Vec.new<u64>()
     for pin in pins {
@@ -245,7 +228,7 @@ fn pins_after_insert(pins: Vec<u64>, position: u64) -> Vec<u64> {
             shifted.push(pin)
         }
     }
-    add_pin_sorted(shifted, position)
+    ordering.add_pin_sorted(shifted, position)
 }
 
 fn pins_after_move(pins: Vec<u64>, from_position: u64, to_position: u64) -> Vec<u64> {
@@ -253,7 +236,7 @@ fn pins_after_move(pins: Vec<u64>, from_position: u64, to_position: u64) -> Vec<
     for pin in pins {
         mapped.push(map_pin_move(pin, from_position, to_position))
     }
-    add_pin_sorted(mapped, to_position)
+    ordering.add_pin_sorted(mapped, to_position)
 }
 
 fn Session.clear_track_warning(mut s: Session, code: str, track_id: u64) -> () {
@@ -339,110 +322,46 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
 @derive(std.Show, Copy)
 pub struct UnsupportedOrderMode {}
 
-fn Session.ordered_tracks(s: Session, candidates: Vec<u64>) -> Vec<u64> {
-    let count = candidates.len()
-    let items = std.Vec.new<ordering.Item>()
-    let i = 0u64
-    while i < count {
-        let track_id = candidates[i]
-        let index = s.track_features.find_index { item => item.track_id == track_id }
-        if index is .Some(feature_index) {
-            items.push(ordering.Item.from_features(s.track_features[feature_index]))
-        } else {
-            items.push(ordering.Item.unknown())
-        }
-        i += 1u64
+fn Session.artist_history(s: Session, last_played: Option<u64>) -> Vec<Option<str>> {
+    let latest: Option<u64> = match last_played {
+        .Some(id) => .Some(id),
+        .None => s.current_track_id,
     }
-    let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
-    let queue = std.Vec.new<u64>()
-    for index in order {
-        queue.push(candidates[index])
-    }
-    queue
+    ordering.artist_history(s.track_features, s.played_tracks, latest)
 }
 
-fn apply_pins_to_order(
-    pins: Vec<u64>,
-    old_queue: Vec<u64>,
-    ordered: Vec<u64>,
-    pin_active_head: bool,
-) -> (Vec<u64>, Vec<u64>) {
-    let pinned_ids = std.Vec.new<u64>()
-    let pinned_positions = std.Vec.new<u64>()
-    let pinned_explicit = std.Vec.new<bool>()
-    let i = 0u64
-    while i < old_queue.len() {
-        let explicit = (pins.find_index { item => item == i }).is_some()
-        let implicit = pin_active_head && i == 0u64
-        if explicit || implicit {
-            let id = old_queue[i]
-            let still_present = (ordered.find_index { item => item == id }).is_some()
-            let already = (pinned_ids.find_index { item => item == id }).is_some()
-            if still_present && !already {
-                pinned_ids.push(id)
-                pinned_positions.push(i)
-                pinned_explicit.push(explicit)
-            }
-        }
-        i += 1u64
+pub fn Session.ordering_log_placements(s: Session) -> Vec<ordering.Placement> {
+    ordering.explain_queue(
+        s.track_features,
+        ordering.ExplanationInput {
+            order_mode: s.order_mode,
+            queue: s.queue.clone(),
+            history: s.artist_history(.None),
+            pins: s.pins.clone(),
+            previous_track_id: s.current_track_id,
+            planned_length_seconds: s.planned_length_seconds,
+            mixing: ordering.Mixing.Harmonic,
+            preserved_head: s.head_preserved,
+        },
+    )
+}
+
+fn Session.queue_input(s: Session, candidates: Vec<u64>) -> ordering.OrderInput {
+    ordering.OrderInput {
+        order_mode: s.order_mode,
+        planned_length_seconds: s.planned_length_seconds,
+        tracks: candidates.clone(),
+        history: s.artist_history(.None),
+        previous_track_id: s.current_track_id,
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        pin_active_head: s.current_track_id.is_some(),
+        mixing: ordering.Mixing.Harmonic,
     }
-    let remaining = std.Vec.new<u64>()
-    for id in ordered {
-        if (pinned_ids.find_index { item => item == id }).is_none() {
-            remaining.push(id)
-        }
-    }
-    let total = remaining.len() + pinned_ids.len()
-    if total == 0u64 {
-        return (std.Vec.new<u64>(), std.Vec.new<u64>())
-    }
-    let slots = std.Vec.new<Option<u64>>()
-    let s_i = 0u64
-    while s_i < total {
-        slots.push(.None)
-        s_i += 1u64
-    }
-    let new_pins = std.Vec.new<u64>()
-    let p = 0u64
-    while p < pinned_ids.len() {
-        let target = std.num.min(pinned_positions[p], total - 1u64)
-        let slot = target
-        let offset = 0u64
-        while offset < total {
-            let candidate = (target + offset) % total
-            if slots[candidate] is .None {
-                slot = candidate
-                break
-            }
-            offset += 1u64
-        }
-        slots[slot] = .Some(pinned_ids[p])
-        if pinned_explicit[p] {
-            new_pins = add_pin_sorted(new_pins, slot)
-        }
-        p += 1u64
-    }
-    let rem_index = 0u64
-    let fill = 0u64
-    while fill < total {
-        if slots[fill] is .None {
-            slots[fill] = .Some(remaining[rem_index])
-            rem_index += 1u64
-        }
-        fill += 1u64
-    }
-    let queue = std.Vec.new<u64>()
-    for slot in slots {
-        match slot {
-            .Some(id) => queue.push(id),
-            .None => (),
-        }
-    }
-    (queue, new_pins)
 }
 
 pub fn Session.replan(mut s: Session) -> () {
-    if s.order_mode != protocol.OrderMode.SmoothFlow {
+    if !s.order_mode.is_supported() {
         return
     }
     let candidates = std.Vec.new<u64>()
@@ -456,17 +375,18 @@ pub fn Session.replan(mut s: Session) -> () {
         }
         i += 1u64
     }
-    let ordered = s.ordered_tracks(candidates)
-    let old_queue = s.queue.clone()
-    let active = s.current_track_id.is_some()
-    let (queue, new_pins) = apply_pins_to_order(s.pins, old_queue, ordered, active)
-    s.pins = new_pins
-    s.queue = queue
+    let input = s.queue_input(candidates)
+    let plan = ordering.plan_queue(s.track_features, input)
+    s.last_ordering = plan.placements
+    s.last_ordering_notes = plan.notes
+    s.pins = plan.pins
+    s.queue = plan.queue
+    s.head_preserved = plan.preserved_head
     let _ = s.sync_next_and_clear_pair()
 }
 
 pub fn Session.set_order_mode(mut s: Session, mode: protocol.OrderMode) -> () fails { UnsupportedOrderMode } {
-    if mode != protocol.OrderMode.SmoothFlow {
+    if !mode.is_supported() {
         fail UnsupportedOrderMode {}
     }
     s.order_mode = mode
@@ -483,6 +403,7 @@ fn Session.insert_queue_track(mut s: Session, track_id: u64, position: u64) -> b
     }
     if inserted {
         s.pins = pins_after_insert(std.mem.take(mut s.pins), position)
+        s.head_preserved = false
         let changed = s.sync_next_and_clear_pair()
         changed
     } else {
@@ -504,11 +425,15 @@ fn Session.ensure_pooled(mut s: Session, track_id: u64) -> () {
 
 fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
+    let stored = protocol.TrackFeatures {
+        artist: protocol.normalize_artist(features.artist),
+        ..features
+    }
     let index = s.track_features.find_index { item => item.track_id == track_id }
     if index is .Some(i) {
-        s.track_features[i] = move features
+        s.track_features[i] = move stored
     } else {
-        s.track_features.push(move features)
+        s.track_features.push(move stored)
     }
 }
 
@@ -606,6 +531,7 @@ pub fn Session.move_queue_entry(
         fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
     }
     s.pins = pins_after_move(std.mem.take(mut s.pins), from_position, to_position)
+    s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }
@@ -629,6 +555,7 @@ pub fn Session.remove_queue_entry(
         fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
     }
     s.pins = pins_after_removal(std.mem.take(mut s.pins), position)
+    s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }
@@ -753,6 +680,7 @@ pub fn Session.set_planned_length(
         .None => (),
     }
     s.planned_length_seconds = planned_length_seconds
+    s.replan()
 }
 
 pub fn Session.mark_started(mut s: Session, now_seconds: f64) -> () {
@@ -772,69 +700,38 @@ pub fn Session.elapsed_seconds(s: Session, now_seconds: f64) -> f64 {
     }
 }
 
-pub fn Session.fresh_pass_order(
+priv fn Session.fresh_pass_input(
     s: Session,
     last_played: Option<u64>,
     pass_number: u64,
-) -> Vec<u64> {
-    let candidates = std.Vec.new<u64>()
-    let i = 0u64
-    while i < s.pool.len() {
-        candidates.push(s.pool[i])
-        i += 1u64
+) -> ordering.OrderInput {
+    ordering.OrderInput {
+        order_mode: s.order_mode,
+        planned_length_seconds: s.planned_length_seconds,
+        tracks: s.pool.clone(),
+        history: s.artist_history(last_played),
+        previous_track_id: last_played,
+        pass_number: pass_number,
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        mixing: ordering.Mixing.Harmonic,
     }
-    let ordered = s.ordered_tracks(candidates)
-    let count = ordered.len()
-    if count == 0u64 {
-        return ordered
-    }
-    let offset = if count > 1u64 && pass_number > 1u64 {
-        (pass_number - 1u64) % count
-    } else {
-        0u64
-    }
-    let rotated = std.Vec.new<u64>()
-    let k = 0u64
-    while k < count {
-        rotated.push(ordered[(offset + k) % count])
-        k += 1u64
-    }
-    if count > 1u64 {
-        match last_played {
-            .Some(last) => {
-                if rotated[0u64] == last {
-                    let moved = rotated[0u64]
-                    std.Vec.drop_front(mut rotated, 1u64)
-                    rotated.push(moved)
-                }
-            },
-            .None => (),
-        }
-    }
-    rotated
 }
+
 
 pub fn Session.start_fresh_pass(mut s: Session, last_played: Option<u64>) -> Option<u64> {
     let next_pass = if s.pass_number < 1u64 { 1u64 } else { s.pass_number + 1u64 }
-    let order = s.fresh_pass_order(last_played, next_pass)
-    let count = order.len()
-    let base = std.Vec.new<u64>()
-    let i = 0u64
-    while i < count {
-        let track_id = order[i]
-        let skip_current = count > 1u64 && last_played == .Some(track_id)
-        if !skip_current {
-            base.push(track_id)
-        }
-        i += 1u64
-    }
-    let old_queue = s.queue.clone()
-    let (queue, new_pins) = apply_pins_to_order(s.pins, old_queue, base, false)
-    s.queue = queue
-    s.pins = new_pins
+    let pool_len = s.pool.len()
+    let input = s.fresh_pass_input(last_played, next_pass)
+    let fresh = ordering.plan_start_fresh_pass(s.track_features, input)
+    s.last_ordering = fresh.placements
+    s.last_ordering_notes = fresh.notes
+    s.queue = fresh.queue
+    s.pins = fresh.pins
+    s.head_preserved = false
     s.played_tracks = []
     s.clear_pair_state()
-    if count > 0u64 {
+    if pool_len > 0u64 {
         s.pass_number = next_pass
         s.fresh_pass_active = true
     } else {
@@ -864,6 +761,7 @@ pub fn Session.prepare_playback_from_queue(mut s: Session) -> Option<PlaybackSta
     } else {
         s.next_track_id = .None
     }
+    s.head_preserved = false
     s.playback_state = protocol.TransportState.Stopped
     s.playback_position = 0.0
     s.clear_pair_state()
@@ -872,17 +770,19 @@ pub fn Session.prepare_playback_from_queue(mut s: Session) -> Option<PlaybackSta
 
 pub fn Session.prepare_fresh_pass_playback(mut s: Session, last_played: Option<u64>) -> Option<PlaybackStart> {
     let next_pass = if s.pass_number < 1u64 { 1u64 } else { s.pass_number + 1u64 }
-    let order = s.fresh_pass_order(last_played, next_pass)
-    let old_queue = s.queue.clone()
-    let pinned = apply_pins_to_order(s.pins, old_queue, order, false)
-    let ordered = pinned.0
-    let new_pins = pinned.1
+    let input = s.fresh_pass_input(last_played, next_pass)
+    let fresh = ordering.plan_playback_fresh_pass(s.track_features, input)
+    let ordered = fresh.queue
+    let new_pins = fresh.pins
     if ordered.len() == 0u64 {
+        s.last_ordering = fresh.placements
+        s.last_ordering_notes = fresh.notes
         s.queue = []
         s.pins = []
         s.current_track_id = .None
         s.next_track_id = .None
         s.fresh_pass_active = false
+        s.head_preserved = false
         return .None
     }
     let from_track_id = ordered[0u64]
@@ -898,6 +798,9 @@ pub fn Session.prepare_fresh_pass_playback(mut s: Session, last_played: Option<u
     } else {
         s.next_track_id = .None
     }
+    s.head_preserved = false
+    s.last_ordering = s.ordering_log_placements()
+    s.last_ordering_notes = fresh.notes
     s.played_tracks = []
     s.playback_state = protocol.TransportState.Stopped
     s.playback_position = 0.0
@@ -935,6 +838,7 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
     s.pins = pins_after_removal(std.mem.take(mut s.pins), 0u64)
     s.current_track_id = .Some(from_track_id)
     s.next_track_id = .Some(to_track_id)
+    s.head_preserved = false
     s.playback_state = protocol.TransportState.Stopped
     s.playback_position = 0.0
     s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
@@ -951,55 +855,42 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
 }
 
 pub fn Session.apply_mix_plan(mut s: Session, move response: protocol.MixPlanResponse) -> () {
-    match move response {
-        .Planned { plan, to_track_id, .. } => {
-            s.pending_plan = .Some(plan)
-            s.pending_fallback_reason = .None
-            s.pending_fallback_message = .None
-            s.clear_track_warning("missing_analysis", to_track_id)
-        },
-        .Fallback { reason, message, to_track_id, .. } => {
-            s.pending_plan = .None
-            s.pending_fallback_reason = .Some(reason)
-            if reason == protocol.MixPlanFallbackReason.MissingFeatures {
-                s.record_warning("missing_analysis", message.clone(), .Some(to_track_id))
-            }
-            s.pending_fallback_message = .Some(message)
-        },
+    let decision = transition.pending_from_mix_plan(move response)
+    s.pending_plan = decision.plan.clone()
+    s.pending_fallback_reason = decision.fallback_reason
+    s.pending_fallback_message = decision.fallback_message.clone()
+    match decision.clear_missing_analysis {
+        .Some(track_id) => s.clear_track_warning("missing_analysis", track_id),
+        .None => (),
+    }
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
     }
 }
 
-pub fn Session.apply_mix_plan_error(mut s: Session, code: str, message: str) -> () {
-    let to_track_id = s.next_track_id
-    let warning = "${message}; using Default fade"
-    s.pending_plan = .None
-    s.pending_fallback_reason = .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
-    s.pending_fallback_message = .Some(warning)
-    s.record_warning("mix_plan_error", "${code}: ${message}", to_track_id)
+pub fn Session.apply_mix_plan_error(
+    mut s: Session,
+    code: str,
+    message: str,
+) -> Vec<protocol.Diagnostic> {
+    let decision = transition.pending_from_mix_plan_error(code, message, s.next_track_id)
+    s.pending_plan = decision.plan.clone()
+    s.pending_fallback_reason = decision.fallback_reason
+    s.pending_fallback_message = decision.fallback_message.clone()
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
+    }
+    decision.warnings
 }
 
 pub fn Session.arm_request(s: Session) -> Option<protocol.ArmRequest> {
-    match s.next_track_id {
-        .Some(track_id) => .Some(protocol.ArmRequest {
-            track_id: track_id,
-            plan: s.pending_plan.clone(),
-        }),
-        .None => .None,
-    }
+    transition.arm_request(s.next_track_id, s.pending_plan)
 }
 
 pub fn Session.apply_play_response(mut s: Session, response: protocol.PlayResponse) -> () {
     s.current_track_id = .Some(response.track_id)
     s.playback_state = protocol.TransportState.Playing
     s.playback_position = 0.0
-}
-
-fn default_fade_warning(message: str) -> str {
-    if message.contains("Default fade") {
-        message.clone()
-    } else {
-        "${message}; using Default fade"
-    }
 }
 
 fn Session.refresh_preload_lock(mut s: Session) -> bool {
@@ -1026,58 +917,26 @@ fn Session.refresh_preload_lock(mut s: Session) -> bool {
 }
 
 pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse) -> () {
-    s.last_arm_plan = response.plan.clone()
-    let fallback_reason: Option<protocol.MixPlanFallbackReason> = match response.fallback_reason.clone() {
-        .Some(reason) => .Some(reason),
-        .None => match s.pending_fallback_reason.clone() {
-            .Some(reason) => .Some(reason),
-            .None => {
-                if response.mode == protocol.ArmMode.DefaultFade {
-                    .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
-                } else {
-                    .None
-                }
-            },
-        },
-    }
-    let warning: Option<str> = match response.warning.clone() {
-        .Some(warning) => .Some(warning),
-        .None => match s.pending_fallback_message.clone() {
-            .Some(message) => .Some(default_fade_warning(message)),
-            .None => {
-                if response.mode == protocol.ArmMode.DefaultFade {
-                    .Some("no Mix plan is available; using Default fade")
-                } else {
-                    .None
-                }
-            },
-        },
-    }
-    s.clear_track_warning("transition_fallback", response.track_id)
+    let to_track_id = response.track_id
+    let plan = response.plan.clone()
+    let decision = transition.decide_arm(
+        s.current_track_id,
+        s.pending_fallback_reason,
+        s.pending_fallback_message,
+        response.clone(),
+    )
+    s.last_arm_plan = plan
+    s.clear_track_warning("transition_fallback", to_track_id)
     s.clear_warning_code("already_playing")
-    if warning is .Some(text) {
-        s.record_warning("transition_fallback", text, .Some(response.track_id))
+    match decision.clear_missing_analysis {
+        .Some(track_id) => s.clear_track_warning("missing_analysis", track_id),
+        .None => (),
     }
-    if fallback_reason == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-        match warning.clone() {
-            .Some(text) => s.record_warning("missing_analysis", text, .Some(response.track_id)),
-            .None => s.record_warning("missing_analysis", "track has not been analysed; using Default fade", .Some(response.track_id)),
-        }
-    } else {
-        s.clear_track_warning("missing_analysis", response.track_id)
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
     }
-    s.transition = .Some(protocol.TransitionStatus {
-        from_track_id: s.current_track_id,
-        to_track_id: response.track_id,
-        mode: response.mode,
-        state: protocol.TransitionState.Armed,
-        mix_point: response.mix_point,
-        mix_end: response.mix_end,
-        progress: 0.0,
-        fallback_reason: fallback_reason,
-        warning: warning.clone(),
-    })
-    s.next_track_id = .Some(response.track_id)
+    s.transition = .Some(move decision.status)
+    s.next_track_id = .Some(to_track_id)
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
@@ -1180,6 +1039,7 @@ pub fn Session.apply_transition_finished(
     } else {
         s.next_track_id = .None
     }
+    s.head_preserved = false
     s.playback_state = protocol.TransportState.Playing
     s.playback_position = 0.0
     s.clear_pair_state()
@@ -1213,6 +1073,7 @@ pub fn Session.apply_stop(mut s: Session) -> () {
     s.playback_state = protocol.TransportState.Stopped
     s.clear_active_playback()
     s.pins = []
+    s.head_preserved = false
     s.started_at_seconds = .None
     s.last_audio_error = .None
     s.remove_all_pending_inserts()
@@ -1225,70 +1086,16 @@ pub fn Session.clear_start_pending(mut s: Session) -> () {
 }
 
 
-fn feature_index_of(s: Session, track_id: Option<u64>) -> Option<u64> {
-    match track_id {
-        .Some(id) => s.track_features.find_index { item => item.track_id == id },
-        .None => .None,
-    }
-}
-
 pub fn Session.transition_log_details(
     s: Session,
     reason: str,
     status: protocol.TransitionStatus,
 ) -> TransitionLogDetails {
-    let plan: Option<protocol.MixPlan> = s.last_arm_plan.clone()
-    let in_point: Option<f64> = match plan.clone() {
-        .Some(value) => .Some(value.in_point),
-        .None => .None,
-    }
-    let from_phrase: Option<str> = match plan.clone() {
-        .Some(value) => match value.from_phrase {
-            .Some(phrase) => .Some(phrase.kind.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
-    let to_phrase: Option<str> = match plan.clone() {
-        .Some(value) => match value.to_phrase {
-            .Some(phrase) => .Some(phrase.kind.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
-    let from_index = feature_index_of(s, status.from_track_id)
-    let to_index = feature_index_of(s, .Some(status.to_track_id))
-    TransitionLogDetails {
-        reason: reason.clone(),
-        status: status.clone(),
-        in_point: in_point,
-        from_phrase: from_phrase,
-        to_phrase: to_phrase,
-        from_energy: match from_index {
-            .Some(i) => s.track_features[i].energy_rating,
-            .None => .None,
-        },
-        from_key: match from_index {
-            .Some(i) => .Some(s.track_features[i].key.clone()),
-            .None => .None,
-        },
-        from_bpm: match from_index {
-            .Some(i) => .Some(s.track_features[i].bpm),
-            .None => .None,
-        },
-        to_energy: match to_index {
-            .Some(i) => s.track_features[i].energy_rating,
-            .None => .None,
-        },
-        to_key: match to_index {
-            .Some(i) => .Some(s.track_features[i].key.clone()),
-            .None => .None,
-        },
-        to_bpm: match to_index {
-            .Some(i) => .Some(s.track_features[i].bpm),
-            .None => .None,
-        },
-        skipped: reason == "next",
-        audio_error: s.last_audio_error.clone(),
-    }
+    transition.log_details(
+        s.track_features,
+        reason,
+        status,
+        s.last_arm_plan,
+        s.last_audio_error,
+    )
 }

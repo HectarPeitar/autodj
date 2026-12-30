@@ -52,6 +52,8 @@ pub struct TrackFeatures {
     pub track_id: usize,
     pub bpm: f64,
     pub key: String,
+    #[serde(default)]
+    pub artist: Option<String>,
     pub energy_rating: Option<u8>,
     pub energy_score: Option<f64>,
     #[serde(default)]

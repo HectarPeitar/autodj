@@ -12,7 +12,7 @@ See [PLAN.md](PLAN.md) for the architecture, scope and build order.
 
 ## Status
 
-Phases 1 and 2 are implemented: the Rust Engine sidecar and the Blood Brain run end-to-end over the JSON-lines protocol, covering import and analysis, phrase-aware transitions, playback controls, Queue editing and Pins, looping or stopping at a planned length, and Session logs. Energy aware ordering (Phase 3) and the Rune UI (Phase 4) are next.
+Phases 1 to 3 are implemented: the Rust Engine sidecar and the Blood Brain run end-to-end over the JSON-lines protocol, covering import and analysis, phrase-aware transitions, playback controls, Queue editing and Pins, looping or stopping at a planned length, Session logs, and the Energy aware ordering experiment with golden fixtures. The Rune UI (Phase 4) is next.
 
 See [PLAN.md](PLAN.md) for the architecture, scope and build order, and [GLOSSARY.md](GLOSSARY.md) for domain terms.
 

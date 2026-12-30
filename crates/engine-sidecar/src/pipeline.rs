@@ -231,6 +231,7 @@ fn features_from(track: &Track, analysis: &Analysis) -> TrackFeatures {
         track_id: track.id,
         bpm: track.bpm,
         key: track.key.clone(),
+        artist: artist_identity(&track.artist),
         energy_rating,
         energy_score,
         energy_curve,
@@ -243,6 +244,13 @@ fn features_from(track: &Track, analysis: &Analysis) -> TrackFeatures {
         mix_in,
         mix_points,
     }
+}
+
+/// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
+/// Mirrors `blood/brain/protocol.blood` `normalize_artist`; keep both rules aligned.
+fn artist_identity(artist: &str) -> Option<String> {
+    let trimmed = artist.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 /// First audible slice of `waveform`, or 0 when there is none.
@@ -272,5 +280,17 @@ pub fn sound_end(waveform: &Waveform, duration: f64) -> f64 {
     match bins.iter().rposition(|bin| bin[3] >= SILENCE) {
         Some(index) => ((index + 1) as f64 / rate).min(duration),
         None => duration,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::artist_identity;
+
+    #[test]
+    fn artist_identity_trims_and_maps_blank_to_unknown() {
+        assert_eq!(artist_identity("  token-a  "), Some("token-a".into()));
+        assert_eq!(artist_identity(""), None);
+        assert_eq!(artist_identity("   \t"), None);
     }
 }

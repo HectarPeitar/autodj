@@ -523,6 +523,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 }
                                             } else {
                                                 let elapsed = session.elapsed_seconds(clock_seconds())
+                                                log_ordering(mut logs, session, "planned_length_set")
                                                 log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
                                                 if !reply_ok_and_snapshot(mut logs, id, session) {
                                                     exit_code = 0u8
@@ -805,8 +806,7 @@ fn handle_engine_response(
         },
         .StartMixPlan => {
             if error is .Some(err) {
-                session.apply_mix_plan_error(err.code, err.message)
-                logs.warning("mix_plan_error", "${err.code}: ${err.message}", session.next_track_id)
+                log_mix_plan_error(mut logs, mut session, err.code, err.message)
                 match session.current_track_id {
                     .Some(current) => send_play_request(
                         mut logs,
@@ -942,8 +942,7 @@ fn handle_engine_response(
         },
         .AdvanceMixPlan => {
             if error is .Some(err) {
-                session.apply_mix_plan_error(err.code, err.message)
-                logs.warning("mix_plan_error", "${err.code}: ${err.message}", session.next_track_id)
+                log_mix_plan_error(mut logs, mut session, err.code, err.message)
                 if session.next_track_id is .Some(_) {
                     send_arm_request(
                         mut logs,
@@ -1856,8 +1855,27 @@ fn decide_playback_continuation(
     ContinuationDecision { start: start, planned_stop: planned_stop }
 }
 
+fn log_mix_plan_error(
+    mut logs: SessionLog,
+    mut session: Session,
+    code: str,
+    message: str,
+) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    let warnings = session.apply_mix_plan_error(code, message)
+    for warning in warnings {
+        logs.warning(warning.code, warning.message, warning.track_id)
+    }
+}
+
 fn log_ordering(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
-    logs.ordering_decision(reason, s.order_mode, s.queue, s.pins)
+    logs.ordering_decision(
+        reason,
+        s.order_mode,
+        s.queue,
+        s.pins,
+        s.ordering_log_placements(),
+        s.last_ordering_notes,
+    )
 }
 
 fn log_next_track(
@@ -1892,23 +1910,10 @@ fn log_lock_change(
 fn log_arm_transition(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
     match s.transition.clone() {
         .Some(status) => {
-            let warning_text: Option<str> = status.warning.clone()
-            let fallback: Option<protocol.MixPlanFallbackReason> = status.fallback_reason
-            let to_id = status.to_track_id
             let details = s.transition_log_details(reason, status)
             logs.transition(details)
-            match warning_text {
-                .Some(text) => {
-                    logs.warning("transition_fallback", text, .Some(to_id))
-                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-                        logs.warning("missing_analysis", text, .Some(to_id))
-                    }
-                },
-                .None => {
-                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-                        logs.warning("missing_analysis", "track has not been analysed; using Default fade", .Some(to_id))
-                    }
-                },
+            for warning in transition.arm_warnings(status) {
+                logs.warning(warning.code, warning.message, warning.track_id)
             }
         },
         .None => (),

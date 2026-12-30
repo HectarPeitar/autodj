@@ -269,11 +269,11 @@ autodj/
 
 ### Phase 3: energy-aware ordering experiment
 
-- [ ] Add the Energy aware order mode (default) with the fixed energy rating and set-shaping rules.
-- [ ] Test warm-up → peak → cool-down, long-run waves and smooth-energy cases.
-- [ ] Implement the artist rule and Pins across re-planning.
-- [ ] Compare against the openDJ baseline; keep golden cases for anything that wins.
-- [ ] Keep ordering and transition planning independently testable.
+- [x] Add the Energy aware order mode (default) with the fixed energy rating and set-shaping rules.
+- [x] Test warm-up → peak → cool-down, long-run waves and smooth-energy cases.
+- [x] Implement the artist rule and Pins across re-planning.
+- [x] Compare against the openDJ baseline; keep golden cases for anything that wins.
+- [x] Keep ordering and transition planning independently testable.
 
 ### Phase 4: Rune UI
 

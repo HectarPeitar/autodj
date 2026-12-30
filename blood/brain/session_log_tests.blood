@@ -21,7 +21,35 @@ test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid 
         log.response(1u64, true, .None, .None)
         log.warning("preload_lock", "next track is locked by the Preload lock", .Some(1000001u64))
         log.error("invalid_request", "queue position out of range", .None, .None)
-        log.ordering_decision("analysis_finished", protocol.OrderMode.SmoothFlow, [10u64, 11u64], [0u64])
+        let terms: Vec<ordering.ScoreTerm> = [
+            ordering.ScoreTerm {
+                name: "energy_arc",
+                weight: 1.4,
+                value: 1.0,
+                cost: 1.4,
+                detail: "energy 7 vs peak target 8.0",
+            },
+        ]
+        let placements: Vec<ordering.Placement> = [
+            ordering.Placement {
+                track_id: 10u64,
+                position: 0u64,
+                phase: ordering.ArcPhase.WarmUp,
+                target_energy: 2.5,
+                energy_rating: .Some(7u8),
+                score: 1.4,
+                terms: terms,
+                notes: ["large energy jump 3 -> 9 accepted; no closer rating available"],
+            },
+        ]
+        log.ordering_decision(
+            "analysis_finished",
+            protocol.OrderMode.EnergyAware,
+            [10u64, 11u64],
+            [0u64],
+            placements,
+            ["narrow energy range 5-6; arc uses fixed 1-10 ratings without stretching"],
+        )
         log.next_track_decision("fresh_pass", .Some(11u64), .Some(10u64), 2u64, true, .None, .Some(30.0))
         log.preload_lock_change(true, .Some(11u64), "arm", 100.0)
         log.transition(TransitionLogDetails {
@@ -81,6 +109,11 @@ test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid 
         assert brain_text.contains("\"event\":\"warning\"")
         assert brain_text.contains("\"code\":\"preload_lock\"")
         assert brain_text.contains("\"event\":\"ordering_decision\"")
+        assert brain_text.contains("\"placements\":[{")
+        assert brain_text.contains("\"energy_arc\"")
+        assert brain_text.contains("\"phase\":\"warm_up\"")
+        assert brain_text.contains("\"large energy jump 3 -> 9 accepted; no closer rating available\"")
+        assert brain_text.contains("\"narrow energy range 5-6; arc uses fixed 1-10 ratings without stretching\"")
         assert brain_text.contains("\"event\":\"next_track_decision\"")
         assert brain_text.contains("\"event\":\"preload_lock\"")
         assert brain_text.contains("\"active\":true")

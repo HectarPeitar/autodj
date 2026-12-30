@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use autodj_engine_sidecar::fixtures::{
     FixtureMarkerKind, FixturePlan, FixtureStart, ORDER_NAMES, compute_order, compute_plan,
-    load_ordering, load_plans,
+    load_energy_aware, load_ordering, load_plans,
 };
 
 #[test]
@@ -228,6 +228,70 @@ fn all_committed_fixtures_use_stable_ids_and_closed_names() {
             assert_stable_id(&track.id);
             assert!(ids.insert(track.id.as_str()), "duplicate id {}", track.id);
             assert_markers(std::slice::from_ref(track));
+        }
+    }
+}
+
+fn assert_opaque_artist(artist: &str) {
+    let suffix = artist
+        .strip_prefix("artist-")
+        .unwrap_or_else(|| panic!("expected opaque artist token, got {artist:?}"));
+    assert!(!suffix.is_empty(), "empty opaque artist token {artist:?}");
+    assert!(
+        suffix
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+        "bad opaque artist token {artist:?}"
+    );
+}
+
+#[test]
+fn energy_aware_fixture_uses_neutral_ids_opaque_artists_and_complete_cases() {
+    let fixture =
+        load_energy_aware(&fixtures_dir().join("ordering_energy_aware.json")).expect("fixture");
+    assert!(!fixture.tracks.is_empty(), "energy fixture tracks");
+    let mut ids = HashSet::new();
+    for track in &fixture.tracks {
+        assert_stable_id(&track.id);
+        assert!(
+            track.id.starts_with("synthetic:"),
+            "energy fixture track id must be synthetic: {}",
+            track.id
+        );
+        assert!(ids.insert(track.id.as_str()), "duplicate id {}", track.id);
+        if let Some(artist) = &track.artist {
+            assert_opaque_artist(artist);
+        }
+        if let Some(rating) = track.energy_rating {
+            assert!((1..=10).contains(&rating), "energy rating {rating}");
+        }
+        assert_markers(std::slice::from_ref(track));
+    }
+    let names: HashSet<&str> = fixture.cases.iter().map(|case| case.name.as_str()).collect();
+    for name in [
+        "warm-up-peak-cool-down",
+        "long-run-waves",
+        "smooth-energy-pool",
+        "artist-variety",
+        "missing-ratings",
+        "narrow-ratings",
+    ] {
+        assert!(names.contains(name), "missing golden case {name}");
+    }
+    for case in &fixture.cases {
+        assert!(!case.pool.is_empty(), "{} empty pool", case.name);
+        let pool: HashSet<&str> = case.pool.iter().map(String::as_str).collect();
+        assert_eq!(pool.len(), case.pool.len(), "{} duplicate pool id", case.name);
+        for id in &case.pool {
+            assert!(ids.contains(id.as_str()), "{} unknown pool id {id}", case.name);
+        }
+        for (label, order) in [
+            ("energy_aware", &case.energy_aware),
+            ("smooth_flow", &case.smooth_flow),
+        ] {
+            let got: HashSet<&str> = order.iter().map(String::as_str).collect();
+            assert_eq!(order.len(), case.pool.len(), "{} {label} length", case.name);
+            assert_eq!(got, pool, "{} {label} covers pool", case.name);
         }
     }
 }

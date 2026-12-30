@@ -288,12 +288,22 @@ pub fn SessionLog.error(mut l: SessionLog, code: str, message: str, track_id: Op
     l.record_brain("error", .Some(data.finish()))
 }
 
-pub fn SessionLog.ordering_decision(mut l: SessionLog, reason: str, order_mode: protocol.OrderMode, queue: Vec<u64>, pins: Vec<u64>) -> () needs { std.sys.Fs, std.sys.Stdio } {
+pub fn SessionLog.ordering_decision(
+    mut l: SessionLog,
+    reason: str,
+    order_mode: protocol.OrderMode,
+    queue: Vec<u64>,
+    pins: Vec<u64>,
+    placements: Vec<ordering.Placement>,
+    notes: Vec<str>,
+) -> () needs { std.sys.Fs, std.sys.Stdio } {
     let data = std.json.object()
     data.push("reason", json_of(reason))
     data.push("order_mode", json_of(order_mode_name(order_mode)))
     data.push("queue", json_of(queue))
     data.push("pins", json_of(pins))
+    data.push("placements", json_of(placements))
+    data.push("notes", json_of(notes))
     l.record_brain("ordering_decision", .Some(data.finish()))
 }
 

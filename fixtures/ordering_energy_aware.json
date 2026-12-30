@@ -1,0 +1,680 @@
+{
+  "format_version": 1,
+  "tracks": [
+    {
+      "id": "synthetic:ea-warm-01",
+      "bpm": 128.0,
+      "key": "8A",
+      "energy_rating": 9,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-warm-02",
+      "bpm": 118.0,
+      "key": "8A",
+      "energy_rating": 8,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-warm-03",
+      "bpm": 124.0,
+      "key": "9A",
+      "energy_rating": 4,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-warm-04",
+      "bpm": 126.0,
+      "key": "9A",
+      "energy_rating": 9,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-warm-05",
+      "bpm": 122.0,
+      "key": "7A",
+      "energy_rating": 3,
+      "artist": "artist-e"
+    },
+    {
+      "id": "synthetic:ea-warm-06",
+      "bpm": 120.0,
+      "key": "7A",
+      "energy_rating": 2,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-warm-07",
+      "bpm": 130.0,
+      "key": "10B",
+      "energy_rating": 7,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-warm-08",
+      "bpm": 132.0,
+      "key": "10B",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-warm-09",
+      "bpm": 116.0,
+      "key": "6A",
+      "energy_rating": 5,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-warm-10",
+      "bpm": 114.0,
+      "key": "6A",
+      "energy_rating": 3,
+      "artist": "artist-e"
+    },
+    {
+      "id": "synthetic:ea-wave-01",
+      "bpm": 129.0,
+      "key": "8A",
+      "energy_rating": 9,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-wave-02",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 3,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-wave-03",
+      "bpm": 121.0,
+      "key": "8A",
+      "energy_rating": 8,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-wave-04",
+      "bpm": 119.0,
+      "key": "8A",
+      "energy_rating": 4,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-wave-05",
+      "bpm": 126.0,
+      "key": "9A",
+      "energy_rating": 4,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-wave-06",
+      "bpm": 127.0,
+      "key": "9A",
+      "energy_rating": 9,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-wave-07",
+      "bpm": 124.0,
+      "key": "9A",
+      "energy_rating": 3,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-wave-08",
+      "bpm": 125.0,
+      "key": "9A",
+      "energy_rating": 8,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-wave-09",
+      "bpm": 116.0,
+      "key": "7A",
+      "energy_rating": 5,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-wave-10",
+      "bpm": 115.0,
+      "key": "7A",
+      "energy_rating": 2,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-wave-11",
+      "bpm": 117.0,
+      "key": "7A",
+      "energy_rating": 7,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-wave-12",
+      "bpm": 114.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-wave-13",
+      "bpm": 131.0,
+      "key": "10B",
+      "energy_rating": 7,
+      "artist": "artist-d"
+    },
+    {
+      "id": "synthetic:ea-wave-14",
+      "bpm": 132.0,
+      "key": "10B",
+      "energy_rating": 5,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-wave-15",
+      "bpm": 133.0,
+      "key": "10B",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-wave-16",
+      "bpm": 130.0,
+      "key": "10B",
+      "energy_rating": 8,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-smooth-01",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 5,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-smooth-02",
+      "bpm": 121.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-smooth-03",
+      "bpm": 125.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-smooth-04",
+      "bpm": 126.0,
+      "key": "9A",
+      "energy_rating": 5,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-smooth-05",
+      "bpm": 117.0,
+      "key": "7A",
+      "energy_rating": 4,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-smooth-06",
+      "bpm": 118.0,
+      "key": "7A",
+      "energy_rating": 5,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-smooth-07",
+      "bpm": 131.0,
+      "key": "10B",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-smooth-08",
+      "bpm": 132.0,
+      "key": "10B",
+      "energy_rating": 5,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-smooth-09",
+      "bpm": 114.0,
+      "key": "6A",
+      "energy_rating": 4,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-smooth-10",
+      "bpm": 115.0,
+      "key": "6A",
+      "energy_rating": 5,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-artist-01",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-artist-02",
+      "bpm": 121.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-artist-03",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-artist-04",
+      "bpm": 119.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-artist-05",
+      "bpm": 122.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-artist-06",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-artist-07",
+      "bpm": 118.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-artist-08",
+      "bpm": 121.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-artist-09",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-artist-10",
+      "bpm": 119.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-missing-01",
+      "bpm": 120.0,
+      "key": "8A",
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-missing-02",
+      "bpm": 121.0,
+      "key": "8A",
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-missing-03",
+      "bpm": 122.0,
+      "key": "9A",
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-missing-04",
+      "bpm": 123.0,
+      "key": "9A",
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-missing-05",
+      "bpm": 118.0,
+      "key": "7A",
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-missing-06",
+      "bpm": 119.0,
+      "key": "7A",
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-missing-07",
+      "bpm": 124.0,
+      "key": "10A",
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-missing-08",
+      "bpm": 125.0,
+      "key": "10A",
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-narrow-01",
+      "bpm": 120.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-narrow-02",
+      "bpm": 121.0,
+      "key": "8A",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-narrow-03",
+      "bpm": 124.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-narrow-04",
+      "bpm": 125.0,
+      "key": "9A",
+      "energy_rating": 6,
+      "artist": "artist-b"
+    },
+    {
+      "id": "synthetic:ea-narrow-05",
+      "bpm": 116.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-narrow-06",
+      "bpm": 117.0,
+      "key": "7A",
+      "energy_rating": 6,
+      "artist": "artist-c"
+    },
+    {
+      "id": "synthetic:ea-narrow-07",
+      "bpm": 130.0,
+      "key": "10B",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    },
+    {
+      "id": "synthetic:ea-narrow-08",
+      "bpm": 131.0,
+      "key": "10B",
+      "energy_rating": 6,
+      "artist": "artist-a"
+    }
+  ],
+  "cases": [
+    {
+      "name": "warm-up-peak-cool-down",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-warm-01",
+        "synthetic:ea-warm-02",
+        "synthetic:ea-warm-03",
+        "synthetic:ea-warm-04",
+        "synthetic:ea-warm-05",
+        "synthetic:ea-warm-06",
+        "synthetic:ea-warm-07",
+        "synthetic:ea-warm-08",
+        "synthetic:ea-warm-09",
+        "synthetic:ea-warm-10"
+      ],
+      "energy_aware": [
+        "synthetic:ea-warm-05",
+        "synthetic:ea-warm-03",
+        "synthetic:ea-warm-09",
+        "synthetic:ea-warm-07",
+        "synthetic:ea-warm-08",
+        "synthetic:ea-warm-02",
+        "synthetic:ea-warm-01",
+        "synthetic:ea-warm-04",
+        "synthetic:ea-warm-10",
+        "synthetic:ea-warm-06"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-warm-01",
+        "synthetic:ea-warm-07",
+        "synthetic:ea-warm-08",
+        "synthetic:ea-warm-04",
+        "synthetic:ea-warm-03",
+        "synthetic:ea-warm-02",
+        "synthetic:ea-warm-06",
+        "synthetic:ea-warm-05",
+        "synthetic:ea-warm-09",
+        "synthetic:ea-warm-10"
+      ]
+    },
+    {
+      "name": "long-run-waves",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-wave-01",
+        "synthetic:ea-wave-02",
+        "synthetic:ea-wave-03",
+        "synthetic:ea-wave-04",
+        "synthetic:ea-wave-05",
+        "synthetic:ea-wave-06",
+        "synthetic:ea-wave-07",
+        "synthetic:ea-wave-08",
+        "synthetic:ea-wave-09",
+        "synthetic:ea-wave-10",
+        "synthetic:ea-wave-11",
+        "synthetic:ea-wave-12",
+        "synthetic:ea-wave-13",
+        "synthetic:ea-wave-14",
+        "synthetic:ea-wave-15",
+        "synthetic:ea-wave-16"
+      ],
+      "energy_aware": [
+        "synthetic:ea-wave-02",
+        "synthetic:ea-wave-04",
+        "synthetic:ea-wave-09",
+        "synthetic:ea-wave-12",
+        "synthetic:ea-wave-11",
+        "synthetic:ea-wave-03",
+        "synthetic:ea-wave-13",
+        "synthetic:ea-wave-16",
+        "synthetic:ea-wave-08",
+        "synthetic:ea-wave-06",
+        "synthetic:ea-wave-15",
+        "synthetic:ea-wave-14",
+        "synthetic:ea-wave-05",
+        "synthetic:ea-wave-07",
+        "synthetic:ea-wave-01",
+        "synthetic:ea-wave-10"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-wave-01",
+        "synthetic:ea-wave-12",
+        "synthetic:ea-wave-10",
+        "synthetic:ea-wave-09",
+        "synthetic:ea-wave-11",
+        "synthetic:ea-wave-04",
+        "synthetic:ea-wave-02",
+        "synthetic:ea-wave-03",
+        "synthetic:ea-wave-07",
+        "synthetic:ea-wave-08",
+        "synthetic:ea-wave-05",
+        "synthetic:ea-wave-06",
+        "synthetic:ea-wave-16",
+        "synthetic:ea-wave-13",
+        "synthetic:ea-wave-14",
+        "synthetic:ea-wave-15"
+      ],
+      "planned_length_seconds": 7200.0
+    },
+    {
+      "name": "smooth-energy-pool",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-smooth-01",
+        "synthetic:ea-smooth-02",
+        "synthetic:ea-smooth-03",
+        "synthetic:ea-smooth-04",
+        "synthetic:ea-smooth-05",
+        "synthetic:ea-smooth-06",
+        "synthetic:ea-smooth-07",
+        "synthetic:ea-smooth-08",
+        "synthetic:ea-smooth-09",
+        "synthetic:ea-smooth-10"
+      ],
+      "energy_aware": [
+        "synthetic:ea-smooth-05",
+        "synthetic:ea-smooth-09",
+        "synthetic:ea-smooth-10",
+        "synthetic:ea-smooth-06",
+        "synthetic:ea-smooth-02",
+        "synthetic:ea-smooth-07",
+        "synthetic:ea-smooth-03",
+        "synthetic:ea-smooth-04",
+        "synthetic:ea-smooth-08",
+        "synthetic:ea-smooth-01"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-smooth-01",
+        "synthetic:ea-smooth-09",
+        "synthetic:ea-smooth-10",
+        "synthetic:ea-smooth-05",
+        "synthetic:ea-smooth-06",
+        "synthetic:ea-smooth-02",
+        "synthetic:ea-smooth-03",
+        "synthetic:ea-smooth-04",
+        "synthetic:ea-smooth-07",
+        "synthetic:ea-smooth-08"
+      ]
+    },
+    {
+      "name": "artist-variety",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-artist-01",
+        "synthetic:ea-artist-02",
+        "synthetic:ea-artist-03",
+        "synthetic:ea-artist-04",
+        "synthetic:ea-artist-05",
+        "synthetic:ea-artist-06",
+        "synthetic:ea-artist-07",
+        "synthetic:ea-artist-08",
+        "synthetic:ea-artist-09",
+        "synthetic:ea-artist-10"
+      ],
+      "energy_aware": [
+        "synthetic:ea-artist-01",
+        "synthetic:ea-artist-02",
+        "synthetic:ea-artist-04",
+        "synthetic:ea-artist-03",
+        "synthetic:ea-artist-08",
+        "synthetic:ea-artist-06",
+        "synthetic:ea-artist-10",
+        "synthetic:ea-artist-05",
+        "synthetic:ea-artist-09",
+        "synthetic:ea-artist-07"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-artist-01",
+        "synthetic:ea-artist-03",
+        "synthetic:ea-artist-06",
+        "synthetic:ea-artist-09",
+        "synthetic:ea-artist-02",
+        "synthetic:ea-artist-08",
+        "synthetic:ea-artist-05",
+        "synthetic:ea-artist-04",
+        "synthetic:ea-artist-10",
+        "synthetic:ea-artist-07"
+      ]
+    },
+    {
+      "name": "missing-ratings",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-missing-01",
+        "synthetic:ea-missing-02",
+        "synthetic:ea-missing-03",
+        "synthetic:ea-missing-04",
+        "synthetic:ea-missing-05",
+        "synthetic:ea-missing-06",
+        "synthetic:ea-missing-07",
+        "synthetic:ea-missing-08"
+      ],
+      "energy_aware": [
+        "synthetic:ea-missing-01",
+        "synthetic:ea-missing-06",
+        "synthetic:ea-missing-03",
+        "synthetic:ea-missing-02",
+        "synthetic:ea-missing-04",
+        "synthetic:ea-missing-07",
+        "synthetic:ea-missing-05",
+        "synthetic:ea-missing-08"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-missing-01",
+        "synthetic:ea-missing-02",
+        "synthetic:ea-missing-03",
+        "synthetic:ea-missing-04",
+        "synthetic:ea-missing-07",
+        "synthetic:ea-missing-08",
+        "synthetic:ea-missing-06",
+        "synthetic:ea-missing-05"
+      ]
+    },
+    {
+      "name": "narrow-ratings",
+      "mixing": "harmonic",
+      "pool": [
+        "synthetic:ea-narrow-01",
+        "synthetic:ea-narrow-02",
+        "synthetic:ea-narrow-03",
+        "synthetic:ea-narrow-04",
+        "synthetic:ea-narrow-05",
+        "synthetic:ea-narrow-06",
+        "synthetic:ea-narrow-07",
+        "synthetic:ea-narrow-08"
+      ],
+      "energy_aware": [
+        "synthetic:ea-narrow-01",
+        "synthetic:ea-narrow-06",
+        "synthetic:ea-narrow-03",
+        "synthetic:ea-narrow-02",
+        "synthetic:ea-narrow-04",
+        "synthetic:ea-narrow-07",
+        "synthetic:ea-narrow-05",
+        "synthetic:ea-narrow-08"
+      ],
+      "smooth_flow": [
+        "synthetic:ea-narrow-01",
+        "synthetic:ea-narrow-02",
+        "synthetic:ea-narrow-03",
+        "synthetic:ea-narrow-04",
+        "synthetic:ea-narrow-07",
+        "synthetic:ea-narrow-08",
+        "synthetic:ea-narrow-06",
+        "synthetic:ea-narrow-05"
+      ]
+    }
+  ]
+}
