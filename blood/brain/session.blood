@@ -32,6 +32,8 @@ pub struct Session {
     pub log_directory: Option<str>,
     pub last_arm_plan: Option<protocol.MixPlan>,
     pub last_audio_error: Option<str>,
+    pub last_ordering: Vec<ordering.Placement>,
+    pub last_ordering_notes: Vec<str>,
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -73,9 +75,8 @@ pub struct StartRejected {
 }
 
 pub fn Session.new() -> Session {
-    // Smooth flow is the interim default until Energy aware arrives in Phase 3.
     Session {
-        order_mode: .SmoothFlow,
+        order_mode: .EnergyAware,
         pool: [],
         queue: [],
         pins: [],
@@ -102,6 +103,8 @@ pub fn Session.new() -> Session {
         log_directory: .None,
         last_arm_plan: .None,
         last_audio_error: .None,
+        last_ordering: [],
+        last_ordering_notes: [],
     }
 }
 
@@ -339,26 +342,119 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
 @derive(std.Show, Copy)
 pub struct UnsupportedOrderMode {}
 
+priv struct SessionOrdering {
+    queue: Vec<u64>,
+    placements: Vec<ordering.Placement>,
+    notes: Vec<str>,
+}
+
 fn Session.ordered_tracks(s: Session, candidates: Vec<u64>) -> Vec<u64> {
-    let count = candidates.len()
+    let plan = s.ordered_plan(candidates)
+    plan.queue
+}
+
+priv fn Session.ordered_plan(s: Session, candidates: Vec<u64>) -> SessionOrdering {
     let items = std.Vec.new<ordering.Item>()
-    let i = 0u64
-    while i < count {
-        let track_id = candidates[i]
+    for track_id in candidates {
         let index = s.track_features.find_index { item => item.track_id == track_id }
-        if index is .Some(feature_index) {
-            items.push(ordering.Item.from_features(s.track_features[feature_index]))
-        } else {
-            items.push(ordering.Item.unknown())
+        match index {
+            .Some(feature_index) => items.push(ordering.Item.from_features(s.track_features[feature_index])),
+            .None => items.push(ordering.Item.unknown_for(track_id)),
         }
-        i += 1u64
     }
-    let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
     let queue = std.Vec.new<u64>()
-    for index in order {
-        queue.push(candidates[index])
+    if s.order_mode == protocol.OrderMode.EnergyAware {
+        let ordered = ordering.energy_aware(items, s.planned_length_seconds, ordering.Mixing.Harmonic)
+        for index in ordered.order {
+            queue.push(candidates[index])
+        }
+        SessionOrdering { queue: queue, placements: ordered.placements, notes: ordered.notes }
+    } else {
+        let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
+        for index in order {
+            queue.push(candidates[index])
+        }
+        SessionOrdering { queue: queue, placements: [], notes: [] }
     }
-    queue
+}
+
+fn feature_energy(features: [protocol.TrackFeatures], track_id: u64) -> Option<u8> {
+    let index = features.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => match features[i].energy_rating {
+            .Some(value) => if value >= 1u8 && value <= 10u8 { .Some(value) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn Session.ordering_log_placements(s: Session) -> Vec<ordering.Placement> {
+    let final = std.Vec.new<ordering.Placement>()
+    let position = 0u64
+    while position < s.queue.len() {
+        let track_id = s.queue[position]
+        let pinned = (s.pins.find_index { pin => pin == position }).is_some()
+        let preserved_next = s.current_track_id.is_some() && position == 0u64
+        let raw_index = s.last_ordering.find_index { placement => placement.track_id == track_id }
+        let notes = std.Vec.new<str>()
+        let phase: str = if s.order_mode == protocol.OrderMode.EnergyAware { "fallback" } else { "smooth_flow" }
+        let target_energy: f64 = 0.0
+        let energy_rating = feature_energy(s.track_features, track_id)
+        let score: f64 = 0.0
+        let terms = std.Vec.new<ordering.ScoreTerm>()
+        match raw_index {
+            .Some(i) => {
+                let base = s.last_ordering[i].clone()
+                for note in move base.notes {
+                    notes.push(move note)
+                }
+                phase = base.phase
+                target_energy = base.target_energy
+                energy_rating = base.energy_rating
+                score = base.score
+                terms = base.terms
+            },
+            .None => {
+                if s.order_mode == protocol.OrderMode.EnergyAware {
+                    notes.push("energy aware placement was not scored; fallback")
+                } else {
+                    notes.push("smooth flow baseline")
+                }
+            },
+        }
+        if pinned {
+            notes.push("placed by Pin")
+        } else if preserved_next {
+            notes.push("next track preserved")
+        }
+        if position > 0u64 {
+            let previous_id = s.queue[position - 1u64]
+            match (feature_energy(s.track_features, previous_id), feature_energy(s.track_features, track_id)) {
+                (.Some(previous), .Some(current)) => {
+                    if ordering.is_large_energy_jump(previous, current) {
+                        let already_noted = (notes.find_index { note => note.contains("large energy jump") }).is_some()
+                        if !already_noted {
+                            notes.push("large energy jump ${previous} -> ${current} accepted in final Queue")
+                        }
+                    }
+                },
+                _ => (),
+            }
+        }
+        final.push(ordering.Placement {
+            track_id: track_id,
+            position: position,
+            phase: phase,
+            target_energy: target_energy,
+            energy_rating: energy_rating,
+            score: score,
+            terms: terms,
+            notes: notes,
+        })
+        position += 1u64
+    }
+    final
 }
 
 fn apply_pins_to_order(
@@ -442,7 +538,7 @@ fn apply_pins_to_order(
 }
 
 pub fn Session.replan(mut s: Session) -> () {
-    if s.order_mode != protocol.OrderMode.SmoothFlow {
+    if s.order_mode != protocol.OrderMode.SmoothFlow && s.order_mode != protocol.OrderMode.EnergyAware {
         return
     }
     let candidates = std.Vec.new<u64>()
@@ -456,17 +552,19 @@ pub fn Session.replan(mut s: Session) -> () {
         }
         i += 1u64
     }
-    let ordered = s.ordered_tracks(candidates)
+    let plan = s.ordered_plan(candidates)
     let old_queue = s.queue.clone()
     let active = s.current_track_id.is_some()
-    let (queue, new_pins) = apply_pins_to_order(s.pins, old_queue, ordered, active)
+    let (queue, new_pins) = apply_pins_to_order(s.pins, old_queue, plan.queue, active)
+    s.last_ordering = plan.placements
+    s.last_ordering_notes = plan.notes
     s.pins = new_pins
     s.queue = queue
     let _ = s.sync_next_and_clear_pair()
 }
 
 pub fn Session.set_order_mode(mut s: Session, mode: protocol.OrderMode) -> () fails { UnsupportedOrderMode } {
-    if mode != protocol.OrderMode.SmoothFlow {
+    if mode != protocol.OrderMode.SmoothFlow && mode != protocol.OrderMode.EnergyAware {
         fail UnsupportedOrderMode {}
     }
     s.order_mode = mode
@@ -757,6 +855,7 @@ pub fn Session.set_planned_length(
         .None => (),
     }
     s.planned_length_seconds = planned_length_seconds
+    s.replan()
 }
 
 pub fn Session.mark_started(mut s: Session, now_seconds: f64) -> () {

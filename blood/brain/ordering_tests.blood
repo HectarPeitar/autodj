@@ -63,6 +63,169 @@ test "Smooth flow matches golden ordering fixtures" {
     }
 }
 
+test "Energy aware shapes the Pool along warm-up build peak and cool-down" {
+    let items = std.Vec.new<Item>()
+    let id = 1u64
+    for energy in [7u8, 3u8, 9u8, 5u8, 3u8, 8u8, 4u8, 6u8, 7u8, 5u8] {
+        items.push(Item {
+            track_id: id,
+            bpm: 120.0 + id.to_f64(),
+            key: .Some(CamelotKey { number: 8u8, minor: true }),
+            energy: .Some(energy),
+        })
+        id += 1u64
+    }
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order.len() == 10u64
+    assert ordered.placements.len() == 10u64
+    assert ordered.placements[0u64].phase == "warm_up"
+    assert ordered.placements[9u64].phase == "cool_down"
+    assert ordered.placements.find_index { p => p.phase == "build" } is .Some(_)
+    assert ordered.placements.find_index { p => p.phase == "peak" } is .Some(_)
+    let energies = std.Vec.new<u8>()
+    for placement in ordered.placements {
+        let deviation = std.f64.abs(placement.energy_rating.unwrap_or(5u8).to_f64() - placement.target_energy)
+        assert deviation <= 2.0
+        for term_name in ["energy_arc", "energy_direction", "energy_jump", "key_steps", "tempo_jump"] {
+            assert placement.terms.find_index { term => term.name == term_name } is .Some(_)
+        }
+        match placement.energy_rating {
+            .Some(energy) => energies.push(energy),
+            .None => assert false,
+        }
+    }
+    let max_energy = 0u8
+    for energy in energies {
+        if energy > max_energy {
+            max_energy = energy
+        }
+    }
+    assert max_energy >= 8u8
+    assert energies[0u64] < max_energy
+    assert energies[9u64] < max_energy
+    assert energies[0u64] <= 4u8 && energies[9u64] <= 4u8
+}
+
+test "Energy aware long runs use waves instead of one monotone ramp" {
+    let items = std.Vec.new<Item>()
+    let id = 1u64
+    for energy in [3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 7u8, 5u8, 3u8] {
+        items.push(Item {
+            track_id: id,
+            bpm: 120.0 + id.to_f64(),
+            key: .Some(CamelotKey { number: 8u8, minor: true }),
+            energy: .Some(energy),
+        })
+        id += 1u64
+    }
+    let short_run = energy_aware(items, .None, Mixing.Harmonic)
+    let long_run = energy_aware(items, .Some(7200.0), Mixing.Harmonic)
+    let short_targets = std.Vec.new<f64>()
+    for placement in short_run.placements {
+        short_targets.push(placement.target_energy)
+    }
+    let long_targets = std.Vec.new<f64>()
+    for placement in long_run.placements {
+        long_targets.push(placement.target_energy)
+    }
+    let short_peaks = 0u64
+    for i in 1..short_targets.len() - 1u64 {
+        if short_targets[i] > short_targets[i - 1u64] && short_targets[i] > short_targets[i + 1u64] {
+            short_peaks += 1u64
+        }
+    }
+    let long_peaks = 0u64
+    for i in 1..long_targets.len() - 1u64 {
+        if long_targets[i] > long_targets[i - 1u64] && long_targets[i] > long_targets[i + 1u64] {
+            long_peaks += 1u64
+        }
+    }
+    assert short_peaks == 1u64
+    assert long_peaks >= 2u64
+    assert long_run.notes.find_index { note => note.contains("wave") } is .Some(_)
+}
+
+test "Energy aware balances key and tempo when energy is smooth and narrow" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8) },
+        Item { track_id: 2u64, bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8) },
+        Item { track_id: 3u64, bpm: 90.0, key: .Some(CamelotKey { number: 2u8, minor: true }), energy: .Some(6u8) },
+        Item { track_id: 4u64, bpm: 121.0, key: .Some(CamelotKey { number: 9u8, minor: true }), energy: .Some(6u8) },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    let ids = std.Vec.new<u64>()
+    for index in ordered.order {
+        match index {
+            0u64 => ids.push(1u64),
+            1u64 => ids.push(2u64),
+            2u64 => ids.push(3u64),
+            _ => ids.push(4u64),
+        }
+    }
+    assert ids == [1u64, 2u64, 4u64, 3u64]
+    assert ordered.notes.find_index { note => note.contains("narrow energy range 6-6") } is .Some(_)
+    assert ordered.placements[0u64].target_energy < 4.0
+    assert ordered.placements[0u64].target_energy > 1.0
+    let quiet_key_steps = ordered.placements[3u64].terms.find_index { term => term.name == "key_steps" }
+    match quiet_key_steps {
+        .Some(index) => assert ordered.placements[3u64].terms[index].value == 5.0,
+        .None => assert false,
+    }
+}
+
+test "Energy aware orders missing ratings by key and tempo and logs the fallback" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }) },
+        Item { track_id: 2u64, bpm: 121.0, key: .Some(CamelotKey { number: 8u8, minor: true }) },
+        Item { track_id: 3u64, bpm: 90.0, key: .Some(CamelotKey { number: 2u8, minor: true }) },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    let ids = std.Vec.new<u64>()
+    for index in ordered.order {
+        match index {
+            0u64 => ids.push(1u64),
+            1u64 => ids.push(2u64),
+            _ => ids.push(3u64),
+        }
+    }
+    assert ids == [1u64, 2u64, 3u64]
+    assert ordered.notes.find_index { note => note.contains("energy ratings missing") } is .Some(_)
+    for placement in ordered.placements {
+        assert placement.energy_rating is .None
+        assert placement.notes.find_index { note => note.contains("energy rating missing") } is .Some(_)
+    }
+}
+
+test "Energy aware handles partially missing ratings without ranking pool-relative" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }) },
+        Item { track_id: 2u64, bpm: 121.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8) },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order == [1u64, 0u64]
+    assert ordered.notes.find_index { note => note.contains("some tracks have no energy rating") } is .Some(_)
+    let missing = ordered.placements[1u64].clone()
+    assert missing.energy_rating is .None
+    assert missing.notes.find_index { note => note.contains("energy rating missing") } is .Some(_)
+}
+
+test "Energy aware logs an accepted large energy jump when no closer rating exists" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(2u8) },
+        Item { track_id: 2u64, bpm: 121.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8) },
+        Item { track_id: 3u64, bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(9u8) },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order == [0u64, 1u64, 2u64]
+    let last = ordered.placements[2u64].clone()
+    assert last.notes.find_index { note => note.contains("large energy jump 3 -> 9 accepted") } is .Some(_)
+    let penalty = last.terms.find_index { term => term.name == "large_jump_penalty" }
+    match penalty {
+        .Some(index) => assert last.terms[index].value > 0.0,
+        .None => assert false,
+    }
+}
+
 test "Smooth flow puts tracks with neither key nor BPM last" {
     let items: Vec<Item> = [
         Item { bpm: 0.0, key: .None },

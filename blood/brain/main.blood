@@ -523,6 +523,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 }
                                             } else {
                                                 let elapsed = session.elapsed_seconds(clock_seconds())
+                                                log_ordering(mut logs, session, "planned_length_set")
                                                 log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
                                                 if !reply_ok_and_snapshot(mut logs, id, session) {
                                                     exit_code = 0u8
@@ -1857,7 +1858,14 @@ fn decide_playback_continuation(
 }
 
 fn log_ordering(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
-    logs.ordering_decision(reason, s.order_mode, s.queue, s.pins)
+    logs.ordering_decision(
+        reason,
+        s.order_mode,
+        s.queue,
+        s.pins,
+        s.ordering_log_placements(),
+        s.last_ordering_notes,
+    )
 }
 
 fn log_next_track(

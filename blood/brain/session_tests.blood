@@ -1,6 +1,6 @@
 namespace autodj.brain
 
-test "initial Session snapshot is stopped with smooth flow defaults" {
+test "initial Session snapshot is stopped with Energy aware defaults" {
     let snapshot = Session.snapshot(Session.new())
     assert snapshot.pool.len() == 0u64
     assert snapshot.queue.len() == 0u64
@@ -9,7 +9,7 @@ test "initial Session snapshot is stopped with smooth flow defaults" {
     assert snapshot.current_track_id is .None
     assert snapshot.next_track_id is .None
     assert snapshot.playback_state == protocol.TransportState.Stopped
-    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+    assert snapshot.order_mode == protocol.OrderMode.EnergyAware
     assert snapshot.planned_length_seconds is .None
     assert snapshot.pass_number == 0u64
     assert !snapshot.fresh_pass_active
@@ -27,7 +27,7 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     let encoded = std.json.encode(snapshot)
     assert encoded.contains("\"pool\":[]")
     assert encoded.contains("\"playback_state\":\"stopped\"")
-    assert encoded.contains("\"order_mode\":\"smooth_flow\"")
+    assert encoded.contains("\"order_mode\":\"energy_aware\"")
     assert encoded.contains("\"pass_number\":0")
     assert encoded.contains("\"fresh_pass_active\":false")
     assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
@@ -93,6 +93,16 @@ priv fn sample_features_with_artist(
 
 priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
     sample_features_with(track_id, 120.0, "8B")
+}
+
+priv fn sample_features_with_energy(
+    track_id: u64,
+    bpm: f64,
+    energy_rating: Option<u8>,
+) -> protocol.TrackFeatures {
+    let features = sample_features_with(track_id, bpm, "8A")
+    features.energy_rating = energy_rating
+    features
 }
 
 test "Pool import reports progress and surfaces per-path errors" {
@@ -171,7 +181,7 @@ test "analysed Pool is ordered into the Queue in the snapshot" {
     let snapshot = Session.snapshot(session)
     assert snapshot.pool == [10u64, 11u64, 12u64, 13u64]
     assert snapshot.queue == [10u64, 12u64, 13u64, 11u64]
-    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+    assert snapshot.order_mode == protocol.OrderMode.EnergyAware
 }
 
 test "changing Order mode re-plans the Queue and clears Pins" {
@@ -187,16 +197,36 @@ test "changing Order mode re-plans the Queue and clears Pins" {
     assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
 }
 
+test "selecting Smooth flow reproduces the baseline order" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 140.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(13u64, 139.0, "8A"))
+    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
+    let snapshot = Session.snapshot(session)
+    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+    assert snapshot.queue == [10u64, 12u64, 13u64, 11u64]
+}
+
 test "unsupported Order modes are rejected without changing state" {
     let session = Session.new()
-    let rejected = try {
-        session.set_order_mode(protocol.OrderMode.Shuffle)?
-        false
-    } catch {
-        UnsupportedOrderMode { .. } => true,
+    for mode in [
+        protocol.OrderMode.Shuffle,
+        protocol.OrderMode.BpmLowToHigh,
+        protocol.OrderMode.BpmHighToLow,
+        protocol.OrderMode.HarmonicPath,
+        protocol.OrderMode.Reverse,
+    ] {
+        let rejected = try {
+            session.set_order_mode(mode)?
+            false
+        } catch {
+            UnsupportedOrderMode { .. } => true,
+        }
+        assert rejected
+        assert Session.snapshot(session).order_mode == protocol.OrderMode.EnergyAware
     }
-    assert rejected
-    assert Session.snapshot(session).order_mode == protocol.OrderMode.SmoothFlow
 }
 
 priv fn sample_plan(start: f64, end: f64) -> protocol.MixPlan {
@@ -1314,6 +1344,89 @@ test "planned length can be set, changed mid-session and cleared with validation
     assert session.elapsed_seconds(500.0) == 0.0
 }
 
+
+test "planned set length reshapes the upcoming Queue while preserving Pins and locked next" {
+    let session = Session.new()
+    let energies: [u8; 10] = [7u8, 3u8, 9u8, 5u8, 3u8, 8u8, 4u8, 6u8, 7u8, 5u8]
+    for i in 0..10u64 {
+        session.finish_analysis(sample_features_with_energy(
+            10u64 + i,
+            120.0 + i.to_f64(),
+            .Some(energies[i]),
+        ))
+    }
+    assert Session.snapshot(session).order_mode == protocol.OrderMode.EnergyAware
+    let initial = Session.snapshot(session).queue.clone()
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let medium = Session.snapshot(session).queue.clone()
+    assert medium != initial
+    assert session.last_ordering.len() == 10u64
+    assert session.last_ordering_notes.find_index { note => note.contains("planned length") } is .Some(_)
+    let _ = session.set_planned_length(.Some(7200.0))?
+    let long = Session.snapshot(session).queue.clone()
+    assert long != medium
+    let _ = session.set_planned_length(.None)?
+    assert Session.snapshot(session).queue == initial
+
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let started = session.begin_start()?
+    let next_id = started.to_track_id
+    let pinned_before = session.move_queue_entry(4u64, 2u64)?
+    assert !pinned_before.next_changed
+    let pinned_track_id = Session.snapshot(session).queue[2u64]
+    arm_locked_default_fade(mut session, next_id)
+    let before = Session.snapshot(session)
+    assert before.pins == [2u64]
+    assert before.preload_lock == protocol.PreloadLock { active: true, track_id: .Some(next_id) }
+    let transition_before = before.transition.clone()
+    let _ = session.set_planned_length(.Some(7200.0))?
+    let after = Session.snapshot(session)
+    assert after.queue != before.queue
+    assert after.queue[0u64] == next_id
+    assert after.queue[2u64] == pinned_track_id
+    let logged = session.ordering_log_placements()
+    assert logged[0u64].notes.find_index { note => note.contains("next track preserved") } is .Some(_)
+    assert logged[2u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
+    assert after.pins == [2u64]
+    assert after.next_track_id == .Some(next_id)
+    assert after.preload_lock == before.preload_lock
+    assert after.transition == transition_before
+    let _ = session.set_planned_length(.None)?
+    let cleared = Session.snapshot(session)
+    assert cleared.queue != after.queue
+    assert cleared.queue[0u64] == next_id
+    assert cleared.queue[2u64] == pinned_track_id
+    assert cleared.pins == [2u64]
+    assert cleared.preload_lock == before.preload_lock
+    assert cleared.transition == transition_before
+}
+
+test "Session ordering records missing and narrow rating explanations" {
+    let missing = Session.new()
+    missing.finish_analysis(sample_features_with_energy(10u64, 120.0, .None))
+    missing.finish_analysis(sample_features_with_energy(11u64, 121.0, .None))
+    assert missing.last_ordering_notes.find_index { note => note.contains("energy ratings missing") } is .Some(_)
+    assert missing.last_ordering.len() == 2u64
+    for placement in missing.last_ordering {
+        assert placement.notes.find_index { note => note.contains("energy rating missing") } is .Some(_)
+        assert !placement.terms.is_empty()
+    }
+
+    let narrow = Session.new()
+    narrow.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(5u8)))
+    narrow.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(6u8)))
+    assert narrow.last_ordering_notes.find_index { note => note.contains("narrow energy range 5-6") } is .Some(_)
+    assert narrow.last_ordering[0u64].target_energy < 5.0
+    assert narrow.last_ordering[0u64].terms.find_index { term => term.name == "energy_arc" } is .Some(_)
+
+    let jumped = Session.new()
+    jumped.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(2u8)))
+    jumped.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(3u8)))
+    jumped.finish_analysis(sample_features_with_energy(12u64, 122.0, .Some(9u8)))
+    let placements = jumped.ordering_log_placements()
+    assert placements.len() == 3u64
+    assert placements[2u64].notes.find_index { note => note.contains("large energy jump") } is .Some(_)
+}
 
 test "multi-Pin re-planning keeps every pinned track at its position" {
     let session = Session.new()
