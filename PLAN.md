@@ -273,7 +273,7 @@ autodj/
 - [x] Test warm-up → peak → cool-down, long-run waves and smooth-energy cases.
 - [x] Implement the artist rule and Pins across re-planning.
 - [ ] Compare against the openDJ baseline; keep golden cases for anything that wins.
-- [ ] Keep ordering and transition planning independently testable.
+- [x] Keep ordering and transition planning independently testable.
 
 ### Phase 4: Rune UI
 

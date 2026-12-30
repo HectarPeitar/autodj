@@ -342,289 +342,23 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
 @derive(std.Show, Copy)
 pub struct UnsupportedOrderMode {}
 
-priv struct SessionOrdering {
-    queue: Vec<u64>,
-    placements: Vec<ordering.Placement>,
-    notes: Vec<str>,
-}
-
-priv struct FreshPassPlan {
-    order: Vec<u64>,
-    placements: Vec<ordering.Placement>,
-    notes: Vec<str>,
-}
-
-priv fn Session.ordered_plan(s: Session, candidates: Vec<u64>, history: Vec<Option<str>>) -> SessionOrdering {
-    let items = std.Vec.new<ordering.Item>()
-    for track_id in candidates {
-        let index = s.track_features.find_index { item => item.track_id == track_id }
-        match index {
-            .Some(feature_index) => items.push(ordering.Item.from_features(s.track_features[feature_index])),
-            .None => items.push(ordering.Item.unknown_for(track_id)),
-        }
-    }
-    let queue = std.Vec.new<u64>()
-    if s.order_mode == protocol.OrderMode.EnergyAware {
-        let ordered = ordering.energy_aware_with_history(items, s.planned_length_seconds, ordering.Mixing.Harmonic, history)
-        for index in ordered.order {
-            queue.push(candidates[index])
-        }
-        SessionOrdering { queue: queue, placements: ordered.placements, notes: ordered.notes }
-    } else {
-        let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
-        for index in order {
-            queue.push(candidates[index])
-        }
-        SessionOrdering { queue: queue, placements: [], notes: [] }
-    }
-}
-
-fn feature_energy(features: [protocol.TrackFeatures], track_id: u64) -> Option<u8> {
-    let index = features.find_index { item => item.track_id == track_id }
-    match index {
-        .Some(i) => match features[i].energy_rating {
-            .Some(value) => if value >= 1u8 && value <= 10u8 { .Some(value) } else { .None },
-            .None => .None,
-        },
-        .None => .None,
-    }
-}
-
-fn feature_artist(features: [protocol.TrackFeatures], track_id: u64) -> Option<str> {
-    let index = features.find_index { item => item.track_id == track_id }
-    match index {
-        .Some(i) => features[i].artist_identity(),
-        .None => .None,
-    }
-}
-
 fn Session.artist_history(s: Session, last_played: Option<u64>) -> Vec<Option<str>> {
-    let history = std.Vec.new<Option<str>>()
-    for track_id in s.played_tracks {
-        history.push(feature_artist(s.track_features, track_id))
-    }
     let latest: Option<u64> = match last_played {
         .Some(id) => .Some(id),
         .None => s.current_track_id,
     }
-    match latest {
-        .Some(id) => {
-            let duplicate = s.played_tracks.len() > 0u64
-                && s.played_tracks[s.played_tracks.len() - 1u64] == id
-            if !duplicate {
-                history.push(feature_artist(s.track_features, id))
-            }
-        },
-        .None => (),
-    }
-    history
+    ordering.artist_history(s.track_features, s.played_tracks, latest)
 }
 
 pub fn Session.ordering_log_placements(s: Session) -> Vec<ordering.Placement> {
-    let final = std.Vec.new<ordering.Placement>()
-    let position = 0u64
-    while position < s.queue.len() {
-        let track_id = s.queue[position]
-        let pinned = (s.pins.find_index { pin => pin == position }).is_some()
-        let preserved_next = s.current_track_id.is_some() && position == 0u64
-        let raw_index = s.last_ordering.find_index { placement => placement.track_id == track_id }
-        let notes = std.Vec.new<str>()
-        let phase: str = if s.order_mode == protocol.OrderMode.EnergyAware { "fallback" } else { "smooth_flow" }
-        let target_energy: f64 = 0.0
-        let energy_rating = feature_energy(s.track_features, track_id)
-        let score: f64 = 0.0
-        let terms = std.Vec.new<ordering.ScoreTerm>()
-        match raw_index {
-            .Some(i) => {
-                let base = s.last_ordering[i].clone()
-                for note in move base.notes {
-                    notes.push(move note)
-                }
-                phase = base.phase
-                target_energy = base.target_energy
-                energy_rating = base.energy_rating
-                score = base.score
-                terms = base.terms
-            },
-            .None => {
-                if s.order_mode == protocol.OrderMode.EnergyAware {
-                    notes.push("energy aware placement was not scored; fallback")
-                } else {
-                    notes.push("smooth flow baseline")
-                }
-            },
-        }
-        if pinned {
-            notes.push("placed by Pin")
-        } else if preserved_next {
-            notes.push("next track preserved")
-        }
-        if position > 0u64 {
-            let previous_id = s.queue[position - 1u64]
-            match (feature_energy(s.track_features, previous_id), feature_energy(s.track_features, track_id)) {
-                (.Some(previous), .Some(current)) => {
-                    if ordering.is_large_energy_jump(previous, current) {
-                        let already_noted = (notes.find_index { note => note.contains("large energy jump") }).is_some()
-                        if !already_noted {
-                            notes.push("large energy jump ${previous} -> ${current} accepted in final Queue")
-                        }
-                    }
-                },
-                _ => (),
-            }
-            if s.order_mode == protocol.OrderMode.EnergyAware {
-                let previous_artist = feature_artist(s.track_features, previous_id)
-                let current_artist = feature_artist(s.track_features, track_id)
-                if protocol.artist_names_match(previous_artist, current_artist) {
-                    let previous_position = position - 1u64
-                    let previous_pinned = (s.pins.find_index { pin => pin == previous_position }).is_some()
-                    let has_same_artist_note = (notes.find_index { note => note.contains("same artist") }).is_some()
-                    let constrained_by_pins = s.pins.len() > 0u64
-                    if pinned || previous_pinned || constrained_by_pins {
-                        let has_pin_note = (notes.find_index { note => note.contains("same artist") && note.contains("Pin") }).is_some()
-                        if !has_pin_note {
-                            notes.push("same artist repeat forced by Pin")
-                        }
-                    } else if !has_same_artist_note {
-                        match current_artist {
-                            .Some(name) => notes.push("same artist repeat forced: artist ${name} has no other artist available"),
-                            .None => (),
-                        }
-                    }
-                }
-            }
-        }
-        final.push(ordering.Placement {
-            track_id: track_id,
-            position: position,
-            phase: phase,
-            target_energy: target_energy,
-            energy_rating: energy_rating,
-            score: score,
-            terms: terms,
-            notes: notes,
-        })
-        position += 1u64
-    }
-    final
-}
-
-priv fn apply_pins_to_order(
-    features: [protocol.TrackFeatures],
-    pins: Vec<u64>,
-    old_queue: Vec<u64>,
-    ordered: Vec<u64>,
-    pin_active_head: bool,
-    avoid_artist_adjacency: bool,
-) -> (Vec<u64>, Vec<u64>) {
-    let pinned_ids = std.Vec.new<u64>()
-    let pinned_positions = std.Vec.new<u64>()
-    let pinned_explicit = std.Vec.new<bool>()
-    let i = 0u64
-    while i < old_queue.len() {
-        let explicit = (pins.find_index { item => item == i }).is_some()
-        let implicit = pin_active_head && i == 0u64
-        if explicit || implicit {
-            let id = old_queue[i]
-            let still_present = (ordered.find_index { item => item == id }).is_some()
-            let already = (pinned_ids.find_index { item => item == id }).is_some()
-            if still_present && !already {
-                pinned_ids.push(id)
-                pinned_positions.push(i)
-                pinned_explicit.push(explicit)
-            }
-        }
-        i += 1u64
-    }
-    let remaining = std.Vec.new<u64>()
-    for id in ordered {
-        if (pinned_ids.find_index { item => item == id }).is_none() {
-            remaining.push(id)
-        }
-    }
-    let total = remaining.len() + pinned_ids.len()
-    if total == 0u64 {
-        return (std.Vec.new<u64>(), std.Vec.new<u64>())
-    }
-    let slots = std.Vec.new<Option<u64>>()
-    let s_i = 0u64
-    while s_i < total {
-        slots.push(.None)
-        s_i += 1u64
-    }
-    let new_pins = std.Vec.new<u64>()
-    let p = 0u64
-    while p < pinned_ids.len() {
-        let target = std.num.min(pinned_positions[p], total - 1u64)
-        let slot = target
-        let offset = 0u64
-        while offset < total {
-            let candidate = (target + offset) % total
-            if slots[candidate] is .None {
-                slot = candidate
-                break
-            }
-            offset += 1u64
-        }
-        slots[slot] = .Some(pinned_ids[p])
-        if pinned_explicit[p] {
-            new_pins = add_pin_sorted(new_pins, slot)
-        }
-        p += 1u64
-    }
-    let fill = 0u64
-    while fill < total {
-        if slots[fill] is .None && remaining.len() > 0u64 {
-            let prev_artist: Option<str> = if fill > 0u64 {
-                match slots[fill - 1u64] {
-                    .Some(id) => feature_artist(features, id),
-                    .None => .None,
-                }
-            } else {
-                .None
-            }
-            let next_artist: Option<str> = if fill + 1u64 < total {
-                match slots[fill + 1u64] {
-                    .Some(id) => feature_artist(features, id),
-                    .None => .None,
-                }
-            } else {
-                .None
-            }
-            let first_artist = feature_artist(features, remaining[0u64])
-            let first_conflict = protocol.artist_names_match(prev_artist, first_artist)
-                || protocol.artist_names_match(next_artist, first_artist)
-            let picked = 0u64
-            if first_conflict && avoid_artist_adjacency {
-                let scan = 1u64
-                let found = false
-                while scan < remaining.len() && !found {
-                    let candidate_artist = feature_artist(features, remaining[scan])
-                    let conflict = protocol.artist_names_match(prev_artist, candidate_artist)
-                        || protocol.artist_names_match(next_artist, candidate_artist)
-                    if !conflict {
-                        picked = scan
-                        found = true
-                    }
-                    scan += 1u64
-                }
-            }
-            let removed_remaining: Option<u64> = std.Vec.try_remove(mut remaining, picked)
-            match removed_remaining {
-                .Some(id) => slots[fill] = .Some(id),
-                .None => (),
-            }
-        }
-        fill += 1u64
-    }
-    let queue = std.Vec.new<u64>()
-    for slot in slots {
-        match slot {
-            .Some(id) => queue.push(id),
-            .None => (),
-        }
-    }
-    (queue, new_pins)
+    ordering.explain_queue(
+        s.track_features,
+        s.order_mode,
+        s.queue,
+        s.pins,
+        s.current_track_id.is_some(),
+        s.last_ordering,
+    )
 }
 
 pub fn Session.replan(mut s: Session) -> () {
@@ -642,16 +376,21 @@ pub fn Session.replan(mut s: Session) -> () {
         }
         i += 1u64
     }
-    let history = s.artist_history(.None)
-    let plan = s.ordered_plan(candidates, history)
-    let old_queue = s.queue.clone()
-    let active = s.current_track_id.is_some()
-    let avoid_artists = s.order_mode == protocol.OrderMode.EnergyAware
-    let (queue, new_pins) = apply_pins_to_order(s.track_features, s.pins, old_queue, plan.queue, active, avoid_artists)
+    let input = ordering.QueueInput {
+        order_mode: s.order_mode,
+        planned_length_seconds: s.planned_length_seconds,
+        candidates: candidates,
+        history: s.artist_history(.None),
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        pin_active_head: s.current_track_id.is_some(),
+        mixing: ordering.Mixing.Harmonic,
+    }
+    let plan = ordering.plan_queue(s.track_features, input)
     s.last_ordering = plan.placements
     s.last_ordering_notes = plan.notes
-    s.pins = new_pins
-    s.queue = queue
+    s.pins = plan.pins
+    s.queue = plan.queue
     let _ = s.sync_next_and_clear_pair()
 }
 
@@ -967,118 +706,22 @@ pub fn Session.elapsed_seconds(s: Session, now_seconds: f64) -> f64 {
     }
 }
 
-fn rotate_fresh_order(ordered: [u64], offset: u64, last_played: Option<u64>) -> Vec<u64> {
-    let count = ordered.len()
-    let rotated = std.Vec.new<u64>()
-    let k = 0u64
-    while k < count {
-        rotated.push(ordered[(offset + k) % count])
-        k += 1u64
-    }
-    if count > 1u64 {
-        match last_played {
-            .Some(last) => {
-                if rotated[0u64] == last {
-                    let moved = rotated[0u64]
-                    std.Vec.drop_front(mut rotated, 1u64)
-                    rotated.push(moved)
-                }
-            },
-            .None => (),
-        }
-    }
-    rotated
-}
-
-fn artist_adjacency_free(features: [protocol.TrackFeatures], ids: [u64]) -> bool {
-    let position = 1u64
-    while position < ids.len() {
-        let previous = feature_artist(features, ids[position - 1u64])
-        let current = feature_artist(features, ids[position])
-        if protocol.artist_names_match(previous, current) {
-            return false
-        }
-        position += 1u64
-    }
-    true
-}
-
-fn reorder_artist_safe(features: [protocol.TrackFeatures], ids: [u64]) -> Vec<u64> {
-    let remaining = std.Vec.new<u64>()
-    for id in ids {
-        remaining.push(id)
-    }
-    let out = std.Vec.new<u64>()
-    let last_artist: Option<str> = .None
-    while remaining.len() > 0u64 {
-        let picked = 0u64
-        match last_artist.clone() {
-            .Some(_) => {
-                let scan = 0u64
-                let found = false
-                while scan < remaining.len() && !found {
-                    let candidate_artist = feature_artist(features, remaining[scan])
-                    if !protocol.artist_names_match(last_artist, candidate_artist) {
-                        picked = scan
-                        found = true
-                    }
-                    scan += 1u64
-                }
-            },
-            .None => (),
-        }
-        let removed: Option<u64> = std.Vec.try_remove(mut remaining, picked)
-        match removed {
-            .Some(id) => {
-                last_artist = feature_artist(features, id)
-                out.push(id)
-            },
-            .None => break,
-        }
-    }
-    out
-}
-
-priv fn Session.fresh_pass_plan(
+priv fn Session.fresh_pass_input(
     s: Session,
     last_played: Option<u64>,
     pass_number: u64,
-) -> FreshPassPlan {
-    let candidates = std.Vec.new<u64>()
-    let i = 0u64
-    while i < s.pool.len() {
-        candidates.push(s.pool[i])
-        i += 1u64
+) -> ordering.FreshPassInput {
+    ordering.FreshPassInput {
+        order_mode: s.order_mode,
+        planned_length_seconds: s.planned_length_seconds,
+        pool: s.pool.clone(),
+        history: s.artist_history(last_played),
+        last_played: last_played,
+        pass_number: pass_number,
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        mixing: ordering.Mixing.Harmonic,
     }
-    let history = s.artist_history(last_played)
-    let plan = s.ordered_plan(candidates, history)
-    let ordered = plan.queue.clone()
-    let count = ordered.len()
-    if count == 0u64 {
-        return FreshPassPlan { order: ordered, placements: plan.placements, notes: plan.notes }
-    }
-    let offset = if count > 1u64 && pass_number > 1u64 {
-        (pass_number - 1u64) % count
-    } else {
-        0u64
-    }
-    let chosen = rotate_fresh_order(ordered, offset, last_played)
-    let picked = chosen.clone()
-    let safe = artist_adjacency_free(s.track_features, chosen)
-    if s.order_mode == protocol.OrderMode.EnergyAware && !safe {
-        let attempts = 1u64
-        let found = false
-        while attempts < count && !found {
-            let candidate_offset = (offset + attempts) % count
-            let candidate = rotate_fresh_order(ordered, candidate_offset, last_played)
-            if artist_adjacency_free(s.track_features, candidate) {
-                picked = candidate
-                found = true
-            }
-            attempts += 1u64
-        }
-    }
-    FreshPassPlan { order: picked, placements: plan.placements, notes: plan.notes }
 }
 
 pub fn Session.fresh_pass_order(
@@ -1086,39 +729,23 @@ pub fn Session.fresh_pass_order(
     last_played: Option<u64>,
     pass_number: u64,
 ) -> Vec<u64> {
-    let fresh = s.fresh_pass_plan(last_played, pass_number)
-    fresh.order
+    let input = s.fresh_pass_input(last_played, pass_number)
+    let fresh = ordering.fresh_pass_order(s.track_features, input)
+    fresh.queue
 }
 
 pub fn Session.start_fresh_pass(mut s: Session, last_played: Option<u64>) -> Option<u64> {
     let next_pass = if s.pass_number < 1u64 { 1u64 } else { s.pass_number + 1u64 }
-    let fresh = s.fresh_pass_plan(last_played, next_pass)
-    let order = fresh.order
+    let pool_len = s.pool.len()
+    let input = s.fresh_pass_input(last_played, next_pass)
+    let fresh = ordering.plan_start_fresh_pass(s.track_features, input)
     s.last_ordering = fresh.placements
     s.last_ordering_notes = fresh.notes
-    let count = order.len()
-    let base = std.Vec.new<u64>()
-    let i = 0u64
-    while i < count {
-        let track_id = order[i]
-        let skip_current = count > 1u64 && last_played == .Some(track_id)
-        if !skip_current {
-            base.push(track_id)
-        }
-        i += 1u64
-    }
-    let ordered_base = base.clone()
-    if s.order_mode == protocol.OrderMode.EnergyAware {
-        ordered_base = reorder_artist_safe(s.track_features, base)
-    }
-    let old_queue = s.queue.clone()
-    let avoid_artists = s.order_mode == protocol.OrderMode.EnergyAware
-    let (queue, new_pins) = apply_pins_to_order(s.track_features, s.pins, old_queue, ordered_base, false, avoid_artists)
-    s.queue = queue
-    s.pins = new_pins
+    s.queue = fresh.queue
+    s.pins = fresh.pins
     s.played_tracks = []
     s.clear_pair_state()
-    if count > 0u64 {
+    if pool_len > 0u64 {
         s.pass_number = next_pass
         s.fresh_pass_active = true
     } else {
@@ -1156,15 +783,12 @@ pub fn Session.prepare_playback_from_queue(mut s: Session) -> Option<PlaybackSta
 
 pub fn Session.prepare_fresh_pass_playback(mut s: Session, last_played: Option<u64>) -> Option<PlaybackStart> {
     let next_pass = if s.pass_number < 1u64 { 1u64 } else { s.pass_number + 1u64 }
-    let fresh = s.fresh_pass_plan(last_played, next_pass)
-    let order = fresh.order
+    let input = s.fresh_pass_input(last_played, next_pass)
+    let fresh = ordering.plan_playback_fresh_pass(s.track_features, input)
     s.last_ordering = fresh.placements
     s.last_ordering_notes = fresh.notes
-    let old_queue = s.queue.clone()
-    let avoid_artists = s.order_mode == protocol.OrderMode.EnergyAware
-    let pinned = apply_pins_to_order(s.track_features, s.pins, old_queue, order, false, avoid_artists)
-    let ordered = pinned.0
-    let new_pins = pinned.1
+    let ordered = fresh.queue
+    let new_pins = fresh.pins
     if ordered.len() == 0u64 {
         s.queue = []
         s.pins = []
@@ -1239,55 +863,42 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
 }
 
 pub fn Session.apply_mix_plan(mut s: Session, move response: protocol.MixPlanResponse) -> () {
-    match move response {
-        .Planned { plan, to_track_id, .. } => {
-            s.pending_plan = .Some(plan)
-            s.pending_fallback_reason = .None
-            s.pending_fallback_message = .None
-            s.clear_track_warning("missing_analysis", to_track_id)
-        },
-        .Fallback { reason, message, to_track_id, .. } => {
-            s.pending_plan = .None
-            s.pending_fallback_reason = .Some(reason)
-            if reason == protocol.MixPlanFallbackReason.MissingFeatures {
-                s.record_warning("missing_analysis", message.clone(), .Some(to_track_id))
-            }
-            s.pending_fallback_message = .Some(message)
-        },
+    let decision = transition.pending_from_mix_plan(move response)
+    s.pending_plan = decision.plan.clone()
+    s.pending_fallback_reason = decision.fallback_reason
+    s.pending_fallback_message = decision.fallback_message.clone()
+    match decision.clear_missing_analysis {
+        .Some(track_id) => s.clear_track_warning("missing_analysis", track_id),
+        .None => (),
+    }
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
     }
 }
 
-pub fn Session.apply_mix_plan_error(mut s: Session, code: str, message: str) -> () {
-    let to_track_id = s.next_track_id
-    let warning = "${message}; using Default fade"
-    s.pending_plan = .None
-    s.pending_fallback_reason = .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
-    s.pending_fallback_message = .Some(warning)
-    s.record_warning("mix_plan_error", "${code}: ${message}", to_track_id)
+pub fn Session.apply_mix_plan_error(
+    mut s: Session,
+    code: str,
+    message: str,
+) -> Vec<protocol.Diagnostic> {
+    let decision = transition.pending_from_mix_plan_error(code, message, s.next_track_id)
+    s.pending_plan = decision.plan.clone()
+    s.pending_fallback_reason = decision.fallback_reason
+    s.pending_fallback_message = decision.fallback_message.clone()
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
+    }
+    decision.warnings
 }
 
 pub fn Session.arm_request(s: Session) -> Option<protocol.ArmRequest> {
-    match s.next_track_id {
-        .Some(track_id) => .Some(protocol.ArmRequest {
-            track_id: track_id,
-            plan: s.pending_plan.clone(),
-        }),
-        .None => .None,
-    }
+    transition.arm_request(s.next_track_id, s.pending_plan)
 }
 
 pub fn Session.apply_play_response(mut s: Session, response: protocol.PlayResponse) -> () {
     s.current_track_id = .Some(response.track_id)
     s.playback_state = protocol.TransportState.Playing
     s.playback_position = 0.0
-}
-
-fn default_fade_warning(message: str) -> str {
-    if message.contains("Default fade") {
-        message.clone()
-    } else {
-        "${message}; using Default fade"
-    }
 }
 
 fn Session.refresh_preload_lock(mut s: Session) -> bool {
@@ -1314,58 +925,26 @@ fn Session.refresh_preload_lock(mut s: Session) -> bool {
 }
 
 pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse) -> () {
-    s.last_arm_plan = response.plan.clone()
-    let fallback_reason: Option<protocol.MixPlanFallbackReason> = match response.fallback_reason.clone() {
-        .Some(reason) => .Some(reason),
-        .None => match s.pending_fallback_reason.clone() {
-            .Some(reason) => .Some(reason),
-            .None => {
-                if response.mode == protocol.ArmMode.DefaultFade {
-                    .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
-                } else {
-                    .None
-                }
-            },
-        },
-    }
-    let warning: Option<str> = match response.warning.clone() {
-        .Some(warning) => .Some(warning),
-        .None => match s.pending_fallback_message.clone() {
-            .Some(message) => .Some(default_fade_warning(message)),
-            .None => {
-                if response.mode == protocol.ArmMode.DefaultFade {
-                    .Some("no Mix plan is available; using Default fade")
-                } else {
-                    .None
-                }
-            },
-        },
-    }
-    s.clear_track_warning("transition_fallback", response.track_id)
+    let to_track_id = response.track_id
+    let plan = response.plan.clone()
+    let decision = transition.decide_arm(
+        s.current_track_id,
+        s.pending_fallback_reason,
+        s.pending_fallback_message,
+        response.clone(),
+    )
+    s.last_arm_plan = plan
+    s.clear_track_warning("transition_fallback", to_track_id)
     s.clear_warning_code("already_playing")
-    if warning is .Some(text) {
-        s.record_warning("transition_fallback", text, .Some(response.track_id))
+    match decision.clear_missing_analysis {
+        .Some(track_id) => s.clear_track_warning("missing_analysis", track_id),
+        .None => (),
     }
-    if fallback_reason == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-        match warning.clone() {
-            .Some(text) => s.record_warning("missing_analysis", text, .Some(response.track_id)),
-            .None => s.record_warning("missing_analysis", "track has not been analysed; using Default fade", .Some(response.track_id)),
-        }
-    } else {
-        s.clear_track_warning("missing_analysis", response.track_id)
+    for warning in decision.warnings {
+        s.record_warning(warning.code, warning.message, warning.track_id)
     }
-    s.transition = .Some(protocol.TransitionStatus {
-        from_track_id: s.current_track_id,
-        to_track_id: response.track_id,
-        mode: response.mode,
-        state: protocol.TransitionState.Armed,
-        mix_point: response.mix_point,
-        mix_end: response.mix_end,
-        progress: 0.0,
-        fallback_reason: fallback_reason,
-        warning: warning.clone(),
-    })
-    s.next_track_id = .Some(response.track_id)
+    s.transition = .Some(move decision.status)
+    s.next_track_id = .Some(to_track_id)
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
@@ -1513,70 +1092,16 @@ pub fn Session.clear_start_pending(mut s: Session) -> () {
 }
 
 
-fn feature_index_of(s: Session, track_id: Option<u64>) -> Option<u64> {
-    match track_id {
-        .Some(id) => s.track_features.find_index { item => item.track_id == id },
-        .None => .None,
-    }
-}
-
 pub fn Session.transition_log_details(
     s: Session,
     reason: str,
     status: protocol.TransitionStatus,
 ) -> TransitionLogDetails {
-    let plan: Option<protocol.MixPlan> = s.last_arm_plan.clone()
-    let in_point: Option<f64> = match plan.clone() {
-        .Some(value) => .Some(value.in_point),
-        .None => .None,
-    }
-    let from_phrase: Option<str> = match plan.clone() {
-        .Some(value) => match value.from_phrase {
-            .Some(phrase) => .Some(phrase.kind.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
-    let to_phrase: Option<str> = match plan.clone() {
-        .Some(value) => match value.to_phrase {
-            .Some(phrase) => .Some(phrase.kind.clone()),
-            .None => .None,
-        },
-        .None => .None,
-    }
-    let from_index = feature_index_of(s, status.from_track_id)
-    let to_index = feature_index_of(s, .Some(status.to_track_id))
-    TransitionLogDetails {
-        reason: reason.clone(),
-        status: status.clone(),
-        in_point: in_point,
-        from_phrase: from_phrase,
-        to_phrase: to_phrase,
-        from_energy: match from_index {
-            .Some(i) => s.track_features[i].energy_rating,
-            .None => .None,
-        },
-        from_key: match from_index {
-            .Some(i) => .Some(s.track_features[i].key.clone()),
-            .None => .None,
-        },
-        from_bpm: match from_index {
-            .Some(i) => .Some(s.track_features[i].bpm),
-            .None => .None,
-        },
-        to_energy: match to_index {
-            .Some(i) => s.track_features[i].energy_rating,
-            .None => .None,
-        },
-        to_key: match to_index {
-            .Some(i) => .Some(s.track_features[i].key.clone()),
-            .None => .None,
-        },
-        to_bpm: match to_index {
-            .Some(i) => .Some(s.track_features[i].bpm),
-            .None => .None,
-        },
-        skipped: reason == "next",
-        audio_error: s.last_audio_error.clone(),
-    }
+    transition.log_details(
+        s.track_features,
+        reason,
+        status,
+        s.last_arm_plan,
+        s.last_audio_error,
+    )
 }

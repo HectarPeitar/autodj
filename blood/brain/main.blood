@@ -806,8 +806,10 @@ fn handle_engine_response(
         },
         .StartMixPlan => {
             if error is .Some(err) {
-                session.apply_mix_plan_error(err.code, err.message)
-                logs.warning("mix_plan_error", "${err.code}: ${err.message}", session.next_track_id)
+                let warnings = session.apply_mix_plan_error(err.code, err.message)
+                for warning in warnings {
+                    logs.warning(warning.code, warning.message, warning.track_id)
+                }
                 match session.current_track_id {
                     .Some(current) => send_play_request(
                         mut logs,
@@ -943,8 +945,10 @@ fn handle_engine_response(
         },
         .AdvanceMixPlan => {
             if error is .Some(err) {
-                session.apply_mix_plan_error(err.code, err.message)
-                logs.warning("mix_plan_error", "${err.code}: ${err.message}", session.next_track_id)
+                let warnings = session.apply_mix_plan_error(err.code, err.message)
+                for warning in warnings {
+                    logs.warning(warning.code, warning.message, warning.track_id)
+                }
                 if session.next_track_id is .Some(_) {
                     send_arm_request(
                         mut logs,
@@ -1900,23 +1904,10 @@ fn log_lock_change(
 fn log_arm_transition(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
     match s.transition.clone() {
         .Some(status) => {
-            let warning_text: Option<str> = status.warning.clone()
-            let fallback: Option<protocol.MixPlanFallbackReason> = status.fallback_reason
-            let to_id = status.to_track_id
             let details = s.transition_log_details(reason, status)
             logs.transition(details)
-            match warning_text {
-                .Some(text) => {
-                    logs.warning("transition_fallback", text, .Some(to_id))
-                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-                        logs.warning("missing_analysis", text, .Some(to_id))
-                    }
-                },
-                .None => {
-                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
-                        logs.warning("missing_analysis", "track has not been analysed; using Default fade", .Some(to_id))
-                    }
-                },
+            for warning in transition.arm_warnings(status) {
+                logs.warning(warning.code, warning.message, warning.track_id)
             }
         },
         .None => (),
