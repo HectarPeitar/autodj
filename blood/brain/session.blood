@@ -135,10 +135,16 @@ pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) 
     let track_id = failure.track_id
     s.clear_analysis_progress(track_id)
     s.remove_track(track_id)
-    s.warnings.push(protocol.Diagnostic {
+    let existing = s.warnings.find_index { item => item.track_id == .Some(track_id) && item.code == failure.code }
+    let warning = protocol.Diagnostic {
         code: failure.code.clone(),
         message: failure.message.clone(),
         track_id: .Some(track_id),
         path: .None,
-    })
+    }
+    if existing is .Some(i) {
+        s.warnings[i] = warning
+    } else {
+        s.warnings.push(warning)
+    }
 }

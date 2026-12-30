@@ -118,6 +118,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     request,
                                     move ok,
                                     move error,
+                                    line,
                                 )
                                 match outcome {
                                     .Continue => (),
@@ -204,29 +205,54 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     }
                                     match move open_pool {
                                         .Some(request) => {
-                                            let total_paths = request.paths.len()
-                                            session.begin_import(total_paths)
-                                            let engine_id = next_engine_id
-                                            next_engine_id += 1u64
-                                            let engine_request = protocol.Message.Request {
-                                                id: engine_id,
-                                                method: protocol.IMPORT_METHOD,
-                                                params: encode_params(protocol.ImportRequest { paths: request.paths }),
-                                            }
-                                            if send_engine(mut engine, engine_request) {
-                                                pending.push(PendingRequest {
-                                                    engine_id: engine_id,
-                                                    ui_id: .Some(id),
-                                                    kind: .Import,
-                                                    total_paths: total_paths,
-                                                })
-                                                if !send_snapshot(session) {
+                                            let import_pending = pending.find_index { pending_request => pending_request.kind == PendingKind.Import }
+                                            if import_pending is .Some(_) {
+                                                let error = protocol.Message.Response {
+                                                    id: id,
+                                                    ok: .Unchanged,
+                                                    error: .Some(protocol.ResponseError {
+                                                        code: "busy",
+                                                        message: "a Pool import is already in flight",
+                                                    }),
+                                                }
+                                                if !send_ui(error) {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
                                             } else {
-                                                exit_code = 0u8
-                                                running = false
+                                                let total_paths = request.paths.len()
+                                                match encode_params(protocol.ImportRequest { paths: request.paths }) {
+                                                    .Some(params) => {
+                                                        session.begin_import(total_paths)
+                                                        let engine_id = next_engine_id
+                                                        next_engine_id += 1u64
+                                                        let engine_request = protocol.Message.Request {
+                                                            id: engine_id,
+                                                            method: protocol.IMPORT_METHOD,
+                                                            params: params,
+                                                        }
+                                                        if send_engine(mut engine, engine_request) {
+                                                            pending.push(PendingRequest {
+                                                                engine_id: engine_id,
+                                                                ui_id: .Some(id),
+                                                                kind: .Import,
+                                                                total_paths: total_paths,
+                                                            })
+                                                            if !send_snapshot(session) {
+                                                                exit_code = 0u8
+                                                                running = false
+                                                            }
+                                                        } else {
+                                                            exit_code = 0u8
+                                                            running = false
+                                                        }
+                                                    },
+                                                    .None => {
+                                                        log("failed to encode import request params")
+                                                        exit_code = 1u8
+                                                        running = false
+                                                    },
+                                                }
                                             }
                                         },
                                         .None => {
@@ -318,11 +344,11 @@ fn handle_engine_response(
     request: PendingRequest,
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
+    line: str,
 ) -> Outcome needs { std.sys.Stdio } {
     match request.kind {
         .Import => {
             if error is .Some(err) {
-                session.finish_import(request.total_paths)
                 session.record_error(err.code, err.message)
                 if request.ui_id is .Some(ui_id) {
                     let response = protocol.Message.Response {
@@ -371,48 +397,45 @@ fn handle_engine_response(
                         }
                         let track_ids = std.Vec.new<u64>()
                         for track in import_response.tracks {
-                            track_ids.push(track.track_id)
+                            let cached = session.track_features.find_index { item => item.track_id == track.track_id }
+                            if cached is .None {
+                                track_ids.push(track.track_id)
+                            }
                         }
                         if track_ids.len() > 0u64 {
-                            let engine_id = next_engine_id
-                            next_engine_id += 1u64
-                            let analyse = protocol.Message.Request {
-                                id: engine_id,
-                                method: protocol.ANALYSE_METHOD,
-                                params: encode_params(protocol.AnalyseRequest { track_ids: track_ids }),
-                            }
-                            if send_engine(mut engine, analyse) {
-                                pending.push(PendingRequest {
-                                    engine_id: engine_id,
-                                    ui_id: .None,
-                                    kind: .Analyse,
-                                    total_paths: 0u64,
-                                })
-                                .Continue
-                            } else {
-                                .ExitOk
+                            match encode_params(protocol.AnalyseRequest { track_ids: track_ids }) {
+                                .Some(params) => {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let analyse = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.ANALYSE_METHOD,
+                                        params: params,
+                                    }
+                                    if send_engine(mut engine, analyse) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: .None,
+                                            kind: .Analyse,
+                                            total_paths: 0u64,
+                                        })
+                                        .Continue
+                                    } else {
+                                        .ExitOk
+                                    }
+                                },
+                                .None => {
+                                    log("failed to encode analyse request params")
+                                    .ExitError
+                                },
                             }
                         } else {
                             .Continue
                         }
                     },
                     .None => {
-                        session.finish_import(request.total_paths)
-                        session.record_error("invalid_response", "engine import response could not be decoded")
-                        if request.ui_id is .Some(ui_id) {
-                            let response = protocol.Message.Response {
-                                id: ui_id,
-                                ok: .Unchanged,
-                                error: .Some(protocol.ResponseError {
-                                    code: "invalid_response",
-                                    message: "engine import response could not be decoded",
-                                }),
-                            }
-                            if !send_ui(response) {
-                                return .ExitOk
-                            }
-                        }
-                        if send_snapshot(session) { .Continue } else { .ExitOk }
+                        log("malformed import response payload: offending line \"${line}\"")
+                        .ExitError
                     },
                 }
             }
@@ -516,8 +539,13 @@ fn decode_params<T: std.Json>(params: std.json.Value) -> T fails { std.json.Bad 
     std.json.decode<T>(std.json.encode(params))?
 }
 
-fn encode_params<T: std.Json>(value: T) -> std.json.Value {
-    std.json.Value.parse(std.json.encode(value)) ?? std.json.Value.Null
+fn encode_params<T: std.Json>(value: T) -> Option<std.json.Value> {
+    let encoded: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(std.json.encode(value))?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    encoded
 }
 
 fn send_snapshot(s: Session) -> bool needs { std.sys.Stdio } {

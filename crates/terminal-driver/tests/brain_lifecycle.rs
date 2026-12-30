@@ -596,6 +596,7 @@ while read line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"import"'*)
+      printf 'received-import %s\n' "$line" >&2
       printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":100},{"track_id":101}],"errors":[{"path":"/music/missing.wav","code":"not_found","message":"path does not exist"}]}}\n' "$id"
       ;;
     *'"method":"analyse"'*)
@@ -617,7 +618,7 @@ done"#,
     brain.send(&Message::request(
         1,
         OPEN_POOL_METHOD,
-        serde_json::json!({"paths": ["/music/set", "/music/missing.wav"]}),
+        serde_json::json!({"paths": ["/music/set", "/music/list.m3u8", "/music/a.wav", "/music/missing.wav"]}),
     ));
 
     let mut saw_import_start = false;
@@ -636,7 +637,7 @@ done"#,
                 let snapshot: SessionSnapshot = serde_json::from_value(event.data)
                     .expect("snapshot payload");
                 if let Some(progress) = snapshot.import_progress.as_ref() {
-                    if progress.completed_paths == 0 && progress.total_paths == 2 {
+                    if progress.completed_paths == 0 && progress.total_paths == 4 {
                         saw_import_start = true;
                     }
                 }
@@ -677,6 +678,13 @@ done"#,
     }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("/music/set")
+            && stderr.contains("/music/list.m3u8")
+            && stderr.contains("/music/a.wav")
+            && stderr.contains("/music/missing.wav"),
+        "Brain should forward all folder, playlist and file paths: {stderr}"
+    );
     assert!(saw_import_start, "missing initial import progress snapshot");
     assert!(saw_import_errors, "missing per-path import error snapshot");
     assert!(saw_progress, "missing analysis progress snapshot");
@@ -684,8 +692,8 @@ done"#,
     assert_eq!(
         final_snapshot.import_progress,
         Some(autodj_protocol::ImportProgress {
-            completed_paths: 2,
-            total_paths: 2,
+            completed_paths: 4,
+            total_paths: 4,
         })
     );
 }
@@ -815,13 +823,41 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
         "brain client failed\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(stdout.contains("Response open_pool ok"), "stdout: {stdout}");
-    assert!(stdout.contains("\"track_features\":[{"), "stdout: {stdout}");
-    assert!(stdout.contains("\"analysis_progress\":[{"), "stdout: {stdout}");
-    assert!(stdout.contains("\"pool\":["), "stdout: {stdout}");
+    let snapshots: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("Event session_snapshot "))
+        .map(|json| serde_json::from_str(json).expect("snapshot JSON"))
+        .collect();
     assert!(
-        stdout.contains(&missing.to_string_lossy().to_string())
-            && stdout.contains("not_found"),
-        "stdout: {stdout}"
+        snapshots.iter().any(|snapshot| !snapshot["analysis_progress"]
+            .as_array()
+            .unwrap()
+            .is_empty()),
+        "expected an analysis progress snapshot: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| !snapshot["track_features"]
+            .as_array()
+            .unwrap()
+            .is_empty()),
+        "expected a snapshot with track features: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| !snapshot["pool"]
+            .as_array()
+            .unwrap()
+            .is_empty()),
+        "expected finished tracks to join the Pool: {stdout}"
+    );
+    let missing_text = missing.to_string_lossy().into_owned();
+    assert!(
+        snapshots.iter().any(|snapshot| snapshot["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|error| error["path"].as_str() == Some(missing_text.as_str())
+                && error["code"] == "not_found")),
+        "expected the missing path error in a snapshot: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
 }
