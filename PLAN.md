@@ -257,16 +257,16 @@ autodj/
 - [x] Three-process lifecycle without Rune: terminal Brain client, Brain spawning the sibling Engine, version handshakes, initial Session snapshot, fatal link errors and link-loss shutdown.
 - [x] Terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
 - [x] Pool import and analysis progress: forward open_pool imports to Engine, request analysis, fill the feature cache, join analysed tracks to the Pool, exclude failed tracks with warnings, and surface per-path and request errors in snapshots.
-- [ ] Maintain Queue and Pins.
+- [x] Maintain Queue and Pins.
 - [x] Maintain Preload lock and Session playback/transition state.
 - [x] Implement Smooth flow ordering and compare against the Smooth flow fixture cases.
 - [ ] Implement the remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse) against fixtures; deferred from #14.
-- [ ] Next-track picker and default-fade fallback when tracks lack analysis.
+- [x] Next-track picker and default-fade fallback when tracks lack analysis.
 - [x] Arm the first transition plan with the Engine; handle pause/resume and Stop.
-- [ ] Handle Next, queue edits and warnings.
+- [x] Handle Next, queue edits and warnings.
 - [x] Gate Start on two analyzed tracks.
-- [ ] Loop the Pool or stop at the planned end.
-- [ ] Log decisions and transitions.
+- [x] Loop the Pool or stop at the planned end.
+- [x] Log decisions and transitions.
 
 ### Phase 3: energy-aware ordering experiment
 
