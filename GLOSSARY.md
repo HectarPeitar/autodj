@@ -21,26 +21,33 @@ A single piece of music in the **Library**.
 _Avoid_: song
 
 **Library**:
-The dedicated collection of imported **Track**s and their analysis, owned by the **Engine**. It is separate from any live openDJ library.
+The dedicated collection of imported **Track**s, their analysis and **Crate**s, owned by the **Engine**. It is separate from any live openDJ library.
 _Avoid_: database, DJ library
 
+**Crate**:
+A named, persistent collection of **Track**s in the **Library**, kept for planning parties ahead of time. A **Crate** has no order of its own, holds each **Track** at most once, and a **Track** may be in many **Crate**s. **Crate**s persist across launches and are never changed by a **Session**.
+_Avoid_: playlist, pool (for a stored collection)
+
 **Pool**:
-The **Library** **Track**s the operator has made eligible for the current **Session**; the **Brain** only schedules tracks from the **Pool**.
+The **Track**s of the current **Session**: those in the **Queue** when it starts, the current **Track**, and any **Track** the operator later adds to the **Queue**. Nothing enters the **Pool** from a **Crate** without an explicit operator queue action.
 
 **Queue**:
-The **Brain**'s ordered list of **Track**s still to play in a **Session**, not including the current track. The operator can add, move or remove upcoming tracks, except where the **Preload lock** applies.
+The **Brain**'s ordered list of **Track**s still to play in a **Session**, not including the current **Track**. The operator builds it explicitly from the **Library** or **Crate**s and edits it by adding, moving or removing entries, except where the **Preload lock** applies. **Energy aware** orders the part after the latest **Pin**.
 
 **Pin**:
-An operator-chosen placement in the **Queue** that survives automatic re-planning until the **Order mode** changes.
+An operator-chosen placement in the **Queue** that survives ordering. Before Play only a **Track** dragged to position 0 is a **Pin** (the opener and the starting point of the ordering calculation); while playing, dragging a row to a new position pins it there. The rows up to and including the latest **Pin** keep their slots; only the rows after the latest **Pin** are reordered.
 
 **Pass**:
-One traversal of the **Pool** through the **Queue**. When the **Queue** runs out without a **Planned set length**, a fresh **Pass** starts in a new order.
+One traversal of the **Pool** through the **Queue**. When the **Queue** runs out without a **Planned set length**, the **Queue end behaviour** either ends the **Session** or starts a fresh **Pass** over the **Track**s already played in the **Session**, in a new order with no **Pin**s.
 
 **Session**:
 One continuous party run, with its own **Pool**, **Queue**, current **Track**, transitions and logs, driven by one **Brain**.
 
 **Planned set length**:
 An optional target duration for a **Session**. When set, the **Brain** finishes the cool-down and ends the **Session** at that point instead of starting a fresh **Pass**.
+
+**Queue end behaviour**:
+The **Session** rule for what happens when the **Queue** runs out without a **Planned set length**: **Repeat** replays the **Track**s already played in the **Session** in a fresh **Pass**; **Stop** ends the **Session**.
 
 ## Track structure and analysis
 
@@ -165,6 +172,12 @@ The **Mixer** control that sets how much of each **Deck** reaches the **Main out
 **Beatmatching**:
 Matching the **Tempo** and beat alignment of two **Track**s so they play as one during a **Transition**.
 
+**Keylock**:
+The playback setting that keeps a **Track**'s **Key** unchanged when its **Tempo** is shifted. Both **Deck**s play with **Keylock** on so **Beatmatching** and **Tempo reset** do not change the heard **Key**.
+
+**Tempo reset**:
+The return of the playing **Deck**'s **Tempo** to the **Track**'s own BPM after a **Transition**, at 0.5% a second, using openDJ's rate reset with **Keylock** on.
+
 **Transition**:
 The change from the outgoing **Track** to the incoming one; the **Engine** executes it from an armed **Mix plan** or the **Default fade**.
 
@@ -208,10 +221,10 @@ The **Brain**'s rule for choosing and arming the **Mix plan** or **Default fade*
 ## Ordering and energy
 
 **Order mode**:
-A named rule set that orders the **Pool** into the **Queue**. openDJ's six orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Smooth flow, Reverse) are the baselines; **Energy aware** is a separate mode.
+A named rule set that orders the **Pool** into the **Queue**. openDJ's six orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Smooth flow, Reverse) are the baselines; **Energy aware** is the mode the UI exposes.
 
 **Energy aware**:
-The **Order mode** that shapes the **Queue** along the **Energy arc**; the default order mode.
+The **Order mode** that shapes the **Queue** along the **Energy arc**; the default and only order mode the UI offers.
 
 **Artist rule**:
 The rule that never schedules the same artist on consecutive **Track**s while another artist is available in the **Pool**, treats recent repeats as a soft penalty, and repeats only when the **Pool** leaves no choice.

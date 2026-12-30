@@ -10,9 +10,10 @@ The app is its own product and can change freely. The durable outputs are the te
 
 - **Target: native Windows.** The party build runs on Windows with one stereo main output (no headphone pre-listen, no internet needed), built and tested natively there; WSL is for development and Linux-side checks. Blood's Windows build needs Clang + MSVC Build Tools.
 - **UI: Rune**, in Rust. The UI displays state and sends user intents. It contains no queue, policy or audio logic.
-- **Brain: Blood.** Pool, queue, ordering, next-track choice, energy/key rules, transition policy, session state and logs live here.
-- **Engine: Rust sidecar** wrapping `opendj-engine`, `opendj-library` and the pure `opendj-app-core` mix-plan code for import, analysis, playback, decks and mixer. It owns the dedicated Library database and exposes openDJ's phrase-aware mix plan as a query. All real-time audio stays in this process.
+- **Brain: Blood.** Queue, Pins, ordering, next-track choice, energy/key rules, transition policy, queue-end behaviour, session state and logs live here. Crates are Library data, not Brain state.
+- **Engine: Rust sidecar** wrapping `opendj-engine`, `opendj-library` and the pure `opendj-app-core` mix-plan code for import, analysis, playback, decks and mixer. It owns the dedicated Library database, including its Crates and stored analysis, and exposes openDJ's phrase-aware mix plan as a query. All real-time audio stays in this process.
 - **Transport: JSON lines over stdio.** UI spawns Brain; Brain spawns Engine. Each link starts with a version handshake; commands carry request ids; processes push events. There is no session file, reattach or live crash recovery: if any process or link fails, the music stops with a quick fade and the app is relaunched from scratch.
+- **Crates are persistent; the Queue is explicit.** Named, unordered Crates live in the Engine's Library (openDJ's crate storage) so music can be organised ahead of time. Imports add only to the Library. The operator builds the Session's Queue explicitly from Library tracks and Crates; a Session never pulls an unqueued track from a Crate automatically. The settled Phase 4 shape is in `docs/phase-4-ui.md`.
 - **Licence: GPL-2.0-or-later**, matching openDJ. Upstream Rune and Blood toolchains are MIT and keep their own licences and notices.
 - The repository is public.
 
@@ -24,11 +25,11 @@ Rune UI (Rust)
         │ JSON lines over stdio (UI spawns Brain)
         ▼
 Blood brain
-  pool, queue, ordering, next-track pick, energy/key policy, transition rules, logs
+  queue, pins, ordering, next-track pick, energy/key policy, transition rules, logs
         │ JSON lines over stdio (Brain spawns Engine)
         ▼
 Rust engine sidecar
-  openDJ library/analysis + playback + suggested phrase mix plan
+  openDJ library, crates and analysis + playback + suggested phrase mix plan
 ```
 
 The three processes are separate because the UI and Engine are Rust while the Brain is Blood. Any closed link ends the Session: the Engine fades quickly, logs why and exits.
@@ -43,11 +44,13 @@ There is exactly one owner for each piece of state:
 
 | State | Owner | Reaches others as |
 | --- | --- | --- |
-| Library, analysis, decks/mixer, audio output, execution of an armed plan | Engine | protocol feature records and events |
-| Pool, Queue, Pins, Preload lock, order mode, planned length, Energy arc, transition policy, Session logs | Brain | snapshots to UI; commands to Engine |
-| Snapshot rendering and operator input | UI | intents to Brain |
+| Library, Crates, analysis, waveforms/covers, master gain/meters, decks/mixer, audio output, execution of an armed plan | Engine | protocol queries and events |
+| Queue, Pins, ordering state, Pool (Session tracks), Preload lock, planned length, queue-end behaviour, Energy arc, transition policy, Session logs | Brain | Session snapshots, Library snapshots and live telemetry to UI; commands to Engine |
+| Snapshot rendering, ordering dialog and operator input | UI | intents to Brain |
 
 No shared memory, files or database sit between processes; only the Engine opens the Library database. Tracks are referenced everywhere by Engine Library track id; file paths appear only in import requests and their per-`path` error reports.
+
+Library tracks, stored analyses and Crates persist across launches. Session state (Queue, Pins, current/next tracks) does not: there is still no session file. Only the Queue-end behaviour setting persists, written by the Brain.
 
 ### Lifecycle
 
@@ -66,18 +69,20 @@ Both links use the same JSON-lines envelope:
 
 Message roles:
 
-- **UI → Brain:** operator intents — open/import Pool, add a track to Pool or a Queue position, move/remove a Queue entry, Start, Pause/Resume, Next, Stop, set order mode, set planned length.
-- **Brain → UI:** full Session snapshot after every change — Pool, Queue, track BPM/key/energy, now/next, Preload lock, transition status, analysis/import progress, warnings and errors. The UI replaces its view with the newest snapshot and keeps no independent state.
-- **Brain → Engine:** requests — import paths, analyse tracks, query track features, query mix plan for a pair, preload and arm the next transition (plan or Default fade), Pause/Resume, Next, Stop.
-- **Engine → Brain:** asynchronous events — analysis progress and finished/failed with feature record, playback/position state, transition progress/finished, track finished, audio errors.
+- **UI → Brain:** operator intents — import paths into the Library, re-analyse failed tracks; create/rename/delete Crates and add/remove their tracks; add a track or a Crate to the Queue, move/remove a Queue entry, order the Queue, Start, Pause/Resume, Next, Stop, set planned length, set Queue-end behaviour, set master gain; lazy reads of track waveform and cover art.
+- **Brain → UI:** full Session snapshot after state changes — Queue, Pins, ordered state, Session tracks and features, now/next, Preload lock, transition status including the incoming track's mix window, planned length, Queue-end behaviour, master gain, warnings and errors; a separate Library snapshot (Library tracks with analysis status, Crates and membership) on startup and after Library/Crate changes; and a small `session_live` event at ~10 Hz while playing (playback position, Queue runout estimate, master L/R levels). The UI replaces its view with the newest snapshot and keeps no policy state.
+- **Brain → Engine:** requests — import paths, analyse tracks (reusing stored features), query Library tracks and Crates, create/rename/delete Crates and edit crate membership, query track features/waveform/cover, query mix plan for a pair, preload and arm the next transition (plan or Default fade), Pause/Resume, Next, Stop, set master gain.
+- **Engine → Brain:** asynchronous events — analysis progress and finished/failed with feature record, playback/position state, master L/R levels, transition progress/finished, track finished, audio errors.
 
 ### Engine sidecar
 
 openDJ's `AudioEngine` keeps all real-time audio on its own threads, driven through `ControlRegistry` controls (decks, mixer, crossfader, play position). The sidecar's loop only drives controls and observes positions; it does no audio work itself.
 
 - **Control loop (single owner):** one thread owns the Library handle, the armed transition state and the protocol writer; a stdin reader thread feeds it a channel, and it waits on that channel with a ~10 ms timeout so commands are handled promptly and the transition deadline keeps moving. It never decodes or analyses tracks.
-- **Analysis worker:** one worker thread in v1 runs import and analysis through `opendj-engine` and `opendj-library` (`loader`, `analysis`, `phrases`), posting progress and results to the control loop, which writes the Library database and emits feature records. One worker keeps CPU use from starving audio.
-- **Transition driver:** keeps the preloaded next track and armed plan (or Default fade). On each tick it compares the outgoing playback position to the Mix point; there it drives the controls to start the mix, reports progress and emits completion. Next asks for a fresh transition at the closest usable phrase boundary (else Default fade); Pause/Stop drive fades through the controls.
+- **Analysis worker:** one worker thread in v1 runs import and analysis through `opendj-engine` and `opendj-library` (`loader`, `analysis`, `phrases`), posting progress and results to the control loop, which writes the Library database and emits feature records. Stored feature records are reused instead of re-analysing a track on later launches. One worker keeps CPU use from starving audio.
+- **Library and Crates:** uses openDJ's Library tables and its crate API (`PlaylistKind::Crate`) for persistent, unordered, unique Crates; serves the Library track list with analysis status, stored feature records (including title/artist), downsampled 3-band waveform summaries and cover art (decoded through openDJ's cover lookup) on demand.
+- **Transition driver:** keeps the preloaded next track and armed plan (or Default fade). On each tick it compares the outgoing playback position to the Mix point; there it drives the controls to start the mix, reports progress and emits completion. Beat-matching is openDJ's one-shot `beatsync` within ±8%; **Keylock** is on for both decks. After a transition finishes, the incoming deck's tempo creeps back to its own BPM at 0.5%/s through openDJ's `rate_reset` (cleared before the next mix), and every track load resets that deck's rate to 0%. Next asks for a fresh transition at the closest usable phrase boundary (else Default fade); Pause/Stop drive fades through the controls.
+- **Master controls:** exposes `[Master] gain` and the stereo `VuMeterL/R` levels to the Brain.
 - **Mix-plan adapter:** wraps `opendj-app-core` `automix_phrases` (`of`, `in_point`, `plan`) as a pure query for a pair of tracks.
 - **Dependencies:** `opendj-engine`, `opendj-library` and `opendj-app-core`, with `default-features = false` (no lyrics, Link or DVS). Windows builds inherit openDJ's cpal ASIO feature, so the Windows build machine needs LLVM/libclang like openDJ's Windows build.
 
@@ -85,55 +90,56 @@ openDJ's `AudioEngine` keeps all real-time audio on its own threads, driven thro
 
 A single event loop owns Session state; nothing else touches it. Blood tasks read the UI link and the Engine link into channels, and a timer supplies ticks; the loop consumes one event at a time and returns effects (commands, snapshot, log records).
 
-- **Pure policy core:** session state machine (Pool, Queue, Pins, Preload lock), the six openDJ baseline orders, Energy aware ordering with the fixed energy rating, Energy arc and artist rule, next-track choice, transition policy and fallback. Functions take features, state, time and random seed, and return decisions and effects — no I/O, so they are tested directly against golden fixtures.
-- **Adapters:** UI and Engine protocol codecs, the feature cache filled from Engine events, snapshot builder and JSONL log writer.
+- **Pure policy core:** session state machine (Queue, Pins, ordered state, Pool of Session tracks, Preload lock, Queue-end behaviour), Energy aware ordering with the fixed energy rating, Energy arc and artist rule, next-track choice, transition policy and fallback; Smooth flow and the openDJ baseline orders remain fixture-tested functions. Ordering reorders only rows after the latest Pin and uses a top-pinned opener as the starting point. Functions take features, state, time and random seed, and return decisions and effects — no I/O, so they are tested directly against golden fixtures.
+- **Adapters:** UI and Engine protocol codecs, Library/Crate bridge and cache, feature cache filled from Engine events, snapshot/live emitter and JSONL log writer.
 - **Invariant:** Brain schedules and produces explanation text; it never decodes audio, touches the Library database or runs real-time code.
 
 ### UI
 
-The Rune app renders the latest snapshot and translates input into intents. A background reader threads the Brain's stdout into Rune state; intents are written as single lines to Brain's stdin. It contains no Queue, ordering, energy or audio logic and never waits on the Engine.
+The Rune app renders the latest Session and Library snapshots, shows the openDJ-style playback visuals and translates input into intents. A background reader threads the Brain's stdout into Rune state; intents are written as single lines to Brain's stdin. It contains no Queue, ordering, energy or audio logic and never waits on the Engine. The settled layout, states and dialogs are in `docs/phase-4-ui.md`.
 
 ### Session flow
 
-1. UI sends Pool paths. Engine imports and analyses; Brain builds the Pool and enables Start once two tracks are analyzed. Remaining Pool tracks join as analysis completes.
-2. Start: Brain orders the Pool into the Queue (respecting Pins), takes the head as current and the following entry as next, asks Engine for the phrase mix plan for the pair, tells Engine to play the current track, then preloads and arms the next track with that plan or the Default fade.
-3. Engine starts the transition at the Mix point automatically. Brain starts the Preload lock 60 seconds before the Mix point, receives progress/finish events, logs the transition, advances the Queue and preloads the following pair.
-4. Queue edits, Next, Pause, Stop, order-mode changes and planned-length changes are intents; Brain applies them, sends only the resulting commands to Engine and publishes a fresh snapshot.
+1. Launch: Engine opens the Library; Brain requests the Library snapshot (tracks, analysis status, Crates) and sends it with the initial Session snapshot. The Queue is empty. Importing paths adds tracks to the Library only and analyses them in the background; stored analyses are reused rather than re-run.
+2. The operator builds the Queue: `+ Queue` for one track, `Queue crate` or dragging a Crate for its analysed tracks (both insert below the latest Pin and mark the Queue unordered), drag to pin/reorder, remove. Dragging a song to position 0 before Play pins it as the opener and starting point for ordering. `Order queue` orders immediately; otherwise Play shows the ordering dialog, orders, then starts.
+3. Play with an empty Queue and a Crate open seeds the Queue from that Crate's analysed tracks first; an empty Queue without an open Crate is refused. Play needs at least two analysed queued tracks, takes the first as current and the second as next, asks Engine for the phrase mix plan, tells Engine to play, then preloads and arms the next track with that plan or the Default fade.
+4. Engine starts the transition at the Mix point automatically with one-shot beat-matching and Keylock on; after the mix the incoming Deck's tempo creeps back to its own BPM via `rate_reset`. Brain starts the Preload lock 60 seconds before the Mix point, receives progress/finish events, logs the transition, advances the Queue and preloads the following pair.
+5. Queue edits, Next, Pause/Resume, Stop, planned-length changes and Queue-end behaviour changes are intents; Brain applies them, reorders only rows after the latest Pin on queue edits during playback, sends the resulting commands to Engine and publishes fresh snapshots. Crates are fully decoupled: editing a Crate never changes the running Queue.
+6. When the Queue runs out: Repeat (default) starts a fresh Pass over the tracks already played in the Session with Pins cleared; Stop ends the Session; a Planned set length ends the Session at its end either way. Nothing unplayed is ever pulled from a Crate.
 
 ## Ownership
 
 ### Rune UI
 
-- Choose or import the initial Pool (folders, playlists, files) and show analysis progress. Start is enabled once at least two tracks are analyzed; the remaining Pool tracks join the Queue as their analysis finishes. Undecodable tracks are reported and excluded. With fewer than two analyzable tracks, Start stays disabled with a warning.
-- Start, pause/resume (slight fade), Next, remove/move/add Queue tracks, Stop (fade out and end the Session).
-- Add tracks during playback from the Library or by importing new files; once analyzed they go either to the Pool (Brain places them) or to a chosen Queue position (a Pin).
-- Queue editing: move/reorder, remove, add. The locked next track cannot be changed during the Preload lock. Changing order mode clears Pins.
-- Choose order mode (Energy aware by default, plus Shuffle, BPM low to high, BPM high to low, Harmonic path, Smooth flow, Reverse), planned set length, and Pool.
-- Show current and next track, BPM, key, energy, phrase/transition status, Preload lock state, fallback reason, warnings, and analysis/import progress.
-- Closing the window ends the Session and exits; while music is playing, ask "Stop music and close?" first.
-- Optional later: waveform/phrase view and a diagnostic screen for comparing tracks and annotations.
+- openDJ-like single window: top bar with settings gear, centered name and real Master gain + stereo VU meter; two full-track waveform strips (current and next); deck panels with album art or placeholder, title/artist, remaining time, native BPM, Camelot key, phrase-coloured mini waveform and two mix markers; transport row with Pause/Resume, Start Automix/Stop and Next, planned set length and Queue runout timer; bottom Library rail / song list / Queue panel. Details in `docs/phase-4-ui.md`.
+- Library: import files/folders (imports add to the Library only, with analysis progress), `All tracks` and a flat list of Crates with create/rename/delete. Multi-select by row highlight (Ctrl/Cmd-click, Shift-click); drag selected rows to a Crate, `Add to crate ▾`, `Add selected to new crate…`, remove from crate. Failed/unanalysed rows show a clear status with Re-analyse; `+ Queue` is disabled with the reason "Songs need to be analysed before they can be added to the queue".
+- Queue: `+ Queue`, drag a Crate or `Queue crate`, drag reorder/pin, remove; locked next track protected by the Preload lock; Order queue button and ordered/unordered state; ordering dialog with indeterminate progress, why-wait message and Cancel when Play is attempted unordered; Queue runout timer; Queue-end behaviour setting (Repeat by default, Stop) persisted in Settings with log folder, audio status and versions.
+- Close confirmation while playing ("Stop music and close?"); link failure shows one error screen.
+- Show warnings/errors, fallback reason, transition status, current/next BPM/key/energy, phrase/transition progress and Preload lock state in the main view.
 - Never call the audio engine directly; send intents to the Brain and render snapshots.
+- Optional later: diagnostic view for comparing tracks and annotations.
 
 ### Blood brain
 
-- Own Pool and Queue, including Pins and the Preload lock.
-- Ordering: openDJ's six orders as baselines, plus Energy aware as the default mode, using openDJ's fixed 1–10 energy rating.
-- Next-track selection, including reactive picks when a track is skipped or the Queue changes, and fallback when tracks lack analysis.
-- Energy arc: warm-up, build, peak and cool-down across the Session, with smaller waves on long runs; optional planned set length, editable mid-Session.
-- Artist rule: never schedule the same artist back-to-back while another artist is available; treat recent repeats as a soft penalty; repeat only when the Pool leaves no choice.
-- Session ending: with no planned length, a new pass over the Pool starts in a fresh order (avoiding immediate repeats); when a planned length is set, finish the cool-down and stop at the planned end. Cool down when the Pool is nearly exhausted.
-- Transition policy: choose the mix plan or fallback for the chosen next track, arm it with the Engine, and write status text and warnings. Use openDJ's phrase-aware plan when available and the Default fade otherwise.
-- Request the phrase-aware mix plan for a pair from the Engine; keep transition planning separate from ordering.
-- Session state and structured logs; never open the Library database or touch audio.
+- Own Queue, Pins, ordering state, Pool (Session tracks), Queue-end behaviour and Preload lock. Crates and Library are Engine data, reached only over the protocol.
+- Ordering: Energy aware is the only UI Order mode (openDJ's six baselines stay Brain fixtures/tests), using the fixed 1–10 energy rating. Adds land below the latest Pin as unpinned rows; only rows after the latest Pin are reordered; a top-pinned opener seeds the calculation. Queue edits while stopped mark the Queue unordered; while playing they reorder the suffix after the latest Pin immediately.
+- Next-track selection, including reactive picks when a track is skipped or the Queue changes, and fallback when optional analysis is missing. Unanalysed/failed tracks never enter the Queue.
+- Energy arc: warm-up, build, peak and cool-down across the Session, with smaller waves on long runs; optional planned set length, editable mid-Session; Queue-end behaviour Repeat (default: fresh Pass over tracks already played, Pins cleared) or Stop.
+- Artist rule: never schedule the same artist back-to-back while another artist is available in the Pool; treat recent repeats as a soft penalty; repeat only when the Pool leaves no choice.
+- No automatic crate pulling: only explicit `+ Queue`, `Queue crate`/crate drag and the empty-Queue + open-Crate Play seed add tracks to the Queue. Crates never change a running Session.
+- Transition policy: choose the mix plan or fallback for the chosen next track, arm it with the Engine, and write status text and warnings. Use openDJ's phrase-aware plan when available and the Default fade otherwise. Keep transition planning separate from ordering.
+- Session state, Queue runout estimate, persisted Queue-end behaviour setting and structured logs; never open the Library database or touch audio.
 
 ### Rust engine sidecar
 
-- Own the dedicated Library database: only the Engine opens it, and it is never the DJ's live openDJ library during experiments.
-- Import folders, playlists and files; run analysis and report BPM, key, energy rating and curve, beat grid, phrases, duration, sound start/end, markers and available mix points, with analysis progress.
-- Play, pause/resume, seek, Next, preload the next track, and execute an armed transition plan with beat-matching and crossfades on openDJ's decks and mixer, using the Windows default output device.
+- Own the dedicated Library database: only the Engine opens it, and it is never the DJ's live openDJ library during experiments. Library tracks, analyses, features and Crates persist across launches in it.
+- Import folders, playlists and files into the Library only; run analysis and report BPM, key, energy rating and curve, beat grid, phrases, duration, sound start/end, markers and available mix points, with analysis progress. Reuse stored feature records instead of re-analysing an already-analysed track.
+- Crates: list, create, rename, delete and add/remove tracks using openDJ's crate API (`PlaylistKind::Crate`; unordered, each track once, a track may be in many Crates).
+- Serve the Library track list with analysis status, TrackFeatures (including title/artist), downsampled 3-band waveform summaries and cover art on demand; expose `[Master] gain` and stereo `VuMeterL/R` levels.
+- Play, pause/resume, seek, Next, preload the next track, and execute an armed transition plan with beat-matching and crossfades on openDJ's decks and mixer, using the Windows default output device. Use one-shot `beatsync` within ±8%, Keylock on for both decks, reset rate to 0% on every load, and apply `rate_reset` (0.5%/s) to the incoming deck after the transition finishes.
 - Start an armed plan automatically at its mix point and report progress; pause/resume with a slight fade; stop with a fade.
 - Expose openDJ's phrase-aware Automix plan for a pair of tracks.
-- Emit events: track finished, transition progress, audio errors, analysis progress.
+- Emit events: track finished, transition progress, playback/position state, master levels, audio errors, analysis progress.
 - Provide a terminal driver for testing without Rune or Blood.
 - If its link to the Brain closes, fade quickly, log the reason and exit.
 
@@ -143,6 +149,8 @@ The Rune app renders the latest snapshot and translates input into intents. A ba
 | --- | --- | --- |
 | Energy analysis | `crates/engine/src/energy.rs` | Engine sidecar; exposed to the brain |
 | Key detection and Camelot mixing | `crates/engine/src/key.rs` | Engine sidecar; compatibility rules in the brain |
+| Crates (persistent, unordered sets) | `crates/library/src/sets.rs`, `Library::{create_crate, add_to_playlist, playlists, playlist_tracks}` | Engine Library storage behind the Crate feature |
+| Keylock and rate reset | `crates/engine/src/engine.rs` (`keylock`, `rate_reset`), `engine/deck.rs` (`reset_rate`, 0.5%/s) | Keylock on both decks; Tempo reset after a Transition |
 | Queue orders: Shuffle, BPM low to high, BPM high to low, Harmonic path, Smooth flow, Reverse | `crates/engine/src/mix_order.rs` | Baseline ordering in the brain |
 | Dynamic next-track picker | `crates/app/src/keep_going.rs` | Baseline for skip/queue exhaustion |
 | Phrase-aware Automix plan | `crates/app-core/src/automix_phrases.rs` | Engine query for v1; transition policy is the brain's |
@@ -167,9 +175,10 @@ Treat these as separate problems:
 
 Ordering:
 
-- openDJ's six orders stay untouched as baseline modes.
-- **Energy aware** is a separate, default order mode: it shapes the Queue along the Energy arc using the fixed 1–10 energy rating, avoids large energy jumps unless requested, balances energy direction with key steps and tempo jumps, keeps artist variety, and explains every choice in the log.
-- Manual Queue moves and inserts become Pins and survive automatic re-planning until the order mode changes. Tracks added to the Pool are placed by the Brain.
+- openDJ's six orders stay in the Brain as baseline tests; the UI exposes only **Energy aware** (no mode selector).
+- **Energy aware** is the default order mode: it shapes the Queue along the Energy arc using the fixed 1–10 energy rating, avoids large energy jumps unless requested, balances energy direction with key steps and tempo jumps, keeps artist variety, and explains every choice in the log. Harmonic mixing uses the Camelot rule: same key, ±1 on the same ring, or the same number on the other ring.
+- The operator builds the Queue explicitly. `+ Queue`, `Queue crate` and crate drags insert below the latest Pin (at the end with no Pins) as unpinned rows; duplicates are refused and unanalysed/failed tracks are skipped. Before Play only a song dragged to position 0 is pinned (the opener and starting point of the calculation); while playing, dragging a row pins it at its new position. Rows up to and including the latest Pin keep their slots; only rows after the latest Pin are reordered.
+- Stopped-state edits (adds, removes, moves, crate fills, planned-length changes) mark the Queue unordered; `Order queue` orders it immediately, and Play while unordered shows the ordering dialog, orders, then starts. While playing, queue edits reorder the suffix after the latest Pin immediately. Crates never change a running Queue.
 - Long runs rise and fall in waves rather than following one monotone ramp.
 
 Transitions:
@@ -177,8 +186,9 @@ Transitions:
 - Preload the next track onto the idle deck as soon as it is chosen and arm its plan.
 - The Preload lock starts 60 seconds before the mix point and lasts until the transition starts; only the preloaded next track and its plan are locked (the rest of the Queue stays editable). If the mix point is already inside that window when a track is preloaded, it locks immediately.
 - The Brain chooses the plan or fallback for the pair and arms it; the Engine starts the mix at the mix point automatically and reports progress. The Brain can cancel/replace it or trigger Next.
+- Beatmatching is one-shot `beatsync` within ±8% at the mix point, with **Keylock** on for both decks. After the transition finishes, the incoming deck's tempo creeps back to its own BPM at 0.5%/s through `rate_reset`; `rate_reset` is cleared before the next beat-match and every track load resets the deck's rate to 0%.
 - Next triggers a fresh transition at the nearest usable phrase boundary at or after the current playback position, with a mix length that fits before the track ends, falling back to the Default fade if no boundary fits.
-- Tracks missing optional analysis still play with the Default fade and a warning; undecodable tracks are excluded from the Pool.
+- Tracks missing optional analysis still play with the Default fade and a warning; unanalysed or failed tracks never enter the Queue and are skipped with a visible status/count when a Crate is queued.
 - Pause/resume uses a slight fade; Stop fades out and ends the Session.
 
 Every transition log records the outgoing and incoming track, the chosen points, phrase kinds, energy/key/BPM, rule or fallback used, actual mix length, whether the DJ skipped it and any audio error.
@@ -220,6 +230,7 @@ autodj/
 ├─ AGENTS.md
 ├─ docs/
 │  ├─ adr/                   architecture decisions
+│  ├─ phase-4-ui.md          settled Phase 4 UI and protocol design
 │  └─ agents/                agent skill configuration
 ├─ compat/UPSTREAM.md        pinned versions, issues, workarounds
 ├─ fixtures/                 golden ordering/plan fixtures and protocol samples
@@ -277,12 +288,16 @@ autodj/
 
 ### Phase 4: Rune UI
 
-- [ ] Connect to the brain over stdio; render snapshots and send intents.
-- [ ] Pool selection/import with analysis progress; Start gating on two analyzed tracks.
-- [ ] Now/next, Queue view and editing (move/add/remove/Pins/Preload lock), pause/Next/Stop.
-- [ ] Order mode (Energy aware default) and planned set length configuration.
-- [ ] Close confirmation while playing; status, warnings and fallback reason.
-- [ ] Diagnostic view for BPM/key/energy/phrases and transition logs if useful.
+Settled design: `docs/phase-4-ui.md`, ADR-0004.
+
+- [ ] Protocol/types: title/artist in features; Library snapshot (tracks + crates); crate CRUD; queue ordered state and ordering intents; Queue-end behaviour; `session_live`; master gain/levels; track waveform/art reads; incoming mix window in transition status; sample fixtures on both links.
+- [ ] Engine: persistent Library/Crate queries and edits via openDJ crates; skip re-analysis when stored features exist; persist title, downsampled 3-band waveform summary and cover art; serve visuals; master gain and stereo VU events; Keylock on, Tempo reset after transitions, rate reset on load.
+- [ ] Brain: explicit Queue model (Pool as Session tracks, Pins with top-opener pin and latest-pin reorder rule, ordered/unordered state), Crate bridge and persistence, ordering on request and on queue edits, Play gating and empty-Queue + open-Crate seeding, queue runout estimate, Queue-end Repeat/Stop setting, Library and live snapshots; terminal driver updated.
+- [ ] UI shell: Rune connection (spawn Brain, handshake, reader/writer threads, Library/Session/live state), openDJ-like layout (top bar and master meter, two full-track waveform strips, deck panels, transport, three bottom columns), dark openDJ theme kit.
+- [ ] UI interactions: Library import with status and Re-analyse; Crate CRUD, row-highlight multi-select, drag to Crates, add-to-crate menus, add selected to new crate; song list columns/search; Queue add/remove/move/pin/lock, Order queue button, ordering dialog, planned length, runout timer, Queue-end setting.
+- [ ] Rendering: 3-band waveform summaries in big and mini views with phrase bands and mix markers; album art with placeholder; master stereo meter.
+- [ ] Close confirmation, Stop confirmation, warnings/errors/fallback/Preload lock display, link-failure screen; headless Rune fixtures for idle/analysing/ordered/playing/locked/error states.
+- [ ] Optional diagnostic view for BPM/key/energy/phrases and transition logs.
 
 ### Phase 5: party readiness
 
@@ -306,4 +321,6 @@ autodj/
 - Using Blood in the real-time audio path.
 - Writing into a live openDJ library database during experiments.
 - Surviving crashes, live UI/Brain reconnect, session handoff or playback without the Brain.
-- The remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse); Smooth flow stays the baseline for the Brain.
+- The remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse) and an order-mode selector in the UI; Smooth flow stays a Brain baseline for tests and Energy aware is the only mode offered.
+- Crate folders, crate icons/colours, smart crates/playlists and tagging/library-management UI beyond flat Crates and import.
+- Automatically pulling tracks from Crates into a Session.
