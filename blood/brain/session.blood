@@ -18,6 +18,10 @@ pub struct Session {
     pub next_track_id: Option<u64>,
     pub playback_state: protocol.TransportState,
     pub playback_position: f64,
+    pub planned_length_seconds: Option<f64>,
+    pub started_at_seconds: Option<f64>,
+    pub pass_number: u64,
+    pub fresh_pass_active: bool,
     pub preload_lock: protocol.PreloadLock,
     pub transition: Option<protocol.TransitionStatus>,
     pub pending_plan: Option<protocol.MixPlan>,
@@ -44,6 +48,9 @@ pub struct QueueEditRejected {
     pub code: str,
     pub message: str,
 }
+
+@derive(std.Show, Copy)
+pub struct InvalidPlannedLength {}
 
 @derive(std.Show, Copy)
 pub struct StartPlan {
@@ -73,6 +80,10 @@ pub fn Session.new() -> Session {
         next_track_id: .None,
         playback_state: protocol.TransportState.Stopped,
         playback_position: 0.0,
+        planned_length_seconds: .None,
+        started_at_seconds: .None,
+        pass_number: 0u64,
+        fresh_pass_active: false,
         preload_lock: protocol.PreloadLock { active: false, track_id: .None },
         transition: .None,
         pending_plan: .None,
@@ -94,7 +105,9 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         next_track_id: s.next_track_id,
         playback_state: s.playback_state,
         order_mode: s.order_mode,
-        planned_length_seconds: .None,
+        planned_length_seconds: s.planned_length_seconds,
+        pass_number: s.pass_number,
+        fresh_pass_active: s.fresh_pass_active,
         preload_lock: s.preload_lock,
         transition: s.transition.clone(),
         import_progress: s.import_progress,
@@ -653,6 +666,130 @@ pub fn Session.clear_warning_code(mut s: Session, code: str) -> () {
     s.warnings = kept
 }
 
+pub fn should_start_fresh_pass(
+    elapsed_seconds: f64,
+    planned_length_seconds: Option<f64>,
+) -> bool {
+    match planned_length_seconds {
+        .None => true,
+        .Some(planned) => elapsed_seconds < planned,
+    }
+}
+
+pub fn Session.set_planned_length(
+    mut s: Session,
+    planned_length_seconds: Option<f64>,
+) -> () fails { InvalidPlannedLength } {
+    match planned_length_seconds {
+        .Some(value) => {
+            if !std.f64.is_finite(value) || value < 0.0 {
+                fail InvalidPlannedLength {}
+            }
+        },
+        .None => (),
+    }
+    s.planned_length_seconds = planned_length_seconds
+}
+
+pub fn Session.mark_started(mut s: Session, now_seconds: f64) -> () {
+    s.started_at_seconds = .Some(now_seconds)
+}
+
+pub fn Session.elapsed_seconds(s: Session, now_seconds: f64) -> f64 {
+    match s.started_at_seconds {
+        .Some(started) => {
+            if now_seconds > started {
+                now_seconds - started
+            } else {
+                0.0
+            }
+        },
+        .None => 0.0,
+    }
+}
+
+pub fn Session.fresh_pass_order(
+    s: Session,
+    last_played: Option<u64>,
+    pass_number: u64,
+) -> Vec<u64> {
+    let candidates = std.Vec.new<u64>()
+    let i = 0u64
+    while i < s.pool.len() {
+        let track_id = s.pool[i]
+        let removed = (s.removed_tracks.find_index { item => item == track_id }).is_some()
+        if !removed {
+            candidates.push(track_id)
+        }
+        i += 1u64
+    }
+    let ordered = s.ordered_tracks(candidates)
+    let count = ordered.len()
+    if count == 0u64 {
+        return ordered
+    }
+    let offset = if count > 1u64 && pass_number > 1u64 {
+        (pass_number - 1u64) % count
+    } else {
+        0u64
+    }
+    let rotated = std.Vec.new<u64>()
+    let k = 0u64
+    while k < count {
+        rotated.push(ordered[(offset + k) % count])
+        k += 1u64
+    }
+    if count > 1u64 {
+        match last_played {
+            .Some(last) => {
+                if rotated[0u64] == last {
+                    let moved = rotated[0u64]
+                    std.Vec.drop_front(mut rotated, 1u64)
+                    rotated.push(moved)
+                }
+            },
+            .None => (),
+        }
+    }
+    rotated
+}
+
+pub fn Session.start_fresh_pass(mut s: Session, last_played: Option<u64>) -> Option<u64> {
+    let next_pass = if s.pass_number < 1u64 { 1u64 } else { s.pass_number + 1u64 }
+    let order = s.fresh_pass_order(last_played, next_pass)
+    let count = order.len()
+    let queue = std.Vec.new<u64>()
+    let i = 0u64
+    while i < count {
+        let track_id = order[i]
+        let skip_current = count > 1u64 && last_played == .Some(track_id)
+        if !skip_current {
+            queue.push(track_id)
+        }
+        i += 1u64
+    }
+    s.queue = queue
+    s.pins = []
+    s.played_tracks = []
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+    if count > 0u64 {
+        s.pass_number = next_pass
+        s.fresh_pass_active = true
+    } else {
+        s.fresh_pass_active = false
+    }
+    if s.queue.len() > 0u64 {
+        s.next_track_id = .Some(s.queue[0u64])
+    } else {
+        s.next_track_id = .None
+    }
+    s.next_track_id
+}
+
 pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } {
     if s.current_track_id.is_some() || s.playback_state != protocol.TransportState.Stopped {
         let message = "the Session is already playing"
@@ -687,6 +824,9 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
     s.played_tracks = []
+    s.started_at_seconds = .None
+    s.pass_number = 1u64
+    s.fresh_pass_active = false
     StartPlan { from_track_id: from_track_id, to_track_id: to_track_id }
 }
 
@@ -829,6 +969,9 @@ fn Session.clear_active_playback(mut s: Session) -> () {
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
+    s.started_at_seconds = .None
+    s.pass_number = 0u64
+    s.fresh_pass_active = false
 }
 
 pub fn Session.apply_playback_state(mut s: Session, state: protocol.PlaybackStateEvent) -> () {
@@ -900,6 +1043,9 @@ pub fn Session.apply_transition_finished(
         if removed is .Some(_) {
             s.pins = pins_after_removal(std.mem.take(mut s.pins), i)
         }
+    }
+    if s.queue.len() == 0u64 {
+        s.pins = []
     }
     s.current_track_id = .Some(event.to_track_id)
     if s.queue.len() > 0u64 {

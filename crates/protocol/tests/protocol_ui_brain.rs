@@ -164,6 +164,8 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(idle.playback_state, TransportState::Stopped);
     assert_eq!(idle.order_mode, OrderMode::SmoothFlow);
     assert_eq!(idle.planned_length_seconds, None);
+    assert_eq!(idle.pass_number, 0);
+    assert!(!idle.fresh_pass_active);
     assert_eq!(
         idle.preload_lock,
         PreloadLock {
@@ -190,6 +192,8 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.playback_state, TransportState::Playing);
     assert_eq!(active.order_mode, OrderMode::SmoothFlow);
     assert_eq!(active.planned_length_seconds, Some(5_400.0));
+    assert_eq!(active.pass_number, 1);
+    assert!(!active.fresh_pass_active);
     assert_eq!(
         active.preload_lock,
         PreloadLock {

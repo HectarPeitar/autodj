@@ -122,6 +122,8 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.playback_state == TransportState.Stopped
         assert idle.order_mode == OrderMode.SmoothFlow
         assert idle.planned_length_seconds is .None
+        assert idle.pass_number == 0u64
+        assert !idle.fresh_pass_active
         assert idle.preload_lock == PreloadLock { active: false, track_id: .None }
         assert idle.transition is .None && idle.import_progress is .None
         assert idle.analysis_progress.len() == 0u64
@@ -139,6 +141,8 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.next_track_id == .Some(1000001u64)
         assert active.playback_state == TransportState.Playing
         assert active.planned_length_seconds == .Some(5400.0)
+        assert active.pass_number == 1u64
+        assert !active.fresh_pass_active
         assert active.preload_lock == PreloadLock { active: true, track_id: .Some(1000001u64) }
         match active.transition {
             .Some(transition) => {

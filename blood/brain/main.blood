@@ -631,6 +631,37 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                         },
                                     }
+                                } else if method == protocol.SET_PLANNED_LENGTH_METHOD {
+                                    let set_planned: Option<protocol.SetPlannedLengthRequest> = try {
+                                        .Some(decode_params<protocol.SetPlannedLengthRequest>(params)?)
+                                    } catch {
+                                        std.json.Bad { .. } => .None,
+                                    }
+                                    match move set_planned {
+                                        .Some(request) => {
+                                            let rejected = try {
+                                                let _ = session.set_planned_length(request.planned_length_seconds)?
+                                                false
+                                            } catch {
+                                                InvalidPlannedLength { .. } => true,
+                                            }
+                                            if rejected {
+                                                if !send_error_response(id, "invalid_request", "planned length must be a finite non-negative number") {
+                                                    exit_code = 0u8
+                                                    running = false
+                                                }
+                                            } else if !send_ok_response(id, session) {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                        .None => {
+                                            if !send_error_response(id, "invalid_request", "invalid set_planned_length params") {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                    }
                                 } else if method == protocol.START_METHOD {
                                     let start_plan: Option<StartPlan> = try {
                                         .Some(session.begin_start()?)
@@ -655,6 +686,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         },
                                     }
                                     if start_plan is .Some(plan) {
+                                        session.mark_started(clock_seconds())
                                         match encode_params(protocol.MixPlanRequest {
                                             from_track_id: plan.from_track_id,
                                             to_track_id: plan.to_track_id,
@@ -1533,6 +1565,10 @@ fn handle_engine_response(
     }
 }
 
+fn clock_seconds() -> f64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_f64() / 1_000_000_000.0
+}
+
 fn handle_engine_event(
     mut engine: std.sys.IoChild,
     mut session: Session,
@@ -1541,7 +1577,7 @@ fn handle_engine_event(
     event: str,
     data: std.json.Value,
     line: str,
-) -> Outcome needs { std.sys.Stdio } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock } {
     if event == protocol.ANALYSIS_PROGRESS_EVENT {
         let decoded: Option<protocol.AnalysisProgress> = try {
             .Some(decode_params<protocol.AnalysisProgress>(data)?)
@@ -1684,43 +1720,44 @@ fn handle_engine_event(
             .Some(finished) => {
                 let changed = session.apply_transition_finished(finished)
                 if changed {
+                    let planned_stop = false
+                    if session.next_track_id is .None {
+                        match session.current_track_id {
+                            .Some(current_id) => {
+                                let elapsed = session.elapsed_seconds(clock_seconds())
+                                if should_start_fresh_pass(elapsed, session.planned_length_seconds) {
+                                    let _ = session.start_fresh_pass(.Some(current_id))
+                                } else {
+                                    planned_stop = true
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
                     if !send_snapshot(session) {
                         return .ExitOk
                     }
-                    match session.current_track_id {
-                        .Some(from_track_id) => match session.next_track_id {
-                            .Some(to_track_id) => match encode_params(protocol.MixPlanRequest {
-                                from_track_id: from_track_id,
-                                to_track_id: to_track_id,
-                            }) {
-                                .Some(params) => {
-                                    let engine_id = next_engine_id
-                                    next_engine_id += 1u64
-                                    let request = protocol.Message.Request {
-                                        id: engine_id,
-                                        method: protocol.MIX_PLAN_METHOD,
-                                        params: params,
-                                    }
-                                    if send_engine(mut engine, request) {
-                                        pending.push(PendingRequest {
-                                            engine_id: engine_id,
-                                            ui_id: .None,
-                                            kind: .AdvanceMixPlan,
-                                            total_paths: 0u64,
-                                        })
-                                        .Continue
-                                    } else {
-                                        .ExitOk
-                                    }
-                                },
-                                .None => {
-                                    log("failed to encode mix_plan request params")
-                                    .ExitError
-                                },
-                            },
-                            .None => .Continue,
-                        },
-                        .None => .Continue,
+                    if planned_stop {
+                        let engine_id = next_engine_id
+                        next_engine_id += 1u64
+                        let request = protocol.Message.Request {
+                            id: engine_id,
+                            method: protocol.STOP_METHOD,
+                            params: std.json.object().finish(),
+                        }
+                        if send_engine(mut engine, request) {
+                            pending.push(PendingRequest {
+                                engine_id: engine_id,
+                                ui_id: .None,
+                                kind: .Stop,
+                                total_paths: 0u64,
+                            })
+                            .Continue
+                        } else {
+                            .ExitOk
+                        }
+                    } else {
+                        arm_next_pair(mut engine, session, mut pending, mut next_engine_id)
                     }
                 } else {
                     .Continue

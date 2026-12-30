@@ -11,6 +11,8 @@ test "initial Session snapshot is stopped with smooth flow defaults" {
     assert snapshot.playback_state == protocol.TransportState.Stopped
     assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
     assert snapshot.planned_length_seconds is .None
+    assert snapshot.pass_number == 0u64
+    assert !snapshot.fresh_pass_active
     assert snapshot.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
     assert snapshot.transition is .None
     assert snapshot.import_progress is .None
@@ -25,6 +27,8 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"pool\":[]")
     assert encoded.contains("\"playback_state\":\"stopped\"")
     assert encoded.contains("\"order_mode\":\"smooth_flow\"")
+    assert encoded.contains("\"pass_number\":0")
+    assert encoded.contains("\"fresh_pass_active\":false")
     assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
     assert encoded.contains("\"transition\":null")
     assert encoded.contains("\"import_progress\":null")
@@ -1046,4 +1050,229 @@ test "removed Queue entries stay out of automatic re-planning until Order mode c
     session.set_order_mode(protocol.OrderMode.SmoothFlow)?
     let reordered = Session.snapshot(session)
     assert reordered.queue == [11u64, 12u64, 13u64, 14u64]
+}
+
+test "fresh pass order rotates the Pool and avoids an immediate repeat" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+
+    let order = Session.fresh_pass_order(session, .Some(12u64), 2u64)
+    assert order.len() == 3u64
+    assert order == [11u64, 12u64, 10u64]
+    assert order[0u64] != 12u64
+    assert order.contains(10u64) && order.contains(11u64) && order.contains(12u64)
+
+    let avoided = Session.fresh_pass_order(session, .Some(11u64), 2u64)
+    assert avoided == [12u64, 10u64, 11u64]
+    assert avoided[0u64] != 11u64
+
+    let later = Session.fresh_pass_order(session, .Some(12u64), 3u64)
+    assert later == [10u64, 11u64, 12u64]
+    assert later != order
+    assert Session.fresh_pass_order(session, .Some(12u64), 2u64) == order
+    assert Session.fresh_pass_order(session, .Some(12u64), 3u64) == later
+}
+
+test "fresh pass order handles one, two, removed and empty Pool cases" {
+    let two = Session.new()
+    two.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    two.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let avoided = Session.fresh_pass_order(two, .Some(11u64), 2u64)
+    assert avoided.len() == 2u64
+    assert avoided[0u64] != 11u64
+    assert avoided.contains(10u64) && avoided.contains(11u64)
+
+    let one = Session.new()
+    one.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    let repeated = Session.fresh_pass_order(one, .Some(10u64), 2u64)
+    assert repeated == [10u64]
+
+    let with_removed = Session.new()
+    with_removed.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    with_removed.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    with_removed.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    with_removed.removed_tracks.push(11u64)
+    let filtered = Session.fresh_pass_order(with_removed, .Some(12u64), 2u64)
+    assert !filtered.contains(11u64)
+    assert filtered.len() == 2u64
+
+    let empty = Session.fresh_pass_order(Session.new(), .None, 2u64)
+    assert empty.len() == 0u64
+}
+
+test "starting a fresh pass increments the pass and replaces stale Queue state" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+    })
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(11u64),
+        to_track_id: 12u64,
+    })
+    let exhausted = Session.snapshot(session)
+    assert exhausted.current_track_id == .Some(12u64)
+    assert exhausted.queue.len() == 0u64
+    assert exhausted.next_track_id is .None
+    assert exhausted.pass_number == 1u64
+    assert !exhausted.fresh_pass_active
+
+    session.apply_mix_plan(.Planned {
+        from_track_id: 11u64,
+        to_track_id: 12u64,
+        plan: sample_plan(160.0, 192.0),
+    })
+    let next = session.start_fresh_pass(.Some(12u64))
+    assert next is .Some(_)
+    let fresh = Session.snapshot(session)
+    assert fresh.pass_number == 2u64
+    assert fresh.fresh_pass_active
+    assert fresh.current_track_id == .Some(12u64)
+    assert fresh.queue.len() == 2u64
+    assert fresh.next_track_id == .Some(fresh.queue[0u64])
+    assert fresh.queue.contains(10u64) && fresh.queue.contains(11u64)
+    assert !fresh.queue.contains(12u64)
+    assert fresh.next_track_id != .Some(12u64)
+    assert fresh.transition is .None
+    assert fresh.preload_lock == protocol.PreloadLock { active: false, track_id: .None }
+    assert fresh.pins.len() == 0u64
+    assert fresh.warnings.len() == 0u64
+}
+
+test "fresh pass repeats a single-track Pool and returns no next for an empty Pool" {
+    let single = Session.new()
+    single.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    single.current_track_id = .Some(10u64)
+    single.pass_number = 1u64
+    let next = single.start_fresh_pass(.Some(10u64))
+    assert next == .Some(10u64)
+    let repeated = Session.snapshot(single)
+    assert repeated.pass_number == 2u64
+    assert repeated.fresh_pass_active
+    assert repeated.queue == [10u64]
+    assert repeated.next_track_id == .Some(10u64)
+
+    let empty = Session.new()
+    empty.current_track_id = .Some(99u64)
+    let none = empty.start_fresh_pass(.Some(99u64))
+    assert none is .None
+    let stopped = Session.snapshot(empty)
+    assert stopped.queue.len() == 0u64
+    assert stopped.next_track_id is .None
+    assert stopped.pass_number == 0u64
+    assert !stopped.fresh_pass_active
+}
+
+test "repeated fresh passes keep every Pool track and never repeat consecutively" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    let history: Vec<u64> = [10u64]
+    let fresh_passes = 0u64
+    let transitions = 0u64
+    while fresh_passes < 3u64 && transitions < 30u64 {
+        let snapshot = Session.snapshot(session)
+        match snapshot.next_track_id {
+            .Some(track_id) => {
+                let from = snapshot.current_track_id
+                assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+                    from_track_id: from,
+                    to_track_id: track_id,
+                })
+                history.push(track_id)
+                let len = history.len()
+                assert len < 2u64 || history[len - 1u64] != history[len - 2u64]
+                transitions += 1u64
+            },
+            .None => {
+                assert snapshot.queue.len() == 0u64
+                let current = snapshot.current_track_id
+                match current {
+                    .Some(current_id) => {
+                        let next = session.start_fresh_pass(.Some(current_id))
+                        assert next is .Some(_)
+                        assert next != .Some(current_id)
+                        fresh_passes += 1u64
+                        let fresh = Session.snapshot(session)
+                        assert fresh.queue.len() == 2u64
+                        assert !fresh.queue.contains(current_id)
+                        assert fresh.queue[0u64] != current_id && fresh.queue[1u64] != current_id
+                    },
+                    .None => break,
+                }
+            },
+        }
+    }
+    assert fresh_passes == 3u64
+    assert transitions == 6u64
+    let ended = Session.snapshot(session)
+    assert ended.pass_number == 4u64
+    assert ended.fresh_pass_active
+    assert history.len() == 7u64
+    for track_id in [10u64, 11u64, 12u64] {
+        assert history.contains(track_id)
+    }
+    session.apply_stop()
+    let stopped = Session.snapshot(session)
+    assert stopped.pass_number == 0u64
+    assert !stopped.fresh_pass_active
+    assert stopped.current_track_id is .None
+    assert stopped.next_track_id is .None
+}
+
+test "planned-end policy starts a fresh pass only before the planned end" {
+    assert should_start_fresh_pass(0.0, .None)
+    assert should_start_fresh_pass(100000.0, .None)
+    assert should_start_fresh_pass(0.0, .Some(100.0))
+    assert should_start_fresh_pass(99.5, .Some(100.0))
+    assert !should_start_fresh_pass(100.0, .Some(100.0))
+    assert !should_start_fresh_pass(100.5, .Some(100.0))
+    assert !should_start_fresh_pass(0.0, .Some(0.0))
+}
+
+test "planned length can be set, changed mid-session and cleared with validation" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.set_planned_length(.Some(5400.0))?
+    assert Session.snapshot(session).planned_length_seconds == .Some(5400.0)
+    let _ = session.begin_start()?
+    let started = Session.snapshot(session)
+    assert started.planned_length_seconds == .Some(5400.0)
+    assert started.pass_number == 1u64
+    assert !started.fresh_pass_active
+
+    session.mark_started(100.0)
+    assert session.elapsed_seconds(100.0) == 0.0
+    assert session.elapsed_seconds(145.5) == 45.5
+    assert session.elapsed_seconds(90.0) == 0.0
+    let _ = session.set_planned_length(.Some(20.0))?
+    assert Session.snapshot(session).planned_length_seconds == .Some(20.0)
+    assert !should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds)
+    let _ = session.set_planned_length(.Some(60.0))?
+    assert should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds)
+    let _ = session.set_planned_length(.None)?
+    assert Session.snapshot(session).planned_length_seconds is .None
+    assert should_start_fresh_pass(session.elapsed_seconds(145.5), Session.snapshot(session).planned_length_seconds)
+
+    let rejected_negative = try {
+        let _ = session.set_planned_length(.Some(-1.0))?
+        false
+    } catch {
+        InvalidPlannedLength { .. } => true,
+    }
+    assert rejected_negative
+    let rejected_infinite = try {
+        let _ = session.set_planned_length(.Some(std.f64.INFINITY))?
+        false
+    } catch {
+        InvalidPlannedLength { .. } => true,
+    }
+    assert rejected_infinite
+    assert Session.snapshot(session).planned_length_seconds is .None
+
+    session.apply_stop()
+    assert session.elapsed_seconds(500.0) == 0.0
 }
