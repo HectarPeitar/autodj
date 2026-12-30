@@ -260,7 +260,6 @@ autodj/
 - [x] Maintain Queue and Pins.
 - [x] Maintain Preload lock and Session playback/transition state.
 - [x] Implement Smooth flow ordering and compare against the Smooth flow fixture cases.
-- [ ] Implement the remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse) against fixtures; deferred from #14.
 - [x] Next-track picker and default-fade fallback when tracks lack analysis.
 - [x] Arm the first transition plan with the Engine; handle pause/resume and Stop.
 - [x] Handle Next, queue edits and warnings.
@@ -307,3 +306,4 @@ autodj/
 - Using Blood in the real-time audio path.
 - Writing into a live openDJ library database during experiments.
 - Surviving crashes, live UI/Brain reconnect, session handoff or playback without the Brain.
+- The remaining five baseline orders (Shuffle, BPM low to high, BPM high to low, Harmonic path, Reverse); Smooth flow stays the baseline for the Brain.
