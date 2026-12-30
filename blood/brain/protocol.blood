@@ -466,6 +466,8 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
+    pub pass_number: u64 = 0u64,
+    pub fresh_pass_active: bool = false,
     pub preload_lock: PreloadLock,
     pub transition: Option<TransitionStatus>,
     pub import_progress: Option<ImportProgress>,
