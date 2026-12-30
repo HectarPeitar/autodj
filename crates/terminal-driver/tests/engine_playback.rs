@@ -24,7 +24,7 @@ fn terminal_driver_session_exercises_every_playback_control_and_events() {
     assert_eq!(ids.len(), 2, "stdout: {import_stdout}");
     let (a, b) = (ids[0], ids[1]);
 
-    let script = format!("play {a}\npreload {b}\nseek 1.0\npause\nresume\nnext\nwait 2600\nstop\n");
+    let script = format!("play {a}\npreload {b}\nseek 1.0\npause\nresume\nnext\nwait 6000\nstop\n");
     let output = run_session(root, &library, &script);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

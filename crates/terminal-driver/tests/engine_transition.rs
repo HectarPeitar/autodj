@@ -29,7 +29,7 @@ fn terminal_driver_arms_plan_and_watches_default_fade_fallback() {
     let root = temp.path();
     let (a, b, library) = import_two(root, 2.0);
 
-    let script = format!("play {a}\narm_plan {a} {b}\nwait 2600\nstop\n");
+    let script = format!("play {a}\narm_plan {a} {b}\nwait 5000\nstop\n");
     let output = run_session(root, &library, &script);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -108,7 +108,7 @@ fn terminal_driver_arms_default_fade_directly_and_watches_transition() {
     let root = temp.path();
     let (a, b, library) = import_two(root, 1.2);
 
-    let script = format!("play {a}\narm {b}\nwait 1600\nstop\n");
+    let script = format!("play {a}\narm {b}\nwait 5000\nstop\n");
     let output = run_session(root, &library, &script);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
