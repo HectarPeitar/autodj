@@ -7,7 +7,7 @@ Pinned upstream versions, local development overrides, and the policy for report
 | Dependency | Licence | Pin | Recorded in |
 | --- | --- | --- | --- |
 | Rune | MIT | `https://github.com/anomalyco/rune` dev rev `f8bb970ecb55b73fb1ff41a4cf7fc3c613368a6e` | `Cargo.toml`, `Cargo.lock`, `.rune-pin.json` |
-| Blood | MIT | `0.0.26` | `blood/brain/package.blood` |
+| Blood | MIT | `0.0.27` | `blood/brain/package.blood` |
 | openDJ | GPL-2.0-or-later | `https://github.com/openwave-studio/opendj` git rev `de162c35015e13c0ce53d83bda2cc0ffeb3a8451` (public/party builds) | `Cargo.toml` (`[workspace.dependencies]` openDJ crates and `[patch.crates-io]` `signalsmith-stretch`), `crates/engine-sidecar/Cargo.toml`, `Cargo.lock` |
 
 Rune and Blood are pre-release, so Rune is pinned to a revision and Blood to a compiler version. autodj's own source is GPL-2.0-or-later; upstream Rune and Blood keep their own licences and notices.

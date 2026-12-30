@@ -23,9 +23,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libdbus-1-dev pkg-config clang libclang-dev
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.27
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.27
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -43,9 +43,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang
-      - name: Install Blood 0.0.26
+      - name: Install Blood 0.0.27
         run: |
-          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+          curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.27
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood test
       - run: blood check

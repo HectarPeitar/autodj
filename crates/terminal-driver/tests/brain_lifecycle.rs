@@ -31,7 +31,7 @@ fn brain_binary() -> &'static PathBuf {
             .arg(&binary)
             .current_dir(&brain_dir)
             .status()
-            .expect("run `blood build` for the Brain (Blood 0.0.26 must be installed)");
+            .expect("run `blood build` for the Brain (Blood 0.0.27 must be installed)");
         assert!(status.success(), "Blood build failed");
         binary
     })
