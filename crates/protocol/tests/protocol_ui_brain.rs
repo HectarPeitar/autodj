@@ -187,7 +187,12 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.pins, [0]);
     assert_eq!(active.track_features.len(), 2);
     assert_eq!(active.track_features[0].track_id, 1_000_000);
+    assert_eq!(
+        active.track_features[0].artist.as_deref(),
+        Some("artist-a")
+    );
     assert_eq!(active.track_features[1].track_id, 1_000_001);
+    assert_eq!(active.track_features[1].artist, None);
     assert_eq!(active.track_features[1].beat_grid.start, Some(0.0));
     assert_eq!(active.current_track_id, Some(1_000_000));
     assert_eq!(active.next_track_id, Some(1_000_001));

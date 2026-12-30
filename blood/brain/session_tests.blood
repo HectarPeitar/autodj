@@ -36,6 +36,22 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert !encoded.contains("\"log_directory\"")
 }
 
+test "Session snapshot carries normalized artist identity and unknown stays unknown" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_artist(10u64, 120.0, "8A", .Some("  artist-a  ")))
+    session.finish_analysis(sample_features_with_artist(11u64, 121.0, "8A", .Some("   ")))
+    session.finish_analysis(sample_features_with_artist(12u64, 122.0, "8A", .None))
+    let snapshot = Session.snapshot(session)
+    assert snapshot.track_features.len() == 3u64
+    assert snapshot.track_features[0u64].artist == .Some("artist-a")
+    assert snapshot.track_features[1u64].artist is .None
+    assert snapshot.track_features[2u64].artist is .None
+    assert !protocol.same_artist(snapshot.track_features[1u64], snapshot.track_features[2u64])
+    let encoded = std.json.encode(snapshot)
+    assert encoded.contains("\"artist\":\"artist-a\"")
+    assert encoded.contains("\"artist\":null")
+}
+
 test "Session snapshot exposes the log directory when set" {
     let session = Session.new()
     let directory = "logs/session-1"
@@ -47,10 +63,20 @@ test "Session snapshot exposes the log directory when set" {
 }
 
 priv fn sample_features_with(track_id: u64, bpm: f64, key: str) -> protocol.TrackFeatures {
+    sample_features_with_artist(track_id, bpm, key, .None)
+}
+
+priv fn sample_features_with_artist(
+    track_id: u64,
+    bpm: f64,
+    key: str,
+    artist: Option<str>,
+) -> protocol.TrackFeatures {
     protocol.TrackFeatures {
         track_id: track_id,
         bpm: bpm,
         key: key.clone(),
+        artist: artist.clone(),
         energy_rating: .Some(6u8),
         energy_score: .Some(0.55),
         energy_curve: [],

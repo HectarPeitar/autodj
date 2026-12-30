@@ -493,3 +493,29 @@ pub fn write_fixture_wav(path: &Path, bars: usize) -> f64 {
     write_audio_wav(path, &fixture.audio);
     fixture.audio.duration()
 }
+
+/// Writes the deterministic fixture WAV with a RIFF INFO `IART` artist tag.
+pub fn write_fixture_wav_with_artist(path: &Path, bars: usize, artist: &str) -> f64 {
+    let duration = write_fixture_wav(path, bars);
+    let mut bytes = fs::read(path).expect("read fixture wav");
+    let mut value = artist.as_bytes().to_vec();
+    value.push(0);
+    let pad = value.len() % 2;
+    let sub_size = value.len() as u32;
+    let list_size = 4 + 8 + sub_size + pad as u32;
+    let mut list = Vec::new();
+    list.extend_from_slice(b"LIST");
+    list.extend_from_slice(&list_size.to_le_bytes());
+    list.extend_from_slice(b"INFO");
+    list.extend_from_slice(b"IART");
+    list.extend_from_slice(&sub_size.to_le_bytes());
+    list.extend_from_slice(&value);
+    if pad == 1 {
+        list.push(0);
+    }
+    let riff_size = (bytes.len() + list.len() - 8) as u32;
+    bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
+    bytes.extend_from_slice(&list);
+    fs::write(path, bytes).expect("write wav");
+    duration
+}

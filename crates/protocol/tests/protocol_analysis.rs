@@ -13,6 +13,7 @@ fn sample_features() -> TrackFeatures {
         track_id: 1_000_000,
         bpm: 120.0,
         key: "8B".into(),
+        artist: Some("artist-a".into()),
         energy_rating: Some(6),
         energy_score: Some(0.55),
         energy_curve: vec![4, 5, 6, 6, 5],
@@ -103,6 +104,7 @@ fn feature_record_and_analysis_events_round_trip() {
     assert_eq!(encoded["track_id"], 1_000_000);
     assert_eq!(encoded["bpm"], 120.0);
     assert_eq!(encoded["key"], "8B");
+    assert_eq!(encoded["artist"], "artist-a");
     assert_eq!(encoded["energy_rating"], 6);
     assert_eq!(encoded["energy_curve"], serde_json::json!([4, 5, 6, 6, 5]));
     assert_eq!(encoded["duration"], 40.0);
@@ -147,6 +149,15 @@ fn feature_record_and_analysis_events_round_trip() {
         serde_json::from_value::<AnalysisFailure>(event.data).expect("failure"),
         failure
     );
+}
+
+#[test]
+fn feature_record_without_artist_decodes_as_unknown() {
+    let mut encoded = serde_json::to_value(sample_features()).expect("encode features");
+    encoded.as_object_mut().expect("object").remove("artist");
+    let decoded: TrackFeatures =
+        serde_json::from_value(encoded).expect("decode features without artist");
+    assert_eq!(decoded.artist, None);
 }
 
 #[test]

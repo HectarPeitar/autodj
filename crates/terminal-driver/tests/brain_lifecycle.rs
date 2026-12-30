@@ -765,7 +765,7 @@ while read line; do
     *'"method":"analyse"'*)
       printf '{"type":"response","id":%s,"ok":{"queued":[100,101]}}\n' "$id"
       printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":100,"progress":0.5}}'
-      printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8B","energy_rating":6,"energy_score":0.55,"energy_curve":[],"duration":40.0,"sound_start":0.0,"sound_end":40.0,"beat_grid":{"markers":[],"beats_per_bar":4.0,"start":null},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+      printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8B","artist":"artist-z","energy_rating":6,"energy_score":0.55,"energy_curve":[],"duration":40.0,"sound_start":0.0,"sound_end":40.0,"beat_grid":{"markers":[],"beats_per_bar":4.0,"start":null},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
       printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":101,"progress":0.25}}'
       printf '%s\n' '{"type":"event","event":"analysis_failed","data":{"track_id":101,"code":"analysis_failed","message":"could not decode audio"}}'
       ;;
@@ -837,6 +837,7 @@ done"#,
                     assert_eq!(snapshot.warnings[0].code, "analysis_failed");
                     assert_eq!(snapshot.warnings[0].message, "could not decode audio");
                     assert_eq!(snapshot.warnings[0].track_id, Some(101));
+                    assert_eq!(snapshot.track_features[0].artist.as_deref(), Some("artist-z"));
                     break snapshot;
                 }
             }

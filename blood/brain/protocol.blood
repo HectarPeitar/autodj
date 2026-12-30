@@ -238,6 +238,7 @@ pub struct TrackFeatures {
     pub track_id: u64,
     pub bpm: f64,
     pub key: str,
+    pub artist: Option<str>,
     pub energy_rating: Option<u8>,
     pub energy_score: Option<f64>,
     pub energy_curve: Vec<u8> = [],
@@ -249,6 +250,29 @@ pub struct TrackFeatures {
     pub markers: Vec<MarkerFeatures> = [],
     pub mix_in: f64,
     pub mix_points: Vec<MixPoint> = [],
+}
+
+/// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
+pub fn TrackFeatures.artist_identity(features: TrackFeatures) -> Option<str> {
+    match features.artist.clone() {
+        .Some(value) => {
+            let trimmed = value.trim()
+            if trimmed.is_empty() {
+                .None
+            } else {
+                .Some(trimmed.clone())
+            }
+        },
+        .None => .None,
+    }
+}
+
+/// True only when both tracks have the same known artist; unknown never matches unknown.
+pub fn same_artist(a: TrackFeatures, b: TrackFeatures) -> bool {
+    match (a.artist_identity(), b.artist_identity()) {
+        (.Some(left), .Some(right)) => left == right,
+        _ => false,
+    }
 }
 
 @derive(std.Json, std.Eq)
