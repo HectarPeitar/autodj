@@ -4,7 +4,7 @@ Party auto-DJ and field test for openDJ's beat-grid, phrase, energy, key and Aut
 
 - Plan and architecture: [PLAN.md](PLAN.md) — read before changing behaviour or component boundaries.
 - Domain terms: [GLOSSARY.md](GLOSSARY.md) and [docs/adr/](docs/adr/).
-- Rust builds use Cargo (workspace is created in Phase 0).
+- Rust workspace builds and tests: [docs/agents/rust.md](docs/agents/rust.md) — use `-j1` for workspace tests.
 - Blood package (`blood/brain`) uses the `blood` CLI; see [docs/agents/blood.md](docs/agents/blood.md).
 
 ## Agent skills
