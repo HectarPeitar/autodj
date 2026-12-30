@@ -12,7 +12,37 @@ See [PLAN.md](PLAN.md) for the architecture, scope and build order.
 
 ## Status
 
-Architecture settled in [PLAN.md](PLAN.md); Phase 1 (Engine sidecar) is implemented, with the Blood Brain and Rune UI next. Terms are defined in [GLOSSARY.md](GLOSSARY.md).
+Phases 1 and 2 are implemented: the Rust Engine sidecar and the Blood Brain run end-to-end over the JSON-lines protocol, covering import and analysis, phrase-aware transitions, playback controls, Queue editing and Pins, looping or stopping at a planned length, and Session logs. Energy aware ordering (Phase 3) and the Rune UI (Phase 4) are next.
+
+See [PLAN.md](PLAN.md) for the architecture, scope and build order, and [GLOSSARY.md](GLOSSARY.md) for domain terms.
+
+## Run headless
+
+Build the Engine sidecar, terminal driver and Brain (Rust and Blood 0.0.27):
+
+```sh
+cargo build -p autodj-terminal-driver -p autodj-engine-sidecar --offline
+(cd blood/brain && blood build --dev -o ../../target/debug/autodj-brain)
+target/debug/autodj-terminal-driver brain
+```
+
+Send terminal intents on stdin, for example:
+
+```text
+open_pool /path/to/tracks
+wait 2000
+start
+next
+add_to_queue 3 1
+set_planned_length 3600
+pause
+resume
+stop
+```
+
+The terminal prints Session snapshots and the log directory; structured logs go to the ignored `logs/<session-id>/brain.jsonl` and `engine.jsonl`. `autodj-terminal-driver` also has one-shot Engine commands (`import`, `analyse`, `mix_plan`, `play`, `preload`, `arm`, `next`, `stop`, ...). Set `OPENDJ_NO_AUDIO=1` for checks without an audio output device.
+
+Local development resolves the sibling openDJ checkout through `.cargo/config.toml`; see `docs/agents/rust.md` and `docs/agents/blood.md` for build and test notes.
 
 ## Licence
 
