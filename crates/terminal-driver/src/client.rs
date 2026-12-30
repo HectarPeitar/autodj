@@ -252,6 +252,11 @@ pub fn next_client_event(
     }
 }
 
+pub fn abort_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 pub fn close_child(
     mut child: Child,
     mut writer: BufWriter<ChildStdin>,

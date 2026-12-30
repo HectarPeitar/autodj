@@ -19,8 +19,8 @@ use serde_json::Value;
 use crate::analysis::{AnalysisEvent, AnalysisRun};
 pub use crate::client::ClientError as EngineError;
 use crate::client::{
-    Incoming, REQUEST_TIMEOUT, close_child, io_error, next_client_event, receive_handshake,
-    send_request, spawn_piped_child, spawn_reader, wait_response,
+    Incoming, REQUEST_TIMEOUT, abort_child, close_child, io_error, next_client_event,
+    receive_handshake, send_request, spawn_piped_child, spawn_reader, wait_response,
 };
 
 pub const ENGINE_BINARY_NAME: &str = "autodj-engine-sidecar";
@@ -64,16 +64,14 @@ impl EngineClient {
         let peer = match receive_handshake(&mut reader, &mut writer, SENDER_NAME, "engine") {
             Ok(peer) => peer,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                abort_child(&mut child);
                 return Err(error);
             }
         };
         let (messages, reader_thread) = match spawn_reader(reader, "engine") {
             Ok(spawned) => spawned,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                abort_child(&mut child);
                 return Err(error);
             }
         };

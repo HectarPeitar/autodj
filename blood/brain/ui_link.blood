@@ -58,14 +58,10 @@ pub fn send_ui(message: protocol.Message) -> bool needs { std.sys.Stdio } {
 }
 
 pub fn ui_handshake(ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.Stdio } {
-    let local = protocol.Message.Handshake {
-        protocol_version: protocol.PROTOCOL_VERSION,
-        sender: protocol.Sender { name: "autodj-brain", version: "0.1.0" },
-    }
-    if !send_ui(local) {
+    if !send_ui(local_handshake_message()) {
         return false
     }
-    let event = match std.sync.Channel.recv_timeout(ui_ch, 30_000_000_000u64) {
+    let event = match std.sync.Channel.recv_timeout(ui_ch, HANDSHAKE_TIMEOUT_NS) {
         .Ok(event) => event,
         .Err(.Timeout) => {
             log("timed out waiting for the UI handshake")
@@ -84,29 +80,7 @@ pub fn ui_handshake(ui_ch: std.sync.Channel<UiEvent>) -> bool needs { std.sys.St
                     return false
                 },
             }
-            match parsed {
-                .Handshake { protocol_version, sender } => {
-                    let handshake = protocol.Handshake { protocol_version, sender }
-                    let compatible = try {
-                        handshake.check_compatible()?
-                        true
-                    } catch {
-                        protocol.ProtocolError { message } => {
-                            log("${message}: offending line \"${line}\"")
-                            false
-                        },
-                    }
-                    if !compatible {
-                        return false
-                    }
-                    log("handshake with UI client ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
-                    true
-                },
-                _ => {
-                    log("unexpected message before UI handshake: offending line \"${line}\"")
-                    false
-                },
-            }
+            accept_handshake(parsed, line, "UI client")
         },
         .Eof => {
             log("expected UI handshake, got end of input")

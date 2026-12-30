@@ -8,8 +8,9 @@ use autodj_protocol::{
     ArmResponse, Event, MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse,
     MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode,
     PAUSE_METHOD, PhraseFeatures, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
-    RemoveQueueEntryRequest, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
-    STOP_METHOD, SetOrderModeRequest, SetPlannedLengthRequest, TransportState,
+    RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SetOrderModeRequest,
+    SetPlannedLengthRequest, TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
 use serde_json::{Value, json};
@@ -571,7 +572,15 @@ fn brain_session() -> Result<(), ClientError> {
         peer.sender.name, peer.sender.version, peer.protocol_version
     );
     match client.next_event(Duration::from_secs(10))? {
-        Some(event) => print_event(&event),
+        Some(event) => {
+            if event.event != SESSION_SNAPSHOT_EVENT {
+                return Err(ClientError::Protocol(format!(
+                    "expected the initial Session snapshot, got event {:?}",
+                    event.event
+                )));
+            }
+            print_event(&event);
+        }
         None => {
             return Err(ClientError::Protocol(
                 "timed out waiting for the initial Session snapshot".into(),
@@ -597,8 +606,8 @@ fn brain_session() -> Result<(), ClientError> {
                     }
                     Ok(BrainCommand::Intent { method, params }) => {
                         let is_stop = method == STOP_METHOD;
-                        execute_brain_intent(&mut client, &method, params)?;
-                        if is_stop {
+                        let succeeded = execute_brain_intent(&mut client, &method, params)?;
+                        if is_stop && succeeded {
                             exit = true;
                         }
                     }
@@ -607,7 +616,7 @@ fn brain_session() -> Result<(), ClientError> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                execute_brain_intent(&mut client, STOP_METHOD, json!({}))?;
+                let _ = execute_brain_intent(&mut client, STOP_METHOD, json!({}))?;
                 exit = true;
             }
         }
@@ -633,19 +642,19 @@ fn execute_brain_intent(
     client: &mut BrainClient,
     method: &str,
     params: Value,
-) -> Result<(), ClientError> {
+) -> Result<bool, ClientError> {
     let result = client.request(method, params);
     match result {
         Ok(payload) => {
             drain_brain_events(client)?;
             let text = serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string());
             println!("Response {method} ok {text}");
-            Ok(())
+            Ok(true)
         }
         Err(ClientError::Remote { code, message }) => {
             drain_brain_events(client)?;
             println!("Response {method} error {code}: {message}");
-            Ok(())
+            Ok(false)
         }
         Err(error) => Err(error),
     }

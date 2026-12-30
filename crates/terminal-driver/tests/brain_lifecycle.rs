@@ -485,6 +485,65 @@ fn closed_engine_link_ends_brain() {
     assert!(closed_stdout, "brain stdout should close");
 }
 
+#[test]
+fn terminal_brain_handshake_command_reports_brain_peer() {
+    let temp = TempDir::new("brain-handshake");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let output = driver_command(root, &library, &["brain-handshake"])
+        .env("AUTODJ_BRAIN_PATH", brain_binary())
+        .env_remove("AUTODJ_ENGINE_PATH")
+        .output()
+        .expect("run brain-handshake");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "brain handshake failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("Brain handshake ok"), "stdout: {stdout}");
+    assert!(stdout.contains("autodj-brain"), "stdout: {stdout}");
+    assert!(stdout.contains("protocol 1"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_brain_client_logs_malformed_brain_line_and_exits() {
+    let temp = TempDir::new("brain-client-malformed");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "brain-malformed",
+        r#"printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-brain","version":"0.1.0"}}'
+read line
+printf '%s\n' '{not json'"#,
+    );
+    let mut child = driver_command(root, &library, &["brain"])
+        .env("AUTODJ_BRAIN_PATH", &fake)
+        .env_remove("AUTODJ_ENGINE_PATH")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn terminal brain client");
+    drop(child.stdin.take());
+    let output = child
+        .wait_with_output()
+        .expect("wait terminal brain client");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "malformed brain output must fail\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("malformed message from brain"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("{not json"), "stderr: {stderr}");
+}
+
 #[cfg(unix)]
 #[test]
 fn brain_handles_engine_events_before_matching_response() {

@@ -1,0 +1,42 @@
+/// Shared handshake exchange helpers for both Brain links.
+namespace autodj.brain
+
+pub const HANDSHAKE_TIMEOUT_NS: u64 = 30_000_000_000u64
+
+pub fn local_handshake_message() -> protocol.Message {
+    let handshake = protocol.Handshake.local("autodj-brain", "0.1.0")
+    protocol.Message.Handshake {
+        protocol_version: handshake.protocol_version,
+        sender: handshake.sender,
+    }
+}
+
+pub fn accept_handshake(
+    parsed: protocol.Message,
+    line: str,
+    link: str,
+) -> bool needs { std.sys.Stdio } {
+    match parsed {
+        .Handshake { protocol_version, sender } => {
+            let handshake = protocol.Handshake { protocol_version, sender: sender.clone() }
+            let compatible = try {
+                handshake.check_compatible()?
+                true
+            } catch {
+                protocol.ProtocolError { message } => {
+                    log("${message}: offending line \"${line}\"")
+                    false
+                },
+            }
+            if !compatible {
+                return false
+            }
+            log("handshake with $link ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
+            true
+        },
+        _ => {
+            log("unexpected message before $link handshake: offending line \"${line}\"")
+            false
+        },
+    }
+}

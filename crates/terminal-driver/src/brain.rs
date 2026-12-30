@@ -8,12 +8,12 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use autodj_protocol::{Event, Handshake, RequestId, STOP_METHOD};
-use serde_json::{Value, json};
+use autodj_protocol::{Event, Handshake, RequestId};
+use serde_json::Value;
 
 use crate::client::{
-    ClientError, Incoming, close_child, io_error, next_client_event, receive_handshake,
-    send_request, spawn_piped_child, spawn_reader, wait_response,
+    ClientError, Incoming, abort_child, close_child, io_error, next_client_event,
+    receive_handshake, send_request, spawn_piped_child, spawn_reader, wait_response,
 };
 
 pub const BRAIN_BINARY_NAME: &str = "autodj-brain";
@@ -61,16 +61,14 @@ impl BrainClient {
         let peer = match receive_handshake(&mut reader, &mut writer, SENDER_NAME, "brain") {
             Ok(peer) => peer,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                abort_child(&mut child);
                 return Err(error);
             }
         };
         let (messages, reader_thread) = match spawn_reader(reader, "brain") {
             Ok(spawned) => spawned,
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                abort_child(&mut child);
                 return Err(error);
             }
         };
@@ -94,10 +92,6 @@ impl BrainClient {
         self.next_request_id += 1;
         send_request(&mut self.writer, id, method, params)?;
         wait_response(&self.messages, &mut self.events, id, method, "brain")
-    }
-
-    pub fn stop(&mut self) -> Result<Value, ClientError> {
-        self.request(STOP_METHOD, json!({}))
     }
 
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Event>, ClientError> {

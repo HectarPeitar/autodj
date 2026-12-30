@@ -96,15 +96,18 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                         .Response { id, ok, error } => {
                             match pending {
                                 .Some(request) if request.engine_id == id => {
+                                    let succeeded = error.is_none()
                                     let response = protocol.Message.Response {
                                         id: request.ui_id,
                                         ok: ok,
                                         error: error,
                                     }
                                     pending = .None
-                                    let _ = send_ui(response)
-                                    exit_code = 0u8
-                                    running = false
+                                    let sent = send_ui(response)
+                                    if !sent || succeeded {
+                                        exit_code = 0u8
+                                        running = false
+                                    }
                                 },
                                 _ => {
                                     log("unexpected engine response id $id: offending line \"${line}\"")

@@ -1,8 +1,6 @@
 /// Engine child process link: sibling discovery, line reads and handshake.
 namespace autodj.brain
 
-pub const HANDSHAKE_TIMEOUT_NS: u64 = 30_000_000_000u64
-
 @derive(std.Eq, std.Show)
 pub enum EngineRead {
     Line(str),
@@ -120,11 +118,7 @@ pub fn engine_handshake(
     mut engine: std.sys.IoChild,
     mut buffer: std.bytes.Bytes,
 ) -> bool needs { std.sys.Clock, std.sys.Stdio } {
-    let local = protocol.Message.Handshake {
-        protocol_version: protocol.PROTOCOL_VERSION,
-        sender: protocol.Sender { name: "autodj-brain", version: "0.1.0" },
-    }
-    if !send_engine(mut engine, local) {
+    if !send_engine(mut engine, local_handshake_message()) {
         return false
     }
     match next_engine_line(mut engine, mut buffer, HANDSHAKE_TIMEOUT_NS) {
@@ -135,29 +129,7 @@ pub fn engine_handshake(
                     return false
                 },
             }
-            match parsed {
-                .Handshake { protocol_version, sender } => {
-                    let handshake = protocol.Handshake { protocol_version, sender }
-                    let compatible = try {
-                        handshake.check_compatible()?
-                        true
-                    } catch {
-                        protocol.ProtocolError { message } => {
-                            log("${message}: offending line \"${line}\"")
-                            false
-                        },
-                    }
-                    if !compatible {
-                        return false
-                    }
-                    log("handshake with engine ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
-                    true
-                },
-                _ => {
-                    log("unexpected message before engine handshake: offending line \"${line}\"")
-                    false
-                },
-            }
+            accept_handshake(parsed, line, "engine")
         },
         .Invalid(line) => {
             log("malformed engine handshake: invalid UTF-8: offending line \"${line}\"")
