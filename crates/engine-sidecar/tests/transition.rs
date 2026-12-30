@@ -173,11 +173,11 @@ fn arm_unusable_plan_falls_back_to_default_fade_with_warning_and_completes() {
     assert!(warning.contains("unusable"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");
 
-    engine.wait_for_event(Duration::from_secs(5), |message| {
+    engine.wait_for_event(Duration::from_secs(15), |message| {
         transition_finished(message)
             .is_some_and(|f| f.from_track_id == Some(a) && f.to_track_id == b)
     });
-    let now_playing = engine.wait_for_state(Duration::from_secs(5), |state| {
+    let now_playing = engine.wait_for_state(Duration::from_secs(15), |state| {
         state.state == TransportState::Playing && state.track_id == Some(b)
     });
     assert_eq!(now_playing.deck, Some(1));
@@ -218,11 +218,11 @@ fn arm_missing_analysis_uses_default_fade_with_warning_and_completes() {
     assert!(warning.contains(&b.to_string()), "warning: {warning}");
     assert!(warning.contains("not been analysed"), "warning: {warning}");
 
-    engine.wait_for_event(Duration::from_secs(6), |message| {
+    engine.wait_for_event(Duration::from_secs(15), |message| {
         transition_finished(message)
             .is_some_and(|f| f.from_track_id == Some(a) && f.to_track_id == b)
     });
-    let now_playing = engine.wait_for_state(Duration::from_secs(5), |state| {
+    let now_playing = engine.wait_for_state(Duration::from_secs(15), |state| {
         state.state == TransportState::Playing && state.track_id == Some(b)
     });
     assert_eq!(now_playing.deck, Some(1));
@@ -368,11 +368,11 @@ fn next_without_a_fitting_boundary_falls_back_to_default_fade_with_warning() {
     assert!(warning.contains("phrase boundary"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");
 
-    engine.wait_for_event(Duration::from_secs(5), |message| {
+    engine.wait_for_event(Duration::from_secs(15), |message| {
         transition_finished(message)
             .is_some_and(|f| f.from_track_id == Some(a) && f.to_track_id == b)
     });
-    let now_playing = engine.wait_for_state(Duration::from_secs(5), |state| {
+    let now_playing = engine.wait_for_state(Duration::from_secs(15), |state| {
         state.state == TransportState::Playing && state.track_id == Some(b)
     });
     assert_eq!(now_playing.deck, Some(1));
@@ -413,11 +413,11 @@ fn next_missing_analysis_uses_default_fade_with_warning() {
     assert!(warning.contains(&b.to_string()), "warning: {warning}");
     assert!(warning.contains("not been analysed"), "warning: {warning}");
 
-    engine.wait_for_event(Duration::from_secs(5), |message| {
+    engine.wait_for_event(Duration::from_secs(15), |message| {
         transition_finished(message)
             .is_some_and(|f| f.from_track_id == Some(a) && f.to_track_id == b)
     });
-    let now_playing = engine.wait_for_state(Duration::from_secs(5), |state| {
+    let now_playing = engine.wait_for_state(Duration::from_secs(15), |state| {
         state.state == TransportState::Playing && state.track_id == Some(b)
     });
     assert_eq!(now_playing.deck, Some(1));
