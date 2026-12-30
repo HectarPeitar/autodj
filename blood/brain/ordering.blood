@@ -13,12 +13,13 @@ pub struct CamelotKey {
     pub minor: bool,
 }
 
-@derive(Copy)
+@derive(std.Eq)
 pub struct Item {
     pub bpm: f64,
     pub key: Option<CamelotKey>,
     pub track_id: u64 = 0u64,
     pub energy: Option<u8> = .None,
+    pub artist: Option<str> = .None,
 }
 
 @derive(std.Eq, std.Show, Copy)
@@ -72,6 +73,9 @@ const WEIGHT_JUMP: f64 = 0.9
 const WEIGHT_LARGE_JUMP: f64 = 1.5
 const WEIGHT_KEY: f64 = 0.7
 const WEIGHT_TEMPO: f64 = 0.8
+const WEIGHT_ARTIST_REPEAT: f64 = 4.0
+const WEIGHT_ARTIST_RECENT: f64 = 1.2
+const RECENT_ARTIST_WINDOW: u64 = 4u64
 const KEY_MISSING_COST: f64 = 2.0
 const TEMPO_MISSING_COST: f64 = 2.0
 const MISSING_ENERGY_FALLBACK: f64 = 5.0
@@ -114,7 +118,12 @@ pub fn Item.from_features(features: autodj.brain.protocol.TrackFeatures) -> Item
         key: CamelotKey.parse(features.key),
         track_id: features.track_id,
         energy: energy,
+        artist: features.artist_identity(),
     }
+}
+
+pub fn Item.artist_identity(item: Item) -> Option<str> {
+    autodj.brain.protocol.normalize_artist(item.artist)
 }
 
 pub fn Item.unknown() -> Item {
@@ -323,8 +332,8 @@ struct CandidateScore {
     notes: Vec<str>,
 }
 
-// Every ordering factor is a weighted term appended here; later rules (such as
-// an artist rule) add another push_weighted_term call with its own explanation.
+// Every ordering factor is a weighted term appended here; the Artist rule adds
+// artist_repeat and artist_recent_repeat with their own explanations.
 fn push_weighted_term(
     mut terms: Vec<ScoreTerm>,
     name: str,
@@ -343,12 +352,38 @@ fn push_weighted_term(
     cost
 }
 
+fn recent_repeat_count(candidate: Option<str>, history: [Option<str>]) -> u64 {
+    match candidate {
+        .Some(_) => {
+            let len = history.len()
+            if len <= 1u64 {
+                return 0u64
+            }
+            let start = if len > RECENT_ARTIST_WINDOW { len - RECENT_ARTIST_WINDOW } else { 0u64 }
+            let end = len - 1u64
+            let count = 0u64
+            let i = start
+            while i < end {
+                if same_known_artist(candidate, history[i].clone()) {
+                    count += 1u64
+                }
+                i += 1u64
+            }
+            count
+        },
+        .None => 0u64,
+    }
+}
+
 fn score_candidate(
     prev: Option<Item>,
     item: Item,
     target: f64,
     phase: ArcPhase,
     mixing: Mixing,
+    prev_artist: Option<str>,
+    history: [Option<str>],
+    has_alternative_artist: bool,
 ) -> CandidateScore {
     let terms = std.Vec.new<ScoreTerm>()
     let notes = std.Vec.new<str>()
@@ -551,13 +586,83 @@ fn score_candidate(
         },
     }
 
+    let artist = item.artist_identity()
+    let adjacent = same_known_artist(prev_artist, artist)
+    let adjacent_value = if adjacent { 1.0 } else { 0.0 }
+    let repeat_detail = if adjacent {
+        match artist.clone() {
+            .Some(name) => if has_alternative_artist {
+                "artist ${name} repeats previous track"
+            } else {
+                "artist ${name} repeats previous track; forced repeat"
+            },
+            .None => "artist unknown; neutral",
+        }
+    } else {
+        match artist.clone() {
+            .Some(name) => "artist ${name}",
+            .None => "artist unknown; neutral",
+        }
+    }
+    total += push_weighted_term(
+        mut terms,
+        "artist_repeat",
+        WEIGHT_ARTIST_REPEAT,
+        adjacent_value,
+        repeat_detail,
+    )
+    let recent = recent_repeat_count(artist, history)
+    let recent_detail = match artist.clone() {
+        .Some(name) => if recent > 0u64 {
+            "artist ${name} repeated within recent window"
+        } else {
+            "artist ${name} not recently repeated"
+        },
+        .None => "artist unknown; neutral",
+    }
+    total += push_weighted_term(
+        mut terms,
+        "artist_recent_repeat",
+        WEIGHT_ARTIST_RECENT,
+        recent.to_f64(),
+        recent_detail,
+    )
+
     CandidateScore { total: total, terms: terms, notes: notes }
+}
+
+fn same_known_artist(a: Option<str>, b: Option<str>) -> bool {
+    autodj.brain.protocol.artist_names_match(a, b)
+}
+
+fn has_different_artist(previous: Option<str>, candidates: [Item], todo: [u64]) -> bool {
+    match previous {
+        .Some(_) => {
+            for index in todo {
+                if !same_known_artist(previous, candidates[index].artist_identity()) {
+                    return true
+                }
+            }
+            false
+        },
+        .None => false,
+    }
 }
 
 pub fn energy_aware(
     items: [Item],
     planned_length_seconds: Option<f64>,
     mixing: Mixing,
+) -> Ordered {
+    let history: Vec<Option<str>> = []
+    energy_aware_with_history(items, planned_length_seconds, mixing, history)
+}
+
+pub fn energy_aware_with_history(
+    items: [Item],
+    planned_length_seconds: Option<f64>,
+    mixing: Mixing,
+    history: [Option<str>],
 ) -> Ordered {
     let total = items.len()
     let order = std.Vec.new<u64>()
@@ -603,24 +708,71 @@ pub fn energy_aware(
     for index in 0..total {
         todo.push(index)
     }
+    let artist_history = std.Vec.new<Option<str>>()
+    for entry in history {
+        artist_history.push(entry.clone())
+    }
     let prev: Option<Item> = .None
+    let last_artist: Option<str> = if artist_history.len() > 0u64 {
+        artist_history[artist_history.len() - 1u64].clone()
+    } else {
+        .None
+    }
     let position = 0u64
     while todo.len() > 0u64 {
         let arc = arc_for_position(position, total, planned_length_seconds)
         let target = arc.0
         let phase = arc.1
-        let first = todo[0u64]
+        let alternative_artist = has_different_artist(last_artist, items, todo)
+        let start_todo = 0u64
+        let found_start = false
+        let start_scan = 0u64
+        while start_scan < todo.len() && !found_start {
+            let candidate_artist = items[todo[start_scan]].artist_identity()
+            let blocked = alternative_artist && same_known_artist(last_artist, candidate_artist)
+            if !blocked {
+                start_todo = start_scan
+                found_start = true
+            }
+            start_scan += 1u64
+        }
+        if !found_start {
+            break
+        }
+        let first = todo[start_todo]
         let best_index = first
-        let best_todo_position = 0u64
-        let best_score = score_candidate(prev, items[first], target, phase, mixing)
-        let scan = 1u64
+        let best_todo_position = start_todo
+        let best_score = score_candidate(
+            prev,
+            items[first],
+            target,
+            phase,
+            mixing,
+            last_artist,
+            artist_history,
+            alternative_artist,
+        )
+        let scan = start_todo + 1u64
         while scan < todo.len() {
             let candidate_index = todo[scan]
-            let score = score_candidate(prev, items[candidate_index], target, phase, mixing)
-            if score.total + 1e-9 < best_score.total {
-                best_index = candidate_index
-                best_todo_position = scan
-                best_score = move score
+            let candidate_artist = items[candidate_index].artist_identity()
+            let blocked = alternative_artist && same_known_artist(last_artist, candidate_artist)
+            if !blocked {
+                let score = score_candidate(
+                    prev,
+                    items[candidate_index],
+                    target,
+                    phase,
+                    mixing,
+                    last_artist,
+                    artist_history,
+                    alternative_artist,
+                )
+                if score.total + 1e-9 < best_score.total {
+                    best_index = candidate_index
+                    best_todo_position = scan
+                    best_score = move score
+                }
             }
             scan += 1u64
         }
@@ -628,7 +780,7 @@ pub fn energy_aware(
         if removed is .None {
             break
         }
-        let chosen = items[best_index]
+        let chosen = items[best_index].clone()
         let placement_score = best_score.total
         let placement_terms = best_score.terms
         let placement_notes = best_score.notes
@@ -643,6 +795,13 @@ pub fn energy_aware(
             },
             _ => (),
         }
+        let chosen_artist = chosen.artist_identity()
+        if same_known_artist(last_artist, chosen_artist) && !alternative_artist {
+            match chosen_artist.clone() {
+                .Some(name) => placement_notes.push("same artist repeat forced: artist ${name} has no alternative in the Pool"),
+                .None => (),
+            }
+        }
         order.push(best_index)
         placements.push(Placement {
             track_id: chosen.track_id,
@@ -654,6 +813,8 @@ pub fn energy_aware(
             terms: placement_terms,
             notes: placement_notes,
         })
+        artist_history.push(chosen_artist.clone())
+        last_artist = chosen_artist
         prev = .Some(chosen)
         position += 1u64
     }

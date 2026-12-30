@@ -105,6 +105,16 @@ priv fn sample_features_with_energy(
     features
 }
 
+priv fn sample_features_with_energy_artist(
+    track_id: u64,
+    energy_rating: Option<u8>,
+    artist: Option<str>,
+) -> protocol.TrackFeatures {
+    let features = sample_features_with_artist(track_id, 120.0, "8A", artist)
+    features.energy_rating = energy_rating
+    features
+}
+
 test "Pool import reports progress and surfaces per-path errors" {
     let session = Session.new()
     session.begin_import(3u64)
@@ -1495,6 +1505,142 @@ test "fresh passes preserve pinned Queue entries" {
 
     session.apply_stop()
     assert Session.snapshot(session).pins.len() == 0u64
+}
+
+test "Energy aware re-planning avoids the current track artist when another artist is available" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    assert Session.snapshot(session).queue == [10u64, 12u64, 11u64]
+    let plan = session.begin_start()?
+    assert plan.from_track_id == 10u64 && plan.to_track_id == 12u64
+    let _ = session.remove_queue_entry(0u64)?
+    let _ = session.remove_queue_entry(0u64)?
+    session.replan()
+    let snapshot = Session.snapshot(session)
+    assert snapshot.current_track_id == .Some(10u64)
+    assert snapshot.queue == [12u64, 11u64]
+    assert snapshot.next_track_id == .Some(12u64)
+    let current = snapshot.track_features.find_index { item => item.track_id == 10u64 }
+    match current {
+        .Some(index) => assert !protocol.same_artist(snapshot.track_features[index], snapshot.track_features[2u64]),
+        .None => assert false,
+    }
+}
+
+test "a Pin that forces same-artist adjacency is preserved and explained in the ordering log" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    assert Session.snapshot(session).queue == [10u64, 12u64, 11u64]
+    session.queue = [12u64, 10u64, 11u64]
+    session.pins = [1u64]
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [12u64, 10u64, 11u64]
+    assert snapshot.pins == [1u64]
+    let logged = session.ordering_log_placements()
+    assert logged[1u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
+    let current = snapshot.track_features.find_index { item => item.track_id == 10u64 }
+    let neighbor = snapshot.track_features.find_index { item => item.track_id == 11u64 }
+    match (current, neighbor) {
+        (.Some(left), .Some(right)) => assert protocol.same_artist(snapshot.track_features[left], snapshot.track_features[right]),
+        _ => assert false,
+    }
+    assert logged[2u64].notes.find_index { note => note.contains("same artist") && note.contains("forced by Pin") } is .Some(_)
+
+    let indirect = Session.new()
+    indirect.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    indirect.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    indirect.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    indirect.queue = [10u64, 11u64, 12u64]
+    indirect.pins = [2u64]
+    let _ = indirect.set_planned_length(.Some(3600.0))?
+    let indirect_snapshot = Session.snapshot(indirect)
+    assert indirect_snapshot.queue == [10u64, 11u64, 12u64]
+    assert indirect_snapshot.pins == [2u64]
+    let indirect_log = indirect.ordering_log_placements()
+    assert indirect_log[1u64].notes.find_index { note => note.contains("same artist") && note.contains("Pin") } is .Some(_)
+}
+
+test "Pins survive Energy aware re-planning and fresh passes with artist variety" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(7u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(3u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(9u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(13u64, .Some(5u8), .Some("artist-c")))
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    let pinned_id = Session.snapshot(session).queue[1u64]
+    assert Session.snapshot(session).pins == [1u64]
+
+    session.finish_analysis(sample_features_with_energy_artist(14u64, .Some(6u8), .Some("artist-d")))
+    let replanned = Session.snapshot(session)
+    assert replanned.pins == [1u64]
+    assert replanned.queue[1u64] == pinned_id
+
+    let last_played = if pinned_id == 10u64 { 11u64 } else { 10u64 }
+    session.current_track_id = .Some(last_played)
+    session.pass_number = 1u64
+    let _ = session.start_fresh_pass(.Some(last_played))
+    let fresh = Session.snapshot(session)
+    assert fresh.pins == [1u64]
+    assert fresh.queue[1u64] == pinned_id
+    assert fresh.pass_number == 2u64
+    assert fresh.fresh_pass_active
+}
+
+test "Session ordering log records forced same-artist repeats and keeps unknown artists neutral" {
+    let repeated = Session.new()
+    repeated.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    repeated.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    let repeated_log = repeated.ordering_log_placements()
+    assert repeated_log[1u64].notes.find_index { note => note.contains("same artist repeat forced") && note.contains("artist-a") } is .Some(_)
+
+    let unknown = Session.new()
+    unknown.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .None))
+    unknown.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("   ")))
+    let unknown_log = unknown.ordering_log_placements()
+    for placement in unknown_log {
+        assert placement.notes.find_index { note => note.contains("same artist") } is .None
+    }
+}
+
+
+test "fresh pass order picks an artist-safe rotation when the default rotation would repeat an artist" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-a")))
+    let order = Session.fresh_pass_order(session, .None, 2u64)
+    assert order == [10u64, 11u64, 12u64]
+    for position in 1..order.len() {
+        let previous = session.track_features.find_index { item => item.track_id == order[position - 1u64] }
+        let current = session.track_features.find_index { item => item.track_id == order[position] }
+        match (previous, current) {
+            (.Some(left), .Some(right)) => assert !protocol.same_artist(session.track_features[left], session.track_features[right]),
+            _ => assert false,
+        }
+    }
+}
+
+test "fresh pass ordering keeps artist explanations in the ordering log" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    session.last_ordering = []
+    session.last_ordering_notes = []
+    session.current_track_id = .Some(10u64)
+    let _ = session.start_fresh_pass(.Some(10u64))
+    assert session.last_ordering.len() == 3u64
+    let logged = session.ordering_log_placements()
+    assert logged.len() == 2u64
+    for placement in logged {
+        assert placement.terms.find_index { term => term.name == "artist_repeat" } is .Some(_)
+    }
 }
 
 test "restarting after track_finished or audio-error uses the full Pool" {

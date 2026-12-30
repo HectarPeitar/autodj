@@ -226,6 +226,114 @@ test "Energy aware logs an accepted large energy jump when no closer rating exis
     }
 }
 
+test "Energy aware never places the same artist back-to-back while another artist is available" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 3u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(9u8), artist: .Some("artist-b") },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order == [0u64, 2u64, 1u64]
+    for position in 1..ordered.order.len() {
+        let previous = items[ordered.order[position - 1u64]].artist_identity()
+        let current = items[ordered.order[position]].artist_identity()
+        assert previous is .None || current is .None || previous != current
+    }
+}
+
+test "Energy aware logs a forced same-artist repeat when no alternative artist remains" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(4u8), artist: .Some("artist-a") },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order == [0u64, 1u64]
+    let repeated = ordered.placements[1u64].clone()
+    assert repeated.notes.find_index { note => note.contains("same artist repeat forced") && note.contains("artist-a") } is .Some(_)
+    let term = repeated.terms.find_index { term => term.name == "artist_repeat" }
+    match term {
+        .Some(index) => {
+            assert repeated.terms[index].value == 1.0
+            assert repeated.terms[index].cost > 0.0
+            assert repeated.terms[index].detail.contains("forced repeat")
+        },
+        .None => assert false,
+    }
+}
+
+test "Energy aware applies a soft penalty to recent artist repeats" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-b") },
+        Item { track_id: 3u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-a") },
+        Item { track_id: 4u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(6u8), artist: .Some("artist-c") },
+    ]
+    let ordered = energy_aware(items, .None, Mixing.Harmonic)
+    assert ordered.order == [0u64, 1u64, 3u64, 2u64]
+    let chosen_clean = ordered.placements[2u64].clone()
+    let clean_term = chosen_clean.terms.find_index { term => term.name == "artist_recent_repeat" }
+    match clean_term {
+        .Some(index) => assert chosen_clean.terms[index].value == 0.0,
+        .None => assert false,
+    }
+    let repeated = ordered.placements[3u64].clone()
+    let repeated_term = repeated.terms.find_index { term => term.name == "artist_recent_repeat" }
+    match repeated_term {
+        .Some(index) => assert repeated.terms[index].value > 0.0,
+        .None => assert false,
+    }
+}
+
+test "Unknown artists stay neutral and never match each other" {
+    let unknown_pair: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .None },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("   ") },
+    ]
+    let ordered = energy_aware(unknown_pair, .None, Mixing.Harmonic)
+    assert ordered.order == [0u64, 1u64]
+    for placement in ordered.placements {
+        assert placement.notes.find_index { note => note.contains("force") } is .None
+        let repeat = placement.terms.find_index { term => term.name == "artist_repeat" }
+        match repeat {
+            .Some(index) => {
+                assert placement.terms[index].value == 0.0
+                assert placement.terms[index].detail.contains("unknown")
+            },
+            .None => assert false,
+        }
+        let recent = placement.terms.find_index { term => term.name == "artist_recent_repeat" }
+        match recent {
+            .Some(index) => assert placement.terms[index].value == 0.0,
+            .None => assert false,
+        }
+    }
+
+    let unknown_breaks_adjacency: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 3u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(9u8), artist: .None },
+    ]
+    let broken = energy_aware(unknown_breaks_adjacency, .None, Mixing.Harmonic)
+    assert broken.order == [0u64, 2u64, 1u64]
+}
+
+test "Energy aware avoids the previous track artist from history while keeping unknown history neutral" {
+    let items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+        Item { track_id: 2u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(9u8), artist: .Some("artist-b") },
+    ]
+    let avoided = energy_aware_with_history(items, .None, Mixing.Harmonic, [.Some("artist-a")])
+    assert avoided.order == [1u64, 0u64]
+    assert avoided.placements[1u64].notes.find_index { note => note.contains("same artist repeat forced") } is .None
+
+    let neutral_items: Vec<Item> = [
+        Item { track_id: 1u64, bpm: 120.0, key: .Some(CamelotKey { number: 8u8, minor: true }), energy: .Some(3u8), artist: .Some("artist-a") },
+    ]
+    let neutral = energy_aware_with_history(neutral_items, .None, Mixing.Harmonic, [.None])
+    assert neutral.order == [0u64]
+    assert neutral.placements[0u64].notes.find_index { note => note.contains("force") } is .None
+}
+
 test "Smooth flow puts tracks with neither key nor BPM last" {
     let items: Vec<Item> = [
         Item { bpm: 0.0, key: .None },
