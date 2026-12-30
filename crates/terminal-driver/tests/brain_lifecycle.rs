@@ -286,7 +286,7 @@ fn terminal_brain_client_launches_brain_and_engine_prints_snapshot_and_stops() {
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("\"order_mode\":\"smooth_flow\""),
+        stdout.contains("\"order_mode\":\"energy_aware\""),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
@@ -887,7 +887,21 @@ done"#,
             && entry["data"]["track_id"] == 101
             && entry["data"]["message"] == "could not decode audio"
     }));
-    assert!(!events_named(&brain_logs, "ordering_decision").is_empty());
+    let ordering_events = events_named(&brain_logs, "ordering_decision");
+    assert!(!ordering_events.is_empty());
+    assert!(ordering_events.iter().any(|entry| {
+        entry["data"]["order_mode"] == "energy_aware"
+            && entry["data"]["placements"]
+                .as_array()
+                .is_some_and(|placements| {
+                    placements.iter().any(|placement| {
+                        placement["phase"].as_str().is_some()
+                            && placement["terms"].as_array().is_some_and(|terms| {
+                                terms.iter().any(|term| term["name"] == "energy_arc")
+                            })
+                    })
+                })
+    }));
     let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
     let engine_events = events_named(&engine_logs, "engine_event");
     for event_name in ["analysis_progress", "analysis_finished", "analysis_failed"] {
