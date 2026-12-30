@@ -256,7 +256,8 @@ autodj/
 - [x] Shared UI↔Brain wire contract and Blood protocol mirror checked against the shared fixtures.
 - [x] Three-process lifecycle without Rune: terminal Brain client, Brain spawning the sibling Engine, version handshakes, initial Session snapshot, fatal link errors and link-loss shutdown.
 - [x] Terminal Brain protocol client in `crates/terminal-driver` for brain + engine without Rune.
-- [ ] Read track features and maintain Pool, Queue, Pins, Preload lock and Session state.
+- [x] Pool import and analysis progress: forward open_pool imports to Engine, request analysis, fill the feature cache, join analysed tracks to the Pool, exclude failed tracks with warnings, and surface per-path and request errors in snapshots.
+- [ ] Maintain Queue, Pins, Preload lock and remaining Session state.
 - [ ] Implement openDJ's six baseline orders and compare against fixtures.
 - [ ] Next-track picker and default-fade fallback when tracks lack analysis.
 - [ ] Arm transition plans with the Engine; handle Next, pause, queue edits and warnings.
