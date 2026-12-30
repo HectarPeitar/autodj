@@ -7,6 +7,11 @@ const TICK_NS: u64 = 10_000_000u64
 enum PendingKind {
     Import,
     Analyse,
+    StartMixPlan,
+    StartPlay,
+    StartArm,
+    Pause,
+    Resume,
     Stop,
 }
 
@@ -330,6 +335,103 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                         },
                                     }
+                                } else if method == protocol.START_METHOD {
+                                    let start_plan: Option<StartPlan> = try {
+                                        .Some(session.begin_start()?)
+                                    } catch {
+                                        StartRejected { code, message } => {
+                                            let error = protocol.Message.Response {
+                                                id: id,
+                                                ok: .Unchanged,
+                                                error: .Some(protocol.ResponseError {
+                                                    code: code,
+                                                    message: message,
+                                                }),
+                                            }
+                                            if !send_ui(error) {
+                                                exit_code = 0u8
+                                                running = false
+                                            } else if !send_snapshot(session) {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                            .None
+                                        },
+                                    }
+                                    if start_plan is .Some(plan) {
+                                        match encode_params(protocol.MixPlanRequest {
+                                            from_track_id: plan.from_track_id,
+                                            to_track_id: plan.to_track_id,
+                                        }) {
+                                            .Some(params) => {
+                                                let engine_id = next_engine_id
+                                                next_engine_id += 1u64
+                                                let request = protocol.Message.Request {
+                                                    id: engine_id,
+                                                    method: protocol.MIX_PLAN_METHOD,
+                                                    params: params,
+                                                }
+                                                if send_engine(mut engine, request) {
+                                                    pending.push(PendingRequest {
+                                                        engine_id: engine_id,
+                                                        ui_id: .Some(id),
+                                                        kind: .StartMixPlan,
+                                                        total_paths: 0u64,
+                                                    })
+                                                    if !send_snapshot(session) {
+                                                        exit_code = 0u8
+                                                        running = false
+                                                    }
+                                                } else {
+                                                    exit_code = 0u8
+                                                    running = false
+                                                }
+                                            },
+                                            .None => {
+                                                log("failed to encode mix_plan request params")
+                                                exit_code = 1u8
+                                                running = false
+                                            },
+                                        }
+                                    }
+                                } else if method == protocol.PAUSE_METHOD {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let request = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.PAUSE_METHOD,
+                                        params: std.json.object().finish(),
+                                    }
+                                    if send_engine(mut engine, request) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: .Some(id),
+                                            kind: .Pause,
+                                            total_paths: 0u64,
+                                        })
+                                    } else {
+                                        exit_code = 0u8
+                                        running = false
+                                    }
+                                } else if method == protocol.RESUME_METHOD {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let request = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.RESUME_METHOD,
+                                        params: std.json.object().finish(),
+                                    }
+                                    if send_engine(mut engine, request) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: .Some(id),
+                                            kind: .Resume,
+                                            total_paths: 0u64,
+                                        })
+                                    } else {
+                                        exit_code = 0u8
+                                        running = false
+                                    }
                                 } else if method == protocol.STOP_METHOD {
                                     let engine_id = next_engine_id
                                     next_engine_id += 1u64
@@ -508,10 +610,268 @@ fn handle_engine_response(
                 .Continue
             }
         },
+        .StartMixPlan => {
+            if error is .Some(err) {
+                session.apply_stop()
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    let response = protocol.Message.Response {
+                        id: ui_id,
+                        ok: .Unchanged,
+                        error: .Some(protocol.ResponseError {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        }),
+                    }
+                    if !send_ui(response) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                let payload: Option<std.json.Value> = match move ok {
+                    .Set { value } => .Some(value),
+                    .Clear => .Some(std.json.Value.Null),
+                    .Unchanged => .None,
+                }
+                let decoded: Option<protocol.MixPlanResponse> = match payload {
+                    .Some(value) => try {
+                        .Some(decode_params<protocol.MixPlanResponse>(value)?)
+                    } catch {
+                        std.json.Bad { .. } => .None,
+                    },
+                    .None => .None,
+                }
+                match move decoded {
+                    .Some(response) => {
+                        session.apply_mix_plan(move response)
+                        let current = match session.current_track_id {
+                            .Some(track_id) => track_id,
+                            .None => 0u64,
+                        }
+                        match encode_params(protocol.PlayRequest { track_id: current }) {
+                            .Some(params) => {
+                                let engine_id = next_engine_id
+                                next_engine_id += 1u64
+                                let play = protocol.Message.Request {
+                                    id: engine_id,
+                                    method: protocol.PLAY_METHOD,
+                                    params: params,
+                                }
+                                if send_engine(mut engine, play) {
+                                    pending.push(PendingRequest {
+                                        engine_id: engine_id,
+                                        ui_id: request.ui_id,
+                                        kind: .StartPlay,
+                                        total_paths: 0u64,
+                                    })
+                                    .Continue
+                                } else {
+                                    .ExitOk
+                                }
+                            },
+                            .None => {
+                                log("failed to encode play request params")
+                                .ExitError
+                            },
+                        }
+                    },
+                    .None => {
+                        log("malformed mix_plan response payload: offending line \"${line}\"")
+                        .ExitError
+                    },
+                }
+            }
+        },
+        .StartPlay => {
+            if error is .Some(err) {
+                session.apply_stop()
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    let response = protocol.Message.Response {
+                        id: ui_id,
+                        ok: .Unchanged,
+                        error: .Some(protocol.ResponseError {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        }),
+                    }
+                    if !send_ui(response) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                let payload: Option<std.json.Value> = match move ok {
+                    .Set { value } => .Some(value),
+                    .Clear => .Some(std.json.Value.Null),
+                    .Unchanged => .None,
+                }
+                let decoded: Option<protocol.PlayResponse> = match payload {
+                    .Some(value) => try {
+                        .Some(decode_params<protocol.PlayResponse>(value)?)
+                    } catch {
+                        std.json.Bad { .. } => .None,
+                    },
+                    .None => .None,
+                }
+                match move decoded {
+                    .Some(play_response) => {
+                        session.apply_play_response(play_response)
+                        match session.arm_request() {
+                            .Some(arm_request) => match encode_params(arm_request) {
+                                .Some(params) => {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let arm = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.ARM_METHOD,
+                                        params: params,
+                                    }
+                                    if send_engine(mut engine, arm) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: request.ui_id,
+                                            kind: .StartArm,
+                                            total_paths: 0u64,
+                                        })
+                                        .Continue
+                                    } else {
+                                        .ExitOk
+                                    }
+                                },
+                                .None => {
+                                    log("failed to encode arm request params")
+                                    .ExitError
+                                },
+                            },
+                            .None => {
+                                log("no next track is set to arm")
+                                .ExitError
+                            },
+                        }
+                    },
+                    .None => {
+                        log("malformed play response payload: offending line \"${line}\"")
+                        .ExitError
+                    },
+                }
+            }
+        },
+        .StartArm => {
+            if error is .Some(err) {
+                session.clear_start_pending()
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    let response = protocol.Message.Response {
+                        id: ui_id,
+                        ok: .Unchanged,
+                        error: .Some(protocol.ResponseError {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        }),
+                    }
+                    if !send_ui(response) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                let payload: Option<std.json.Value> = match move ok {
+                    .Set { value } => .Some(value),
+                    .Clear => .Some(std.json.Value.Null),
+                    .Unchanged => .None,
+                }
+                let decoded: Option<protocol.ArmResponse> = match payload {
+                    .Some(value) => try {
+                        .Some(decode_params<protocol.ArmResponse>(value)?)
+                    } catch {
+                        std.json.Bad { .. } => .None,
+                    },
+                    .None => .None,
+                }
+                match move decoded {
+                    .Some(arm_response) => {
+                        session.apply_arm_response(arm_response)
+                        if request.ui_id is .Some(ui_id) {
+                            let response = protocol.Message.Response {
+                                id: ui_id,
+                                ok: .Set { value: std.json.object().finish() },
+                                error: .None,
+                            }
+                            if !send_ui(response) {
+                                return .ExitOk
+                            }
+                        }
+                        if send_snapshot(session) { .Continue } else { .ExitOk }
+                    },
+                    .None => {
+                        log("malformed arm response payload: offending line \"${line}\"")
+                        .ExitError
+                    },
+                }
+            }
+        },
+        .Pause | .Resume => {
+            if error is .Some(err) {
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    let response = protocol.Message.Response {
+                        id: ui_id,
+                        ok: .Unchanged,
+                        error: .Some(protocol.ResponseError {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        }),
+                    }
+                    if !send_ui(response) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                let payload: Option<std.json.Value> = match move ok {
+                    .Set { value } => .Some(value),
+                    .Clear => .Some(std.json.Value.Null),
+                    .Unchanged => .None,
+                }
+                let decoded: Option<protocol.PlaybackStateEvent> = match payload {
+                    .Some(value) => try {
+                        .Some(decode_params<protocol.PlaybackStateEvent>(value)?)
+                    } catch {
+                        std.json.Bad { .. } => .None,
+                    },
+                    .None => .None,
+                }
+                match move decoded {
+                    .Some(state) => {
+                        session.apply_playback_state(state)
+                        if request.ui_id is .Some(ui_id) {
+                            let response = protocol.Message.Response {
+                                id: ui_id,
+                                ok: .Set { value: std.json.object().finish() },
+                                error: .None,
+                            }
+                            if !send_ui(response) {
+                                return .ExitOk
+                            }
+                        }
+                        if send_snapshot(session) { .Continue } else { .ExitOk }
+                    },
+                    .None => {
+                        log("malformed playback response payload: offending line \"${line}\"")
+                        .ExitError
+                    },
+                }
+            }
+        },
         .Stop => {
             let succeeded = error.is_none()
             if error is .Some(err) {
                 session.record_error(err.code, err.message)
+            }
+            if succeeded {
+                session.apply_stop()
             }
             let sent = true
             if request.ui_id is .Some(ui_id) {
@@ -526,6 +886,7 @@ fn handle_engine_response(
                 return .ExitOk
             }
             if succeeded {
+                let _ = send_snapshot(session)
                 .ExitOk
             } else if send_snapshot(session) {
                 .Continue
@@ -587,6 +948,118 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed analysis_failed event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.PLAYBACK_STATE_EVENT {
+        let decoded: Option<protocol.PlaybackStateEvent> = try {
+            .Some(decode_params<protocol.PlaybackStateEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(state) => {
+                session.apply_playback_state(state)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            },
+            .None => {
+                log("malformed playback_state event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.PLAYBACK_POSITION_EVENT {
+        let decoded: Option<protocol.PlaybackPositionEvent> = try {
+            .Some(decode_params<protocol.PlaybackPositionEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(position) => {
+                let changed = session.update_playback_position(position.position)
+                if changed {
+                    if send_snapshot(session) { .Continue } else { .ExitOk }
+                } else {
+                    .Continue
+                }
+            },
+            .None => {
+                log("malformed playback_position event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.TRANSITION_PROGRESS_EVENT {
+        let decoded: Option<protocol.TransitionProgressEvent> = try {
+            .Some(decode_params<protocol.TransitionProgressEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(progress) => {
+                let changed = session.apply_transition_progress(progress)
+                if changed {
+                    if send_snapshot(session) { .Continue } else { .ExitOk }
+                } else {
+                    .Continue
+                }
+            },
+            .None => {
+                log("malformed transition_progress event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.TRANSITION_FINISHED_EVENT {
+        let decoded: Option<protocol.TransitionFinishedEvent> = try {
+            .Some(decode_params<protocol.TransitionFinishedEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(finished) => {
+                let changed = session.apply_transition_finished(finished)
+                if changed {
+                    if send_snapshot(session) { .Continue } else { .ExitOk }
+                } else {
+                    .Continue
+                }
+            },
+            .None => {
+                log("malformed transition_finished event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.TRACK_FINISHED_EVENT {
+        let decoded: Option<protocol.TrackFinishedEvent> = try {
+            .Some(decode_params<protocol.TrackFinishedEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(finished) => {
+                let changed = session.apply_track_finished(finished)
+                if changed {
+                    if send_snapshot(session) { .Continue } else { .ExitOk }
+                } else {
+                    .Continue
+                }
+            },
+            .None => {
+                log("malformed track_finished event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.AUDIO_ERROR_EVENT {
+        let decoded: Option<protocol.AudioErrorEvent> = try {
+            .Some(decode_params<protocol.AudioErrorEvent>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(error) => {
+                session.apply_audio_error(error.message)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            },
+            .None => {
+                log("malformed audio_error event: offending line \"${line}\"")
                 .ExitError
             },
         }

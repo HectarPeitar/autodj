@@ -1,6 +1,8 @@
 /// The Session state owned by the Brain event loop.
 namespace autodj.brain
 
+pub const PRELOAD_LOCK_SECONDS: f64 = 60.0
+
 @derive(std.Eq)
 pub struct Session {
     pub order_mode: protocol.OrderMode,
@@ -12,6 +14,27 @@ pub struct Session {
     pub analysis_progress: Vec<protocol.AnalysisProgress>,
     pub warnings: Vec<protocol.Diagnostic>,
     pub errors: Vec<protocol.Diagnostic>,
+    pub current_track_id: Option<u64>,
+    pub next_track_id: Option<u64>,
+    pub playback_state: protocol.TransportState,
+    pub playback_position: f64,
+    pub preload_lock: protocol.PreloadLock,
+    pub transition: Option<protocol.TransitionStatus>,
+    pub pending_plan: Option<protocol.MixPlan>,
+    pub pending_fallback_reason: Option<protocol.MixPlanFallbackReason>,
+    pub pending_fallback_message: Option<str>,
+}
+
+@derive(std.Show, Copy)
+pub struct StartPlan {
+    pub from_track_id: u64,
+    pub to_track_id: u64,
+}
+
+@derive(std.Show)
+pub struct StartRejected {
+    pub code: str,
+    pub message: str,
 }
 
 pub fn Session.new() -> Session {
@@ -26,6 +49,15 @@ pub fn Session.new() -> Session {
         analysis_progress: [],
         warnings: [],
         errors: [],
+        current_track_id: .None,
+        next_track_id: .None,
+        playback_state: protocol.TransportState.Stopped,
+        playback_position: 0.0,
+        preload_lock: protocol.PreloadLock { active: false, track_id: .None },
+        transition: .None,
+        pending_plan: .None,
+        pending_fallback_reason: .None,
+        pending_fallback_message: .None,
     }
 }
 
@@ -35,13 +67,13 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         queue: s.queue.clone(),
         pins: s.pins.clone(),
         track_features: s.track_features.clone(),
-        current_track_id: .None,
-        next_track_id: .None,
-        playback_state: protocol.TransportState.Stopped,
+        current_track_id: s.current_track_id,
+        next_track_id: s.next_track_id,
+        playback_state: s.playback_state,
         order_mode: s.order_mode,
         planned_length_seconds: .None,
-        preload_lock: protocol.PreloadLock { active: false, track_id: .None },
-        transition: .None,
+        preload_lock: s.preload_lock,
+        transition: s.transition.clone(),
         import_progress: s.import_progress,
         analysis_progress: s.analysis_progress.clone(),
         warnings: s.warnings.clone(),
@@ -126,10 +158,7 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
 @derive(std.Show, Copy)
 pub struct UnsupportedOrderMode {}
 
-fn Session.replan(mut s: Session) -> () {
-    if s.order_mode != protocol.OrderMode.SmoothFlow {
-        return
-    }
+fn Session.ordered_pool(s: Session) -> Vec<u64> {
     let items = std.Vec.new<ordering.Item>()
     for track_id in s.pool {
         let index = s.track_features.find_index { item => item.track_id == track_id }
@@ -144,6 +173,40 @@ fn Session.replan(mut s: Session) -> () {
     for index in order {
         queue.push(s.pool[index])
     }
+    queue
+}
+
+fn Session.apply_pins(mut s: Session, mut queue: Vec<u64>) -> () {
+    if s.pins.len() == 0u64 || s.queue.len() == 0u64 {
+        return
+    }
+    let old_queue = s.queue.clone()
+    for pin in s.pins {
+        if pin < old_queue.len() && pin < queue.len() {
+            let pinned_id = old_queue[pin]
+            let index = queue.find_index { item => item == pinned_id }
+            if index is .Some(i) {
+                let removed: Option<u64> = std.Vec.try_remove(mut queue, i)
+                if removed is .Some(moved_id) {
+                    let inserted = try {
+                        std.Vec.insert_copy(mut queue, pin, moved_id)?
+                        true
+                    } catch {
+                        std.NotFound { .. } => false,
+                    }
+                    let _ = inserted
+                }
+            }
+        }
+    }
+}
+
+fn Session.replan(mut s: Session) -> () {
+    if s.order_mode != protocol.OrderMode.SmoothFlow {
+        return
+    }
+    let queue = s.ordered_pool()
+    s.apply_pins(mut queue)
     s.queue = queue
 }
 
@@ -186,4 +249,290 @@ pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) 
     } else {
         s.warnings.push(warning)
     }
+}
+
+pub fn Session.record_warning(
+    mut s: Session,
+    code: str,
+    message: str,
+    track_id: Option<u64>,
+) -> () {
+    let warning = protocol.Diagnostic {
+        code: code.clone(),
+        message: message.clone(),
+        track_id: track_id,
+        path: .None,
+    }
+    let existing = s.warnings.find_index { item => item.code == code && item.track_id == track_id }
+    if existing is .Some(i) {
+        s.warnings[i] = warning
+    } else {
+        s.warnings.push(warning)
+    }
+}
+
+pub fn Session.clear_warning_code(mut s: Session, code: str) -> () {
+    let kept = std.Vec.new<protocol.Diagnostic>()
+    for warning in move std.mem.take(mut s.warnings) {
+        if warning.code != code {
+            kept.push(warning)
+        }
+    }
+    s.warnings = kept
+}
+
+pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } {
+    if s.current_track_id.is_some() || s.playback_state != protocol.TransportState.Stopped {
+        let message = "the Session is already playing"
+        s.record_warning("already_playing", message, .None)
+        fail StartRejected { code: "already_playing", message: message }
+    }
+    if s.pool.len() < 2u64 {
+        let message = "Start needs at least two analysed Pool tracks; ${s.pool.len()} analysed"
+        s.record_warning("not_enough_tracks", message, .None)
+        fail StartRejected { code: "not_enough_tracks", message: message }
+    }
+    s.clear_warning_code("not_enough_tracks")
+    s.clear_warning_code("already_playing")
+    s.clear_warning_code("transition_fallback")
+    s.replan()
+    if s.queue.len() < 2u64 {
+        let message = "Start needs at least two analysed Pool tracks"
+        s.record_warning("not_enough_tracks", message, .None)
+        fail StartRejected { code: "not_enough_tracks", message: message }
+    }
+    let from_track_id = s.queue[0u64]
+    let to_track_id = s.queue[1u64]
+    std.Vec.drop_front(mut s.queue, 1u64)
+    s.current_track_id = .Some(from_track_id)
+    s.next_track_id = .Some(to_track_id)
+    s.playback_state = protocol.TransportState.Stopped
+    s.playback_position = 0.0
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.transition = .None
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+    StartPlan { from_track_id: from_track_id, to_track_id: to_track_id }
+}
+
+pub fn Session.apply_mix_plan(mut s: Session, move response: protocol.MixPlanResponse) -> () {
+    match move response {
+        .Planned { plan, .. } => {
+            s.pending_plan = .Some(plan)
+            s.pending_fallback_reason = .None
+            s.pending_fallback_message = .None
+        },
+        .Fallback { reason, message, .. } => {
+            s.pending_plan = .None
+            s.pending_fallback_reason = .Some(reason)
+            s.pending_fallback_message = .Some(message)
+        },
+    }
+}
+
+pub fn Session.arm_request(s: Session) -> Option<protocol.ArmRequest> {
+    match s.next_track_id {
+        .Some(track_id) => .Some(protocol.ArmRequest {
+            track_id: track_id,
+            plan: s.pending_plan.clone(),
+        }),
+        .None => .None,
+    }
+}
+
+pub fn Session.apply_play_response(mut s: Session, response: protocol.PlayResponse) -> () {
+    s.current_track_id = .Some(response.track_id)
+    s.playback_state = protocol.TransportState.Playing
+    s.playback_position = 0.0
+}
+
+fn default_fade_warning(message: str) -> str {
+    if message.contains("Default fade") {
+        message.clone()
+    } else {
+        "${message}; using Default fade"
+    }
+}
+
+fn Session.refresh_preload_lock(mut s: Session) -> bool {
+    if s.preload_lock.active {
+        return false
+    }
+    match s.transition.clone() {
+        .Some(transition) => {
+            if s.playback_position + PRELOAD_LOCK_SECONDS >= transition.mix_point {
+                s.preload_lock = protocol.PreloadLock {
+                    active: true,
+                    track_id: .Some(transition.to_track_id),
+                }
+                true
+            } else {
+                false
+            }
+        },
+        .None => false,
+    }
+}
+
+pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse) -> () {
+    let fallback_reason: Option<protocol.MixPlanFallbackReason> = match s.pending_fallback_reason.clone() {
+        .Some(reason) => .Some(reason),
+        .None => {
+            if response.mode == protocol.ArmMode.DefaultFade {
+                .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
+            } else {
+                .None
+            }
+        },
+    }
+    let warning: Option<str> = match response.warning.clone() {
+        .Some(warning) => .Some(warning),
+        .None => match s.pending_fallback_message.clone() {
+            .Some(message) => .Some(default_fade_warning(message)),
+            .None => {
+                if response.mode == protocol.ArmMode.DefaultFade {
+                    .Some("no phrase mix plan is available; using Default fade")
+                } else {
+                    .None
+                }
+            },
+        },
+    }
+    s.clear_warning_code("transition_fallback")
+    if warning is .Some(text) {
+        s.record_warning("transition_fallback", text, .Some(response.track_id))
+    }
+    s.transition = .Some(protocol.TransitionStatus {
+        from_track_id: s.current_track_id,
+        to_track_id: response.track_id,
+        mode: response.mode,
+        state: protocol.TransitionState.Armed,
+        mix_point: response.mix_point,
+        mix_end: response.mix_end,
+        progress: 0.0,
+        fallback_reason: fallback_reason,
+        warning: warning.clone(),
+    })
+    s.next_track_id = .Some(response.track_id)
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+    let _ = s.refresh_preload_lock()
+}
+
+pub fn Session.update_playback_position(mut s: Session, position: f64) -> bool {
+    s.playback_position = position
+    s.refresh_preload_lock()
+}
+
+pub fn Session.apply_playback_state(mut s: Session, state: protocol.PlaybackStateEvent) -> () {
+    s.playback_state = state.state
+    if state.position >= 0.0 {
+        s.playback_position = state.position
+    }
+    if state.state == protocol.TransportState.Stopped {
+        s.current_track_id = .None
+        s.next_track_id = .None
+        s.transition = .None
+        s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+        s.playback_position = 0.0
+        return
+    }
+    if state.track_id is .Some(track_id) {
+        s.current_track_id = .Some(track_id)
+    }
+    let _ = s.refresh_preload_lock()
+}
+
+pub fn Session.apply_transition_progress(
+    mut s: Session,
+    event: protocol.TransitionProgressEvent,
+) -> bool {
+    match s.transition.clone() {
+        .Some(transition) => {
+            if transition.to_track_id == event.to_track_id {
+                s.transition = .Some(protocol.TransitionStatus {
+                    from_track_id: transition.from_track_id,
+                    to_track_id: transition.to_track_id,
+                    mode: transition.mode,
+                    state: protocol.TransitionState.InProgress,
+                    mix_point: transition.mix_point,
+                    mix_end: transition.mix_end,
+                    progress: event.progress,
+                    fallback_reason: transition.fallback_reason,
+                    warning: transition.warning,
+                })
+                let _ = s.refresh_preload_lock()
+                true
+            } else {
+                false
+            }
+        },
+        .None => false,
+    }
+}
+
+pub fn Session.apply_transition_finished(
+    mut s: Session,
+    event: protocol.TransitionFinishedEvent,
+) -> bool {
+    let matches = match s.transition.clone() {
+        .Some(transition) => transition.to_track_id == event.to_track_id,
+        .None => s.next_track_id == .Some(event.to_track_id),
+    }
+    if !matches {
+        return false
+    }
+    let index = s.queue.find_index { item => item == event.to_track_id }
+    if index is .Some(i) {
+        let _ = std.Vec.try_remove(mut s.queue, i)
+    }
+    s.current_track_id = .Some(event.to_track_id)
+    if s.queue.len() > 0u64 {
+        s.next_track_id = .Some(s.queue[0u64])
+    } else {
+        s.next_track_id = .None
+    }
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    true
+}
+
+pub fn Session.apply_track_finished(
+    mut s: Session,
+    event: protocol.TrackFinishedEvent,
+) -> bool {
+    if s.current_track_id != .Some(event.track_id) {
+        return false
+    }
+    s.playback_state = protocol.TransportState.Stopped
+    s.current_track_id = .None
+    s.next_track_id = .None
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.playback_position = 0.0
+    true
+}
+
+pub fn Session.apply_audio_error(mut s: Session, message: str) -> () {
+    s.record_error("audio_error", message)
+}
+
+pub fn Session.apply_stop(mut s: Session) -> () {
+    s.playback_state = protocol.TransportState.Stopped
+    s.current_track_id = .None
+    s.next_track_id = .None
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.playback_position = 0.0
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+}
+
+pub fn Session.clear_start_pending(mut s: Session) -> () {
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
 }

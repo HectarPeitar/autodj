@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    Handshake, Message, OPEN_POOL_METHOD, PROTOCOL_VERSION, SESSION_SNAPSHOT_EVENT,
-    STOP_METHOD, SessionSnapshot,
+    Handshake, Message, OPEN_POOL_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, RESUME_METHOD,
+    SESSION_SNAPSHOT_EVENT, START_METHOD, STOP_METHOD, SessionSnapshot,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav};
@@ -174,6 +174,15 @@ impl BrainProcess {
     }
 }
 
+fn assert_snapshot_event(message: &Message) -> SessionSnapshot {
+    match message {
+        Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+            serde_json::from_value(event.data.clone()).expect("snapshot payload")
+        }
+        other => panic!("expected session snapshot, got {other:?}"),
+    }
+}
+
 fn handshake_and_snapshot(brain: &mut BrainProcess) -> Message {
     match brain.read_message() {
         Message::Handshake(handshake) => {
@@ -289,7 +298,11 @@ fn terminal_brain_client_sends_intents_and_prints_error_responses() {
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("Response start error not_implemented"),
+        stdout.contains("Response start error not_enough_tracks"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("\"code\":\"not_enough_tracks\""),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
@@ -573,13 +586,16 @@ printf '{"type":"response","id":%s,"ok":{}}\n' "$id""#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     brain.send(&Message::request(42, STOP_METHOD, serde_json::json!({})));
-    let response = brain.read_message();
-    match response {
-        Message::Response(response) => {
-            assert_eq!(response.id, 42);
-            assert!(response.error.is_none());
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 42);
+                assert!(response.error.is_none());
+                break;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {}
+            other => panic!("expected matching response, got {other:?}"),
         }
-        other => panic!("expected matching response, got {other:?}"),
     }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
@@ -638,18 +654,16 @@ done"#,
                 saw_open_pool_ok = true;
             }
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
-                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
-                    .expect("snapshot payload");
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
                 if let Some(progress) = snapshot.import_progress.as_ref() {
                     if progress.completed_paths == 0 && progress.total_paths == 4 {
                         saw_import_start = true;
                     }
                 }
-                if snapshot
-                    .errors
-                    .iter()
-                    .any(|error| error.path.as_deref() == Some("/music/missing.wav") && error.code == "not_found")
-                {
+                if snapshot.errors.iter().any(|error| {
+                    error.path.as_deref() == Some("/music/missing.wav") && error.code == "not_found"
+                }) {
                     saw_import_errors = true;
                 }
                 if snapshot.analysis_progress.iter().any(|progress| {
@@ -753,13 +767,11 @@ done"#,
                 import_failed_response = true;
             }
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
-                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
-                    .expect("snapshot payload");
-                if snapshot
-                    .errors
-                    .iter()
-                    .any(|error| error.code == "import_failed" && error.message == "failed to write Library")
-                {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.errors.iter().any(|error| {
+                    error.code == "import_failed" && error.message == "failed to write Library"
+                }) {
                     import_error_snapshot = true;
                 }
             }
@@ -784,13 +796,11 @@ done"#,
                 open_pool_ok_again = true;
             }
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
-                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
-                    .expect("snapshot payload");
-                if snapshot
-                    .errors
-                    .iter()
-                    .any(|error| error.code == "library_failed" && error.message == "failed to read Library")
-                {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.errors.iter().any(|error| {
+                    error.code == "library_failed" && error.message == "failed to read Library"
+                }) {
                     break;
                 }
             }
@@ -834,24 +844,21 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
         .map(|json| serde_json::from_str(json).expect("snapshot JSON"))
         .collect();
     assert!(
-        snapshots.iter().any(|snapshot| !snapshot["analysis_progress"]
-            .as_array()
-            .unwrap()
-            .is_empty()),
+        snapshots
+            .iter()
+            .any(|snapshot| !snapshot["analysis_progress"].as_array().unwrap().is_empty()),
         "expected an analysis progress snapshot: {stdout}"
     );
     assert!(
-        snapshots.iter().any(|snapshot| !snapshot["track_features"]
-            .as_array()
-            .unwrap()
-            .is_empty()),
+        snapshots
+            .iter()
+            .any(|snapshot| !snapshot["track_features"].as_array().unwrap().is_empty()),
         "expected a snapshot with track features: {stdout}"
     );
     assert!(
-        snapshots.iter().any(|snapshot| !snapshot["pool"]
-            .as_array()
-            .unwrap()
-            .is_empty()),
+        snapshots
+            .iter()
+            .any(|snapshot| !snapshot["pool"].as_array().unwrap().is_empty()),
         "expected finished tracks to join the Pool: {stdout}"
     );
     assert!(
@@ -859,20 +866,355 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
         "stdout: {stdout}"
     );
     assert!(
-        snapshots.iter().any(|snapshot| snapshot["order_mode"] == "smooth_flow"
-            && !snapshot["queue"].as_array().unwrap().is_empty()
-            && snapshot["queue"] == snapshot["pool"]),
+        snapshots
+            .iter()
+            .any(|snapshot| snapshot["order_mode"] == "smooth_flow"
+                && !snapshot["queue"].as_array().unwrap().is_empty()
+                && snapshot["queue"] == snapshot["pool"]),
         "expected the ordered Pool in the Queue snapshot: {stdout}"
     );
     let missing_text = missing.to_string_lossy().into_owned();
     assert!(
-        snapshots.iter().any(|snapshot| snapshot["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|error| error["path"].as_str() == Some(missing_text.as_str())
-                && error["code"] == "not_found")),
+        snapshots.iter().any(
+            |snapshot| snapshot["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |error| error["path"].as_str() == Some(missing_text.as_str())
+                        && error["code"] == "not_found"
+                )
+        ),
         "expected the missing path error in a snapshot: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_starts_arms_locks_pauses_resumes_and_stops_through_the_engine() {
+    let temp = TempDir::new("brain-start-flow");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-start-flow",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":124.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":80.0,"duration":180.0}}'
+      ;;
+    *'"method":"pause"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"paused","deck":0,"track_id":100,"position":80.0,"duration":180.0,"preloaded_track_id":101}}\n' "$id"
+      ;;
+    *'"method":"resume"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":80.0,"duration":180.0,"preloaded_track_id":101}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    let _ = assert_snapshot_event(&brain.read_message());
+    let _ = assert_snapshot_event(&brain.read_message());
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut armed_before_lock = false;
+    let mut locked = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(100)
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.queue == [101]
+                    && snapshot.playback_state == autodj_protocol::TransportState::Playing
+                {
+                    if let Some(transition) = &snapshot.transition {
+                        assert_eq!(transition.mode, autodj_protocol::ArmMode::PhrasePlan);
+                        assert_eq!(transition.state, autodj_protocol::TransitionState::Armed);
+                        assert_eq!((transition.mix_point, transition.mix_end), (140.0, 160.0));
+                        assert!(transition.fallback_reason.is_none());
+                        if !snapshot.preload_lock.active {
+                            armed_before_lock = true;
+                        }
+                    }
+                    if snapshot.preload_lock.active {
+                        assert_eq!(snapshot.preload_lock.track_id, Some(101));
+                        locked = true;
+                    }
+                }
+            }
+        }
+        if start_ok && armed_before_lock && locked {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(2, PAUSE_METHOD, serde_json::json!({})));
+    let mut paused = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none());
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.playback_state == autodj_protocol::TransportState::Paused {
+                    assert_eq!(snapshot.current_track_id, Some(100));
+                    paused = true;
+                }
+            }
+        }
+        if paused {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(3, RESUME_METHOD, serde_json::json!({})));
+    let mut resumed = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 3);
+                assert!(response.error.is_none());
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.playback_state == autodj_protocol::TransportState::Playing {
+                    assert_eq!(snapshot.current_track_id, Some(100));
+                    resumed = true;
+                }
+            }
+        }
+        if resumed {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(4, STOP_METHOD, serde_json::json!({})));
+    let mut stop_ok = false;
+    let mut stopped_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 4);
+                assert!(response.error.is_none());
+                stop_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.playback_state == autodj_protocol::TransportState::Stopped
+                    && snapshot.current_track_id.is_none()
+                    && snapshot.next_track_id.is_none()
+                {
+                    stopped_snapshot = true;
+                }
+            }
+        }
+        if stop_ok && stopped_snapshot {
+            break;
+        }
+    }
+    assert!(brain.read_line().is_none(), "brain should exit after Stop");
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    let mix_pos = stderr
+        .find("\"method\":\"mix_plan\"")
+        .unwrap_or_else(|| panic!("missing mix_plan request: {stderr}"));
+    let play_pos = stderr
+        .find("\"method\":\"play\"")
+        .unwrap_or_else(|| panic!("missing play request: {stderr}"));
+    let arm_pos = stderr
+        .find("\"method\":\"arm\"")
+        .unwrap_or_else(|| panic!("missing arm request: {stderr}"));
+    assert!(mix_pos < play_pos && play_pos < arm_pos, "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"plan\":{\"start\":140.0"),
+        "arm should carry the phrase plan: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_arms_default_fade_with_warning_when_the_phrase_plan_falls_back() {
+    let temp = TempDir::new("brain-start-fallback");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-start-fallback",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":124.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"fallback","from_track_id":100,"to_track_id":101,"reason":"no_usable_plan","message":"no phrase mix fits"}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    let _ = assert_snapshot_event(&brain.read_message());
+    let _ = assert_snapshot_event(&brain.read_message());
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut fallback_seen = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if let Some(transition) = &snapshot.transition {
+                    assert_eq!(transition.mode, autodj_protocol::ArmMode::DefaultFade);
+                    assert_eq!(
+                        transition.fallback_reason,
+                        Some(autodj_protocol::MixPlanFallbackReason::NoUsablePlan)
+                    );
+                    let warning = transition.warning.as_deref().expect("fallback warning");
+                    assert!(warning.contains("no phrase mix fits"), "warning: {warning}");
+                    assert!(warning.contains("Default fade"), "warning: {warning}");
+                    assert!(snapshot.warnings.iter().any(|diagnostic| {
+                        diagnostic.code == "transition_fallback"
+                            && diagnostic.track_id == Some(101)
+                            && diagnostic.message.contains("Default fade")
+                    }));
+                    fallback_seen = true;
+                }
+            }
+        }
+        if start_ok && fallback_seen {
+            break;
+        }
+    }
+    brain.send(&Message::request(2, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"arm\"") && stderr.contains("\"plan\":null"),
+        "arm should request the Default fade: {stderr}"
+    );
+}
+
+#[test]
+fn terminal_brain_client_starts_pauses_resumes_and_stops_with_snapshot_fields() {
+    let temp = TempDir::new("brain-client-start");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let track_a = root.join("a.wav");
+    let track_b = root.join("b.wav");
+    write_fixture_wav(&track_a, 2);
+    write_fixture_wav(&track_b, 2);
+    let script = format!(
+        "open_pool {} {}\nwait 8000\nstart\nwait 500\npause\nwait 300\nresume\nwait 300\nstop\n",
+        track_a.display(),
+        track_b.display()
+    );
+    let output = run_brain_client(root, &library, &script, brain_binary(), None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "brain client failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    for expected in [
+        "Response start ok {}",
+        "Response pause ok {}",
+        "Response resume ok {}",
+        "Response stop ok",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "stdout should contain {expected:?}: {stdout}"
+        );
+    }
+    let snapshots: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("Event session_snapshot "))
+        .map(|json| serde_json::from_str(json).expect("snapshot JSON"))
+        .collect();
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["playback_state"] == "playing"
+                && snapshot["current_track_id"].is_number()
+                && snapshot["next_track_id"].is_number()
+                && snapshot["transition"].is_object()
+                && snapshot["preload_lock"]["active"] == true
+                && snapshot["preload_lock"]["track_id"] == snapshot["next_track_id"]
+        }),
+        "expected an armed playing snapshot with current, next and the Preload lock: {stdout}"
+    );
+    assert!(
+        snapshots
+            .iter()
+            .any(|snapshot| snapshot["playback_state"] == "paused"),
+        "expected a paused snapshot: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["playback_state"] == "playing" && snapshot["transition"].is_object()
+        }),
+        "expected a resumed snapshot: {stdout}"
+    );
+    assert!(
+        snapshots
+            .iter()
+            .any(|snapshot| snapshot["playback_state"] == "stopped"),
+        "expected a stopped snapshot: {stdout}"
+    );
 }
