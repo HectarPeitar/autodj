@@ -22,7 +22,7 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev pkg-config clang libclang-dev
+          sudo apt-get install -y libasound2-dev libpipewire-0.3-dev libdbus-1-dev pkg-config clang libclang-dev
       - name: Install Blood 0.0.26
         run: |
           curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
