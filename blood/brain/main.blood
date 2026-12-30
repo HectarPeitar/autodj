@@ -41,7 +41,7 @@ enum Outcome {
     ExitError,
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
     provide { std.tasks.PoolTasks } {
         let ui_ch = std.sync.Channel.new<UiEvent>(0)
         let ui_sink = ui_ch.sink()
@@ -62,14 +62,25 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys
     0
 }
 
-fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
-    if !ui_handshake(ui_ch) {
+fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs } {
+    let logs = SessionLog.open()
+    let log_dir_label: str = match logs.log_directory {
+        .Some(dir) => dir.clone(),
+        .None => "",
+    }
+    logs.session_start(log_dir_label)
+    if !ui_handshake(mut logs, ui_ch) {
+        logs.session_end("ui_handshake_failed", 1u8)
+        logs.close()
         return 1
     }
 
     let engine_path = try { engine_executable_path()? } catch {
         protocol.ProtocolError { message } => {
             log(message)
+            logs.error("engine_path_error", message.clone(), .None, .None)
+            logs.session_end("engine_path_error", 1u8)
+            logs.close()
             return 1
         },
     }
@@ -78,19 +89,28 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
     opts.stderr = std.sys.Stream.Inherit
     let engine = try { std.sys.spawn_io(cmd, opts)? } catch {
         e => {
-            log("failed to spawn engine at $engine_path: $e")
+            let reason = "failed to spawn engine at $engine_path: $e"
+            log(reason)
+            logs.error("engine_spawn_failed", reason, .None, .None)
+            logs.session_end("engine_spawn_failed", 1u8)
+            logs.close()
             return 1
         },
     }
     let engine_buffer = std.bytes.Bytes.with_capacity(4096)
-    if !engine_handshake(mut engine, mut engine_buffer) {
+    if !engine_handshake(mut logs, mut engine, mut engine_buffer) {
         close_engine(engine)
+        logs.session_end("engine_handshake_failed", 1u8)
+        logs.close()
         return 1
     }
 
     let session = Session.new()
+    session.log_directory = logs.log_directory.clone()
     if !send_snapshot(session) {
         close_engine(engine)
+        logs.session_end("initial_snapshot_failed", 0u8)
+        logs.close()
         return 0
     }
 
@@ -98,6 +118,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
     let next_engine_id = 1u64
     let running = true
     let exit_code = 0u8
+    let shutdown_reason = "session_ended"
 
     while running {
         match next_engine_line(mut engine, mut engine_buffer, TICK_NS) {
@@ -107,6 +128,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                 } catch {
                     protocol.ProtocolError { message } => {
                         log("malformed message from engine: ${message}: offending line \"${line}\"")
+                        logs.engine_malformed_message(message, line)
+                        shutdown_reason = "malformed_engine_message"
                         exit_code = 1u8
                         running = false
                         .None
@@ -115,6 +138,11 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                 if parsed is .Some(message) {
                     match move message {
                         .Response { id, ok, error } => {
+                            if error is .Some(err) {
+                                logs.engine_response(id, false, .Some(err.code.clone()), .Some(err.message.clone()), line)
+                            } else {
+                                logs.engine_response(id, true, .None, .None, line)
+                            }
                             let index = pending.find_index { request => request.engine_id == id }
                             let removed: Option<PendingRequest> = if index is .Some(i) {
                                 try {
@@ -126,7 +154,9 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                 .None
                             }
                             if removed is .Some(request) {
+                                let was_stop = request.kind == PendingKind.Stop
                                 let outcome = handle_engine_response(
+                                    mut logs,
                                     mut engine,
                                     mut session,
                                     mut pending,
@@ -141,20 +171,30 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     .ExitOk => {
                                         exit_code = 0u8
                                         running = false
+                                        if was_stop {
+                                            shutdown_reason = "stop"
+                                        } else {
+                                            shutdown_reason = "engine_exit"
+                                        }
                                     },
                                     .ExitError => {
                                         exit_code = 1u8
                                         running = false
+                                        shutdown_reason = "fatal_engine_response"
                                     },
                                 }
                             } else {
                                 log("unexpected engine response id $id: offending line \"${line}\"")
+                                logs.engine_link_failure("unexpected_response", "unexpected engine response id $id", .Some(line.clone()))
+                                shutdown_reason = "unexpected_engine_response"
                                 exit_code = 1u8
                                 running = false
                             }
                         },
                         .Event { event, data } => {
+                            logs.engine_event(event, data)
                             let outcome = handle_engine_event(
+                                mut logs,
                                 mut engine,
                                 mut session,
                                 mut pending,
@@ -168,15 +208,19 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                 .ExitOk => {
                                     exit_code = 0u8
                                     running = false
+                                    shutdown_reason = "engine_exit"
                                 },
                                 .ExitError => {
                                     exit_code = 1u8
                                     running = false
+                                    shutdown_reason = "fatal_engine_event"
                                 },
                             }
                         },
                         _ => {
                             log("unexpected message from engine: offending line \"${line}\"")
+                            logs.engine_link_failure("unexpected_message", "unexpected message from engine", .Some(line.clone()))
+                            shutdown_reason = "unexpected_engine_message"
                             exit_code = 1u8
                             running = false
                         },
@@ -185,17 +229,23 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
             },
             .Invalid(line) => {
                 log("malformed message from engine: invalid UTF-8: offending line \"${line}\"")
+                logs.engine_malformed_message("invalid UTF-8", line)
+                shutdown_reason = "malformed_engine_message"
                 exit_code = 1u8
                 running = false
             },
             .Timeout => (),
             .Eof => {
                 log("engine link closed: end of input")
+                logs.engine_link_failure("eof", "engine link closed: end of input", .None)
+                shutdown_reason = "engine_link_eof"
                 exit_code = 0u8
                 running = false
             },
             .Failed(reason) => {
                 log("engine link failed: $reason")
+                logs.engine_link_failure("failed", reason, .None)
+                shutdown_reason = "engine_link_failed"
                 exit_code = 0u8
                 running = false
             },
@@ -213,6 +263,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                     } catch {
                         protocol.ProtocolError { message } => {
                             log("malformed message from UI: ${message}: offending line \"${line}\"")
+                            logs.ui_malformed_message(message, line)
+                            shutdown_reason = "malformed_ui_message"
                             exit_code = 1u8
                             running = false
                             .None
@@ -221,6 +273,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                     if parsed is .Some(message) {
                         match move message {
                             .Request { id, method, params } => {
+                                logs.intent(id, method, params)
                                 if method == protocol.OPEN_POOL_METHOD {
                                     let open_pool: Option<protocol.OpenPoolRequest> = try {
                                         .Some(decode_params<protocol.OpenPoolRequest>(params)?)
@@ -239,7 +292,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                         message: "a Pool import is already in flight",
                                                     }),
                                                 }
-                                                if !send_ui(error) {
+                                                if !send_ui_reply(mut logs, error) {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
@@ -255,7 +308,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                             method: protocol.IMPORT_METHOD,
                                                             params: params,
                                                         }
-                                                        if send_engine(mut engine, engine_request) {
+                                                        if send_engine(mut logs, mut engine, engine_request) {
                                                             pending.push(PendingRequest {
                                                                 engine_id: engine_id,
                                                                 ui_id: .Some(id),
@@ -288,7 +341,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid open_pool params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -305,7 +358,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             if session.preload_lock.active {
                                                 let message = "next track is locked by the Preload lock"
                                                 session.record_warning("preload_lock", message, session.preload_lock.track_id)
-                                                if !send_error_response(id, "preload_lock", message) {
+                                                logs.warning("preload_lock", message, session.preload_lock.track_id)
+                                                if !send_error_response(mut logs, id, "preload_lock", message) {
                                                     exit_code = 0u8
                                                     running = false
                                                 } else if !send_snapshot(session) {
@@ -329,18 +383,20 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                                 message: message,
                                                             }),
                                                         }
-                                                        if !send_ui(error) {
+                                                        if !send_ui_reply(mut logs, error) {
                                                             exit_code = 0u8
                                                             running = false
                                                         }
                                                     },
                                                     .None => {
+                                                        log_ordering(mut logs, session, "set_order_mode")
+                                                        log_next_track(mut logs, session, "set_order_mode", .None)
                                                         let response = protocol.Message.Response {
                                                             id: id,
                                                             ok: .Set { value: std.json.object().finish() },
                                                             error: .None,
                                                         }
-                                                        if !send_ui(response) {
+                                                        if !send_ui_reply(mut logs, response) {
                                                             exit_code = 0u8
                                                             running = false
                                                         } else if !send_snapshot(session) {
@@ -360,7 +416,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid set_order_mode params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -377,14 +433,20 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             let track_id = request.track_id
                                             let cached = (session.track_features.find_index { item => item.track_id == track_id }).is_some()
                                             if cached {
-                                                let _ = session.try_add_to_pool(track_id)
-                                                if !send_ok_response(id, session) {
+                                                let before_lock = session.preload_lock
+                                                let added = session.try_add_to_pool(track_id)
+                                                if added {
+                                                    log_ordering(mut logs, session, "add_to_pool")
+                                                    log_next_track(mut logs, session, "add_to_pool", .None)
+                                                    log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_pool", session.playback_position)
+                                                }
+                                                if !send_ok_response(mut logs, id, session) {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
                                             } else {
                                                 let kind = PendingKind.AddToPool { track_id: track_id }
-                                                let outcome = request_track_features(mut engine, mut pending, mut next_engine_id, id, kind, track_id)
+                                                let outcome = request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
                                                 match outcome {
                                                     .Continue => (),
                                                     .ExitOk => {
@@ -407,7 +469,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid add_to_pool params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -427,16 +489,17 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             let duplicate = (session.queue.find_index { item => item == track_id }).is_some()
                                             if duplicate {
                                                 let message = "track ${track_id} is already in the Queue"
-                                                if !send_error_response(id, "invalid_request", message) {
+                                                if !send_error_response(mut logs, id, "invalid_request", message) {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
                                             } else if position > session.queue.len() {
-                                                if !send_error_response(id, "invalid_request", "queue position out of range") {
+                                                if !send_error_response(mut logs, id, "invalid_request", "queue position out of range") {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
                                             } else if cached {
+                                                let before_lock = session.preload_lock
                                                 let result: QueueEditResult = try {
                                                     let outcome = session.add_to_queue(track_id, position)?
                                                     QueueEditResult.Applied { next_changed: outcome.next_changed }
@@ -445,11 +508,14 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 }
                                                 match result {
                                                     .Applied { next_changed } => {
-                                                        if !send_ok_response(id, session) {
+                                                        log_ordering(mut logs, session, "add_to_queue")
+                                                        log_next_track(mut logs, session, "add_to_queue", .None)
+                                                        log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_queue", session.playback_position)
+                                                        if !send_ok_response(mut logs, id, session) {
                                                             exit_code = 0u8
                                                             running = false
                                                         } else if next_changed {
-                                                            match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                                                            match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                                                                 .Continue => (),
                                                                 .ExitOk => {
                                                                     exit_code = 0u8
@@ -463,7 +529,10 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                         }
                                                     },
                                                     .Rejected { code, message } => {
-                                                        if !send_error_response(id, code, message) {
+                                                        if code == "preload_lock" {
+                                                            logs.warning("preload_lock", message.clone(), session.preload_lock.track_id)
+                                                        }
+                                                        if !send_error_response(mut logs, id, code, message) {
                                                             exit_code = 0u8
                                                             running = false
                                                         } else if code == "preload_lock" && !send_snapshot(session) {
@@ -475,7 +544,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             } else if session.preload_lock.active && position == 0u64 {
                                                 let message = "next track is locked by the Preload lock"
                                                 session.record_warning("preload_lock", message, session.preload_lock.track_id)
-                                                if !send_error_response(id, "preload_lock", message) {
+                                                logs.warning("preload_lock", message, session.preload_lock.track_id)
+                                                if !send_error_response(mut logs, id, "preload_lock", message) {
                                                     exit_code = 0u8
                                                     running = false
                                                 } else if !send_snapshot(session) {
@@ -484,7 +554,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 }
                                             } else {
                                                 let kind = PendingKind.AddToQueue { track_id: track_id, position: position }
-                                                let outcome = request_track_features(mut engine, mut pending, mut next_engine_id, id, kind, track_id)
+                                                let outcome = request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
                                                 match outcome {
                                                     .Continue => (),
                                                     .ExitOk => {
@@ -507,7 +577,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid add_to_queue params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -521,6 +591,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     }
                                     match move move_request {
                                         .Some(request) => {
+                                            let before_lock = session.preload_lock
                                             let result: QueueEditResult = try {
                                                 let outcome = session.move_queue_entry(request.from_position, request.to_position)?
                                                 QueueEditResult.Applied { next_changed: outcome.next_changed }
@@ -529,11 +600,14 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                             match result {
                                                 .Applied { next_changed } => {
-                                                    if !send_ok_response(id, session) {
+                                                    log_ordering(mut logs, session, "move_queue_entry")
+                                                    log_next_track(mut logs, session, "move_queue_entry", .None)
+                                                    log_lock_change(mut logs, before_lock, session.preload_lock, "move_queue_entry", session.playback_position)
+                                                    if !send_ok_response(mut logs, id, session) {
                                                         exit_code = 0u8
                                                         running = false
                                                     } else if next_changed {
-                                                        match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                                                        match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                                                             .Continue => (),
                                                             .ExitOk => {
                                                                 exit_code = 0u8
@@ -547,7 +621,10 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     }
                                                 },
                                                 .Rejected { code, message } => {
-                                                    if !send_error_response(id, code, message) {
+                                                    if code == "preload_lock" {
+                                                        logs.warning("preload_lock", message.clone(), session.preload_lock.track_id)
+                                                    }
+                                                    if !send_error_response(mut logs, id, code, message) {
                                                         exit_code = 0u8
                                                         running = false
                                                     } else if code == "preload_lock" && !send_snapshot(session) {
@@ -566,7 +643,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid move_queue_entry params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -580,6 +657,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     }
                                     match move remove_request {
                                         .Some(request) => {
+                                            let before_lock = session.preload_lock
                                             let result: QueueEditResult = try {
                                                 let outcome = session.remove_queue_entry(request.position)?
                                                 QueueEditResult.Applied { next_changed: outcome.next_changed }
@@ -588,11 +666,14 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                             match result {
                                                 .Applied { next_changed } => {
-                                                    if !send_ok_response(id, session) {
+                                                    log_ordering(mut logs, session, "remove_queue_entry")
+                                                    log_next_track(mut logs, session, "remove_queue_entry", .None)
+                                                    log_lock_change(mut logs, before_lock, session.preload_lock, "remove_queue_entry", session.playback_position)
+                                                    if !send_ok_response(mut logs, id, session) {
                                                         exit_code = 0u8
                                                         running = false
                                                     } else if next_changed {
-                                                        match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                                                        match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                                                             .Continue => (),
                                                             .ExitOk => {
                                                                 exit_code = 0u8
@@ -606,7 +687,10 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     }
                                                 },
                                                 .Rejected { code, message } => {
-                                                    if !send_error_response(id, code, message) {
+                                                    if code == "preload_lock" {
+                                                        logs.warning("preload_lock", message.clone(), session.preload_lock.track_id)
+                                                    }
+                                                    if !send_error_response(mut logs, id, code, message) {
                                                         exit_code = 0u8
                                                         running = false
                                                     } else if code == "preload_lock" && !send_snapshot(session) {
@@ -625,7 +709,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: "invalid remove_queue_entry params",
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -646,27 +730,33 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 InvalidPlannedLength { .. } => true,
                                             }
                                             if rejected {
-                                                if !send_error_response(id, "invalid_request", "planned length must be a finite non-negative number") {
+                                                if !send_error_response(mut logs, id, "invalid_request", "planned length must be a finite non-negative number") {
                                                     exit_code = 0u8
                                                     running = false
                                                 }
-                                            } else if !send_ok_response(id, session) {
-                                                exit_code = 0u8
-                                                running = false
+                                            } else {
+                                                let elapsed = session.elapsed_seconds(clock_seconds())
+                                                log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
+                                                if !send_ok_response(mut logs, id, session) {
+                                                    exit_code = 0u8
+                                                    running = false
+                                                }
                                             }
                                         },
                                         .None => {
-                                            if !send_error_response(id, "invalid_request", "invalid set_planned_length params") {
+                                            if !send_error_response(mut logs, id, "invalid_request", "invalid set_planned_length params") {
                                                 exit_code = 0u8
                                                 running = false
                                             }
                                         },
                                     }
                                 } else if method == protocol.START_METHOD {
+                                    let before_lock = session.preload_lock
                                     let start_plan: Option<StartPlan> = try {
                                         .Some(session.begin_start()?)
                                     } catch {
                                         StartRejected { code, message } => {
+                                            logs.warning(code.clone(), message.clone(), .None)
                                             let error = protocol.Message.Response {
                                                 id: id,
                                                 ok: .Unchanged,
@@ -675,7 +765,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     message: message,
                                                 }),
                                             }
-                                            if !send_ui(error) {
+                                            if !send_ui_reply(mut logs, error) {
                                                 exit_code = 0u8
                                                 running = false
                                             } else if !send_snapshot(session) {
@@ -687,6 +777,9 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     }
                                     if start_plan is .Some(plan) {
                                         session.mark_started(clock_seconds())
+                                        log_ordering(mut logs, session, "start")
+                                        log_next_track(mut logs, session, "start", .None)
+                                        log_lock_change(mut logs, before_lock, session.preload_lock, "start", session.playback_position)
                                         match encode_params(protocol.MixPlanRequest {
                                             from_track_id: plan.from_track_id,
                                             to_track_id: plan.to_track_id,
@@ -699,7 +792,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     method: protocol.MIX_PLAN_METHOD,
                                                     params: params,
                                                 }
-                                                if send_engine(mut engine, request) {
+                                                if send_engine(mut logs, mut engine, request) {
                                                     pending.push(PendingRequest {
                                                         engine_id: engine_id,
                                                         ui_id: .Some(id),
@@ -730,7 +823,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         method: protocol.PAUSE_METHOD,
                                         params: std.json.object().finish(),
                                     }
-                                    if send_engine(mut engine, request) {
+                                    if send_engine(mut logs, mut engine, request) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .Some(id),
@@ -749,7 +842,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         method: protocol.RESUME_METHOD,
                                         params: std.json.object().finish(),
                                     }
-                                    if send_engine(mut engine, request) {
+                                    if send_engine(mut logs, mut engine, request) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .Some(id),
@@ -768,7 +861,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         method: protocol.NEXT_METHOD,
                                         params: std.json.object().finish(),
                                     }
-                                    if send_engine(mut engine, request) {
+                                    if send_engine(mut logs, mut engine, request) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .Some(id),
@@ -787,7 +880,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         method: protocol.STOP_METHOD,
                                         params: std.json.object().finish(),
                                     }
-                                    if send_engine(mut engine, request) {
+                                    if send_engine(mut logs, mut engine, request) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .Some(id),
@@ -807,7 +900,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             message: "method ${method} is not implemented",
                                         }),
                                     }
-                                    if !send_ui(error) {
+                                    if !send_ui_reply(mut logs, error) {
                                         exit_code = 0u8
                                         running = false
                                     }
@@ -815,6 +908,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                             },
                             _ => {
                                 log("unexpected message from UI: offending line \"${line}\"")
+                                logs.ui_link_failure("unexpected_message", "unexpected message from UI", .Some(line.clone()))
+                                shutdown_reason = "unexpected_ui_message"
                                 exit_code = 1u8
                                 running = false
                             },
@@ -823,17 +918,23 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                 },
                 .Ok(UiEvent.Eof) => {
                     log("UI link closed: end of input")
+                    logs.ui_link_failure("eof", "UI link closed: end of input", .None)
+                    shutdown_reason = "ui_link_eof"
                     exit_code = 0u8
                     running = false
                 },
                 .Ok(UiEvent.Failed(reason)) => {
                     log(reason)
+                    logs.ui_link_failure("failed", reason, .None)
+                    shutdown_reason = "ui_link_failed"
                     exit_code = 1u8
                     running = false
                 },
                 .Err(.Empty) => draining = false,
                 .Err(.Closed) => {
                     log("UI link closed: end of input")
+                    logs.ui_link_failure("eof", "UI link closed: end of input", .None)
+                    shutdown_reason = "ui_link_eof"
                     exit_code = 0u8
                     running = false
                 },
@@ -842,10 +943,13 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
     }
 
     close_engine(engine)
+    logs.session_end(shutdown_reason, exit_code)
+    logs.close()
     exit_code
 }
 
 fn handle_engine_response(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut session: Session,
     mut pending: Vec<PendingRequest>,
@@ -854,7 +958,10 @@ fn handle_engine_response(
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        logs.error(err.code, err.message, .None, .None)
+    }
     match request.kind {
         .Import => {
             if error is .Some(err) {
@@ -868,7 +975,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -889,6 +996,9 @@ fn handle_engine_response(
                 }
                 match move decoded {
                     .Some(import_response) => {
+                        for import_error in import_response.errors {
+                            logs.error(import_error.code, import_error.message, .None, .Some(import_error.path.clone()))
+                        }
                         session.record_import_errors(import_response.errors)
                         session.finish_import(request.total_paths)
                         if request.ui_id is .Some(ui_id) {
@@ -897,7 +1007,7 @@ fn handle_engine_response(
                                 ok: .Set { value: std.json.object().finish() },
                                 error: .None,
                             }
-                            if !send_ui(response) {
+                            if !send_ui_reply(mut logs, response) {
                                 return .ExitOk
                             }
                         }
@@ -921,7 +1031,7 @@ fn handle_engine_response(
                                         method: protocol.ANALYSE_METHOD,
                                         params: params,
                                     }
-                                    if send_engine(mut engine, analyse) {
+                                    if send_engine(mut logs, mut engine, analyse) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .None,
@@ -944,6 +1054,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed import response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed import response payload", line)
                         .ExitError
                     },
                 }
@@ -970,7 +1081,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -1002,7 +1113,7 @@ fn handle_engine_response(
                                         method: protocol.PLAY_METHOD,
                                         params: params,
                                     }
-                                    if send_engine(mut engine, play) {
+                                    if send_engine(mut logs, mut engine, play) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: request.ui_id,
@@ -1027,6 +1138,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed mix_plan response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed mix_plan response payload", line)
                         .ExitError
                     },
                 }
@@ -1045,7 +1157,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -1077,7 +1189,7 @@ fn handle_engine_response(
                                         method: protocol.ARM_METHOD,
                                         params: params,
                                     }
-                                    if send_engine(mut engine, arm) {
+                                    if send_engine(mut logs, mut engine, arm) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: request.ui_id,
@@ -1102,6 +1214,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed play response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed play response payload", line)
                         .ExitError
                     },
                 }
@@ -1120,7 +1233,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -1141,14 +1254,17 @@ fn handle_engine_response(
                 }
                 match move decoded {
                     .Some(arm_response) => {
+                        let before_lock = session.preload_lock
                         session.apply_arm_response(arm_response)
+                        log_lock_change(mut logs, before_lock, session.preload_lock, "start_arm", session.playback_position)
+                        log_arm_transition(mut logs, session, "start_arm")
                         if request.ui_id is .Some(ui_id) {
                             let response = protocol.Message.Response {
                                 id: ui_id,
                                 ok: .Set { value: std.json.object().finish() },
                                 error: .None,
                             }
-                            if !send_ui(response) {
+                            if !send_ui_reply(mut logs, response) {
                                 return .ExitOk
                             }
                         }
@@ -1156,6 +1272,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed arm response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed arm response payload", line)
                         .ExitError
                     },
                 }
@@ -1173,7 +1290,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -1195,14 +1312,17 @@ fn handle_engine_response(
                 match move decoded {
                     .Some(arm_response) => {
                         session.clear_start_pending()
+                        let before_lock = session.preload_lock
                         session.apply_arm_response(arm_response)
+                        log_lock_change(mut logs, before_lock, session.preload_lock, "next", session.playback_position)
+                        log_arm_transition(mut logs, session, "next")
                         if request.ui_id is .Some(ui_id) {
                             let response = protocol.Message.Response {
                                 id: ui_id,
                                 ok: .Set { value: std.json.object().finish() },
                                 error: .None,
                             }
-                            if !send_ui(response) {
+                            if !send_ui_reply(mut logs, response) {
                                 return .ExitOk
                             }
                         }
@@ -1210,6 +1330,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed next response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed next response payload", line)
                         .ExitError
                     },
                 }
@@ -1247,7 +1368,7 @@ fn handle_engine_response(
                                         method: protocol.ARM_METHOD,
                                         params: params,
                                     }
-                                    if send_engine(mut engine, arm) {
+                                    if send_engine(mut logs, mut engine, arm) {
                                         pending.push(PendingRequest {
                                             engine_id: engine_id,
                                             ui_id: .None,
@@ -1272,6 +1393,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed mix_plan response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed mix_plan response payload", line)
                         .ExitError
                     },
                 }
@@ -1298,11 +1420,15 @@ fn handle_engine_response(
                 }
                 match move decoded {
                     .Some(arm_response) => {
+                        let before_lock = session.preload_lock
                         session.apply_arm_response(arm_response)
+                        log_lock_change(mut logs, before_lock, session.preload_lock, "advance_arm", session.playback_position)
+                        log_arm_transition(mut logs, session, "advance_arm")
                         if send_snapshot(session) { .Continue } else { .ExitOk }
                     },
                     .None => {
                         log("malformed arm response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed arm response payload", line)
                         .ExitError
                     },
                 }
@@ -1313,13 +1439,14 @@ fn handle_engine_response(
                 if err.code == "not_analysed" {
                     let message = "track ${track_id} has not been analysed yet; analysis requested"
                     session.record_warning("missing_analysis", message, .Some(track_id))
-                    match request_analyse_track(mut engine, mut pending, mut next_engine_id, track_id) {
+                    logs.warning("missing_analysis", message, .Some(track_id))
+                    match request_analyse_track(mut logs, mut engine, mut pending, mut next_engine_id, track_id) {
                         .Continue => (),
                         .ExitOk => return .ExitOk,
                         .ExitError => return .ExitError,
                     }
                     if request.ui_id is .Some(ui_id) {
-                        if !send_ok_response(ui_id, session) {
+                        if !send_ok_response(mut logs, ui_id, session) {
                             return .ExitOk
                         }
                     } else if !send_snapshot(session) {
@@ -1328,15 +1455,16 @@ fn handle_engine_response(
                     .Continue
                 } else if err.code == "analysis_failed" {
                     session.record_warning(err.code, err.message, .Some(track_id))
+                    logs.warning(err.code, err.message, .Some(track_id))
                     if request.ui_id is .Some(ui_id) {
-                        if !send_error_response(ui_id, err.code, err.message) {
+                        if !send_error_response(mut logs, ui_id, err.code, err.message) {
                             return .ExitOk
                         }
                     }
                     if send_snapshot(session) { .Continue } else { .ExitOk }
                 } else {
                     if request.ui_id is .Some(ui_id) {
-                        if !send_error_response(ui_id, err.code, err.message) {
+                        if !send_error_response(mut logs, ui_id, err.code, err.message) {
                             return .ExitOk
                         }
                     }
@@ -1360,17 +1488,21 @@ fn handle_engine_response(
                 match move decoded {
                     .Some(features) => {
                         let before_next = session.next_track_id
+                        let before_lock = session.preload_lock
                         session.finish_analysis(move features)
+                        log_ordering(mut logs, session, "add_to_pool")
+                        log_next_track(mut logs, session, "add_to_pool", .None)
+                        log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_pool", session.playback_position)
                         let next_changed = before_next != session.next_track_id
                         if request.ui_id is .Some(ui_id) {
-                            if !send_ok_response(ui_id, session) {
+                            if !send_ok_response(mut logs, ui_id, session) {
                                 return .ExitOk
                             }
                         } else if !send_snapshot(session) {
                             return .ExitOk
                         }
                         if next_changed {
-                            match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                            match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                                 .Continue => .Continue,
                                 .ExitOk => .ExitOk,
                                 .ExitError => .ExitError,
@@ -1381,6 +1513,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed track_features response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed track_features response payload", line)
                         .ExitError
                     },
                 }
@@ -1392,13 +1525,14 @@ fn handle_engine_response(
                     session.queue_pending_insert(track_id, position)
                     let message = "track ${track_id} has not been analysed yet; queued at position ${position} after analysis"
                     session.record_warning("missing_analysis", message, .Some(track_id))
-                    match request_analyse_track(mut engine, mut pending, mut next_engine_id, track_id) {
+                    logs.warning("missing_analysis", message, .Some(track_id))
+                    match request_analyse_track(mut logs, mut engine, mut pending, mut next_engine_id, track_id) {
                         .Continue => (),
                         .ExitOk => return .ExitOk,
                         .ExitError => return .ExitError,
                     }
                     if request.ui_id is .Some(ui_id) {
-                        if !send_ok_response(ui_id, session) {
+                        if !send_ok_response(mut logs, ui_id, session) {
                             return .ExitOk
                         }
                     } else if !send_snapshot(session) {
@@ -1407,15 +1541,16 @@ fn handle_engine_response(
                     .Continue
                 } else if err.code == "analysis_failed" {
                     session.record_warning(err.code, err.message, .Some(track_id))
+                    logs.warning(err.code, err.message, .Some(track_id))
                     if request.ui_id is .Some(ui_id) {
-                        if !send_error_response(ui_id, err.code, err.message) {
+                        if !send_error_response(mut logs, ui_id, err.code, err.message) {
                             return .ExitOk
                         }
                     }
                     if send_snapshot(session) { .Continue } else { .ExitOk }
                 } else {
                     if request.ui_id is .Some(ui_id) {
-                        if !send_error_response(ui_id, err.code, err.message) {
+                        if !send_error_response(mut logs, ui_id, err.code, err.message) {
                             return .ExitOk
                         }
                     }
@@ -1438,6 +1573,7 @@ fn handle_engine_response(
                 }
                 match move decoded {
                     .Some(features) => {
+                        let before_lock = session.preload_lock
                         let result: QueueEditResult = try {
                             let outcome = session.add_analysed_to_queue(move features, position)?
                             QueueEditResult.Applied { next_changed: outcome.next_changed }
@@ -1446,15 +1582,18 @@ fn handle_engine_response(
                         }
                         match result {
                             .Applied { next_changed } => {
+                                log_ordering(mut logs, session, "add_to_queue_analysis")
+                                log_next_track(mut logs, session, "add_to_queue_analysis", .None)
+                                log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_queue_analysis", session.playback_position)
                                 if request.ui_id is .Some(ui_id) {
-                                    if !send_ok_response(ui_id, session) {
+                                    if !send_ok_response(mut logs, ui_id, session) {
                                         return .ExitOk
                                     }
                                 } else if !send_snapshot(session) {
                                     return .ExitOk
                                 }
                                 if next_changed {
-                                    match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                                    match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                                         .Continue => .Continue,
                                         .ExitOk => .ExitOk,
                                         .ExitError => .ExitError,
@@ -1464,8 +1603,11 @@ fn handle_engine_response(
                                 }
                             },
                             .Rejected { code, message } => {
+                                if code == "preload_lock" {
+                                    logs.warning("preload_lock", message.clone(), session.preload_lock.track_id)
+                                }
                                 if request.ui_id is .Some(ui_id) {
-                                    if !send_error_response(ui_id, code, message) {
+                                    if !send_error_response(mut logs, ui_id, code, message) {
                                         return .ExitOk
                                     }
                                 }
@@ -1475,6 +1617,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed track_features response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed track_features response payload", line)
                         .ExitError
                     },
                 }
@@ -1492,7 +1635,7 @@ fn handle_engine_response(
                             message: err.message.clone(),
                         }),
                     }
-                    if !send_ui(response) {
+                    if !send_ui_reply(mut logs, response) {
                         return .ExitOk
                     }
                 }
@@ -1513,14 +1656,16 @@ fn handle_engine_response(
                 }
                 match move decoded {
                     .Some(state) => {
+                        let before_lock = session.preload_lock
                         session.apply_playback_state(state)
+                        log_lock_change(mut logs, before_lock, session.preload_lock, "playback_state_response", session.playback_position)
                         if request.ui_id is .Some(ui_id) {
                             let response = protocol.Message.Response {
                                 id: ui_id,
                                 ok: .Set { value: std.json.object().finish() },
                                 error: .None,
                             }
-                            if !send_ui(response) {
+                            if !send_ui_reply(mut logs, response) {
                                 return .ExitOk
                             }
                         }
@@ -1528,6 +1673,7 @@ fn handle_engine_response(
                     },
                     .None => {
                         log("malformed playback response payload: offending line \"${line}\"")
+                        logs.engine_malformed_message("malformed playback response payload", line)
                         .ExitError
                     },
                 }
@@ -1539,7 +1685,10 @@ fn handle_engine_response(
                 session.record_error(err.code, err.message)
             }
             if succeeded {
+                let before_lock = session.preload_lock
                 session.apply_stop()
+                log_lock_change(mut logs, before_lock, session.preload_lock, "stop", session.playback_position)
+                log_next_track(mut logs, session, "stop", .None)
             }
             let sent = true
             if request.ui_id is .Some(ui_id) {
@@ -1548,7 +1697,7 @@ fn handle_engine_response(
                     ok: ok,
                     error: error,
                 }
-                sent = send_ui(response)
+                sent = send_ui_reply(mut logs, response)
             }
             if !sent {
                 return .ExitOk
@@ -1570,6 +1719,7 @@ fn clock_seconds() -> f64 needs { std.sys.Clock } {
 }
 
 fn handle_engine_event(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut session: Session,
     mut pending: Vec<PendingRequest>,
@@ -1577,7 +1727,7 @@ fn handle_engine_event(
     event: str,
     data: std.json.Value,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Clock } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if event == protocol.ANALYSIS_PROGRESS_EVENT {
         let decoded: Option<protocol.AnalysisProgress> = try {
             .Some(decode_params<protocol.AnalysisProgress>(data)?)
@@ -1591,6 +1741,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed analysis_progress event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed analysis_progress event", line)
                 .ExitError
             },
         }
@@ -1603,11 +1754,15 @@ fn handle_engine_event(
         match move decoded {
             .Some(features) => {
                 let before_next = session.next_track_id
+                let before_lock = session.preload_lock
                 session.finish_analysis(features)
+                log_ordering(mut logs, session, "analysis_finished")
+                log_next_track(mut logs, session, "analysis_finished", .None)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_finished", session.playback_position)
                 let next_changed = before_next != session.next_track_id
                 if send_snapshot(session) {
                     if next_changed {
-                        match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                        match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                             .Continue => .Continue,
                             .ExitOk => .ExitOk,
                             .ExitError => .ExitError,
@@ -1621,6 +1776,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed analysis_finished event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed analysis_finished event", line)
                 .ExitError
             },
         }
@@ -1632,12 +1788,20 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(failure) => {
+                let failure_code = failure.code.clone()
+                let failure_message = failure.message.clone()
+                let failure_track = failure.track_id
+                logs.warning(failure_code, failure_message, .Some(failure_track))
                 let before_next = session.next_track_id
+                let before_lock = session.preload_lock
                 session.fail_analysis(failure)
+                log_ordering(mut logs, session, "analysis_failed")
+                log_next_track(mut logs, session, "analysis_failed", .None)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_failed", session.playback_position)
                 let next_changed = before_next != session.next_track_id
                 if send_snapshot(session) {
                     if next_changed {
-                        match arm_next_pair(mut engine, session, mut pending, mut next_engine_id) {
+                        match arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id) {
                             .Continue => .Continue,
                             .ExitOk => .ExitOk,
                             .ExitError => .ExitError,
@@ -1651,6 +1815,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed analysis_failed event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed analysis_failed event", line)
                 .ExitError
             },
         }
@@ -1662,11 +1827,14 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(state) => {
+                let before_lock = session.preload_lock
                 session.apply_playback_state(state)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "playback_state", session.playback_position)
                 if send_snapshot(session) { .Continue } else { .ExitOk }
             },
             .None => {
                 log("malformed playback_state event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed playback_state event", line)
                 .ExitError
             },
         }
@@ -1678,7 +1846,9 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(position) => {
+                let before_lock = session.preload_lock
                 let changed = session.update_playback_position(position.position)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "preload_lock_window", session.playback_position)
                 if changed {
                     if send_snapshot(session) { .Continue } else { .ExitOk }
                 } else {
@@ -1687,6 +1857,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed playback_position event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed playback_position event", line)
                 .ExitError
             },
         }
@@ -1698,7 +1869,9 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(progress) => {
+                let before_lock = session.preload_lock
                 let changed = session.apply_transition_progress(progress)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "transition_progress", session.playback_position)
                 if changed {
                     if send_snapshot(session) { .Continue } else { .ExitOk }
                 } else {
@@ -1707,6 +1880,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed transition_progress event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed transition_progress event", line)
                 .ExitError
             },
         }
@@ -1718,6 +1892,7 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(finished) => {
+                let before_lock = session.preload_lock
                 let changed = session.apply_transition_finished(finished)
                 if changed {
                     let planned_stop = false
@@ -1727,13 +1902,19 @@ fn handle_engine_event(
                                 let elapsed = session.elapsed_seconds(clock_seconds())
                                 if should_start_fresh_pass(elapsed, session.planned_length_seconds) {
                                     let _ = session.start_fresh_pass(.Some(current_id))
+                                    log_ordering(mut logs, session, "fresh_pass")
+                                    log_next_track(mut logs, session, "fresh_pass", .Some(elapsed))
                                 } else {
                                     planned_stop = true
+                                    log_next_track(mut logs, session, "planned_end", .Some(elapsed))
                                 }
                             },
                             .None => (),
                         }
+                    } else {
+                        log_next_track(mut logs, session, "transition_finished", .None)
                     }
+                    log_lock_change(mut logs, before_lock, session.preload_lock, "transition_finished", session.playback_position)
                     if !send_snapshot(session) {
                         return .ExitOk
                     }
@@ -1745,7 +1926,7 @@ fn handle_engine_event(
                             method: protocol.STOP_METHOD,
                             params: std.json.object().finish(),
                         }
-                        if send_engine(mut engine, request) {
+                        if send_engine(mut logs, mut engine, request) {
                             pending.push(PendingRequest {
                                 engine_id: engine_id,
                                 ui_id: .None,
@@ -1757,7 +1938,7 @@ fn handle_engine_event(
                             .ExitOk
                         }
                     } else {
-                        arm_next_pair(mut engine, session, mut pending, mut next_engine_id)
+                        arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id)
                     }
                 } else {
                     .Continue
@@ -1765,6 +1946,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed transition_finished event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed transition_finished event", line)
                 .ExitError
             },
         }
@@ -1776,8 +1958,11 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(finished) => {
+                let before_lock = session.preload_lock
                 let changed = session.apply_track_finished(finished)
                 if changed {
+                    log_lock_change(mut logs, before_lock, session.preload_lock, "track_finished", session.playback_position)
+                    log_next_track(mut logs, session, "track_finished", .None)
                     if send_snapshot(session) { .Continue } else { .ExitOk }
                 } else {
                     .Continue
@@ -1785,6 +1970,7 @@ fn handle_engine_event(
             },
             .None => {
                 log("malformed track_finished event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed track_finished event", line)
                 .ExitError
             },
         }
@@ -1796,11 +1982,15 @@ fn handle_engine_event(
         }
         match move decoded {
             .Some(error) => {
+                logs.error("audio_error", error.message, .None, .None)
+                let before_lock = session.preload_lock
                 session.apply_audio_error(error.message)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "audio_error", session.playback_position)
                 if send_snapshot(session) { .Continue } else { .ExitOk }
             },
             .None => {
                 log("malformed audio_error event: offending line \"${line}\"")
+                logs.engine_malformed_message("malformed audio_error event", line)
                 .ExitError
             },
         }
@@ -1809,35 +1999,112 @@ fn handle_engine_event(
     }
 }
 
-fn send_ok_response(id: u64, s: Session) -> bool needs { std.sys.Stdio } {
+fn log_ordering(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    logs.ordering_decision(reason, s.order_mode, s.queue, s.pins)
+}
+
+fn log_next_track(
+    mut logs: SessionLog,
+    s: Session,
+    reason: str,
+    elapsed_seconds: Option<f64>,
+) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    logs.next_track_decision(
+        reason,
+        s.current_track_id,
+        s.next_track_id,
+        s.pass_number,
+        s.fresh_pass_active,
+        s.planned_length_seconds,
+        elapsed_seconds,
+    )
+}
+
+fn log_lock_change(
+    mut logs: SessionLog,
+    before: protocol.PreloadLock,
+    after: protocol.PreloadLock,
+    reason: str,
+    position: f64,
+) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    if before != after {
+        logs.preload_lock_change(after.active, after.track_id, reason, position)
+    }
+}
+
+fn log_arm_transition(mut logs: SessionLog, s: Session, reason: str) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    match s.transition.clone() {
+        .Some(status) => {
+            let warning_text: Option<str> = status.warning.clone()
+            let fallback: Option<protocol.MixPlanFallbackReason> = status.fallback_reason
+            let to_id = status.to_track_id
+            logs.transition(reason, status)
+            match warning_text {
+                .Some(text) => {
+                    logs.warning("transition_fallback", text, .Some(to_id))
+                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
+                        logs.warning("missing_analysis", text, .Some(to_id))
+                    }
+                },
+                .None => {
+                    if fallback == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
+                        logs.warning("missing_analysis", "track has not been analysed; using Default fade", .Some(to_id))
+                    }
+                },
+            }
+        },
+        .None => (),
+    }
+}
+
+fn send_ui_reply(mut logs: SessionLog, message: protocol.Message) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    match message {
+        .Response { id, error, .. } => {
+            if error is .Some(err) {
+                logs.response(id, false, .Some(err.code.clone()), .Some(err.message.clone()))
+            } else {
+                logs.response(id, true, .None, .None)
+            }
+        },
+        _ => (),
+    }
+    let sent = send_ui(message)
+    if !sent {
+        logs.ui_link_failure("write_failed", "failed to write to the UI link", .None)
+    }
+    sent
+}
+
+fn send_ok_response(mut logs: SessionLog, id: u64, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     let response = protocol.Message.Response {
         id: id,
         ok: .Set { value: std.json.object().finish() },
         error: .None,
     }
-    if !send_ui(response) {
+    if !send_ui_reply(mut logs, response) {
         return false
     }
     send_snapshot(s)
 }
 
-fn send_error_response(id: u64, code: str, message: str) -> bool needs { std.sys.Stdio } {
+fn send_error_response(mut logs: SessionLog, id: u64, code: str, message: str) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     let response = protocol.Message.Response {
         id: id,
         ok: .Unchanged,
         error: .Some(protocol.ResponseError { code: code.clone(), message: message.clone() }),
     }
-    send_ui(response)
+    send_ui_reply(mut logs, response)
 }
 
 fn request_track_features(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut pending: Vec<PendingRequest>,
     mut next_engine_id: u64,
     ui_id: u64,
     kind: PendingKind,
     track_id: u64,
-) -> Outcome needs { std.sys.Stdio } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     match encode_params(protocol.TrackFeaturesRequest { track_id: track_id }) {
         .Some(params) => {
             let engine_id = next_engine_id
@@ -1847,7 +2114,7 @@ fn request_track_features(
                 method: protocol.TRACK_FEATURES_METHOD,
                 params: params,
             }
-            if send_engine(mut engine, request) {
+            if send_engine(mut logs, mut engine, request) {
                 pending.push(PendingRequest {
                     engine_id: engine_id,
                     ui_id: .Some(ui_id),
@@ -1867,11 +2134,12 @@ fn request_track_features(
 }
 
 fn request_analyse_track(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut pending: Vec<PendingRequest>,
     mut next_engine_id: u64,
     track_id: u64,
-) -> Outcome needs { std.sys.Stdio } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     let track_ids = std.Vec.new<u64>()
     track_ids.push(track_id)
     match encode_params(protocol.AnalyseRequest { track_ids: track_ids }) {
@@ -1883,7 +2151,7 @@ fn request_analyse_track(
                 method: protocol.ANALYSE_METHOD,
                 params: params,
             }
-            if send_engine(mut engine, request) {
+            if send_engine(mut logs, mut engine, request) {
                 pending.push(PendingRequest {
                     engine_id: engine_id,
                     ui_id: .None,
@@ -1903,11 +2171,12 @@ fn request_analyse_track(
 }
 
 fn arm_next_pair(
+    mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     s: Session,
     mut pending: Vec<PendingRequest>,
     mut next_engine_id: u64,
-) -> Outcome needs { std.sys.Stdio } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     match s.current_track_id {
         .Some(from_track_id) => match s.next_track_id {
             .Some(to_track_id) => match encode_params(protocol.MixPlanRequest {
@@ -1922,7 +2191,7 @@ fn arm_next_pair(
                         method: protocol.MIX_PLAN_METHOD,
                         params: params,
                     }
-                    if send_engine(mut engine, request) {
+                    if send_engine(mut logs, mut engine, request) {
                         pending.push(PendingRequest {
                             engine_id: engine_id,
                             ui_id: .None,

@@ -9,7 +9,7 @@ use autodj_protocol::{
     MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode,
     PAUSE_METHOD, PhraseFeatures, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
     RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SetOrderModeRequest,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
     SetPlannedLengthRequest, TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
@@ -579,7 +579,12 @@ fn brain_session() -> Result<(), ClientError> {
                     event.event
                 )));
             }
+            let snapshot: SessionSnapshot = serde_json::from_value(event.data.clone())
+                .map_err(|error| ClientError::Protocol(format!("invalid initial snapshot: {error}")))?;
             print_event(&event);
+            if let Some(directory) = &snapshot.log_directory {
+                println!("Log directory: {directory}");
+            }
         }
         None => {
             return Err(ClientError::Protocol(

@@ -19,6 +19,7 @@ test "initial Session snapshot is stopped with smooth flow defaults" {
     assert snapshot.analysis_progress.len() == 0u64
     assert snapshot.warnings.len() == 0u64
     assert snapshot.errors.len() == 0u64
+    assert snapshot.log_directory is .None
 }
 
 test "initial snapshot encodes to the shared idle fixture fields" {
@@ -32,6 +33,17 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
     assert encoded.contains("\"transition\":null")
     assert encoded.contains("\"import_progress\":null")
+    assert !encoded.contains("\"log_directory\"")
+}
+
+test "Session snapshot exposes the log directory when set" {
+    let session = Session.new()
+    let directory = "logs/session-1"
+    session.log_directory = .Some(directory)
+    let snapshot = Session.snapshot(session)
+    assert snapshot.log_directory == .Some("logs/session-1")
+    let encoded = std.json.encode(snapshot)
+    assert encoded.contains("\"log_directory\":\"logs/session-1\"")
 }
 
 priv fn sample_features_with(track_id: u64, bpm: f64, key: str) -> protocol.TrackFeatures {

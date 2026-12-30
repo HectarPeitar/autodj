@@ -1,0 +1,80 @@
+namespace autodj.brain
+
+priv fn session_dir(log: SessionLog) -> str {
+    match log.log_directory {
+        .Some(dir) => dir.clone(),
+        .None => "",
+    }
+}
+
+test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid JSON events" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Test, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        std.sys.Env.Test.set("AUTODJ_LOG_DIR", "/tmp/autodj-logs")
+        let log = SessionLog.open()
+        let dir = session_dir(log)
+        assert dir.starts_with("/tmp/autodj-logs/session-")
+        log.session_start(dir)
+        log.intent(1u64, "start", std.json.object().finish())
+        log.response(1u64, true, .None, .None)
+        log.warning("preload_lock", "next track is locked by the Preload lock", .Some(1000001u64))
+        log.error("invalid_request", "queue position out of range", .None, .None)
+        log.ordering_decision("analysis_finished", protocol.OrderMode.SmoothFlow, [10u64, 11u64], [0u64])
+        log.next_track_decision("fresh_pass", .Some(11u64), .Some(10u64), 2u64, true, .None, .Some(30.0))
+        log.preload_lock_change(true, .Some(11u64), "arm", 100.0)
+        log.ui_malformed_message("invalid JSON", "{not json \"broken\"")
+        log.session_end("stop", 0u8)
+        log.engine_request(7u64, "mix_plan", std.json.object().finish())
+        log.engine_response(7u64, true, .None, .None, "{\"type\":\"response\",\"id\":7,\"ok\":{}}")
+        log.engine_event("audio_error", std.json.object().finish())
+        log.engine_link_failure("eof", "engine link closed", .None)
+        log.close()
+
+        let brain_text = std.sys.Fs.read_text("$dir/brain.jsonl")?
+        let engine_text = std.sys.Fs.read_text("$dir/engine.jsonl")?
+        let brain_lines = brain_text.lines()
+        let engine_lines = engine_text.lines()
+        assert brain_lines.len() == 10u64
+        assert engine_lines.len() == 4u64
+        for line in brain_lines {
+            let value = std.json.Value.parse(line)?
+            assert value.is_object()
+            assert value.get_view("session_id") is .Some(_)
+            assert value.get_view("event") is .Some(_)
+            assert value.get_view("seq") is .Some(_)
+        }
+        for line in engine_lines {
+            let value = std.json.Value.parse(line)?
+            assert value.is_object()
+            assert value.get_view("session_id") is .Some(_)
+            assert value.get_view("event") is .Some(_)
+        }
+        assert brain_text.contains("\"event\":\"intent\"")
+        assert brain_text.contains("\"method\":\"start\"")
+        assert brain_text.contains("\"event\":\"warning\"")
+        assert brain_text.contains("\"code\":\"preload_lock\"")
+        assert brain_text.contains("\"event\":\"ordering_decision\"")
+        assert brain_text.contains("\"event\":\"next_track_decision\"")
+        assert brain_text.contains("\"event\":\"preload_lock\"")
+        assert brain_text.contains("\"active\":true")
+        assert brain_text.contains("\"event\":\"malformed_message\"")
+        assert brain_text.contains("\\\"broken\\\"")
+        assert brain_text.contains("\"event\":\"session_end\"")
+        assert engine_text.contains("\"event\":\"engine_request\"")
+        assert engine_text.contains("\"method\":\"mix_plan\"")
+        assert engine_text.contains("\"event\":\"engine_response\"")
+        assert engine_text.contains("\"event\":\"engine_event\"")
+        assert engine_text.contains("\"engine_event\":\"audio_error\"")
+        assert engine_text.contains("\"event\":\"link_failure\"")
+    }
+}
+
+test "session logs default to the relative logs root and create both files" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Process.Test } {
+        let log = SessionLog.open()
+        let dir = session_dir(log)
+        assert dir.starts_with("logs/session-")
+        log.close()
+        assert std.sys.Fs.exists("$dir/brain.jsonl")?
+        assert std.sys.Fs.exists("$dir/engine.jsonl")?
+    }
+}

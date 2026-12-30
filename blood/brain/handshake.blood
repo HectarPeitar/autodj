@@ -11,11 +11,26 @@ pub fn local_handshake_message() -> protocol.Message {
     }
 }
 
+fn record_handshake(
+    mut logs: SessionLog,
+    link: str,
+    ok: bool,
+    message: str,
+    line: Option<str>,
+) -> () needs { std.sys.Stdio, std.sys.Fs } {
+    if link == "engine" {
+        logs.engine_handshake(ok, message, line)
+    } else {
+        logs.ui_handshake(ok, message, line)
+    }
+}
+
 pub fn accept_handshake(
+    mut logs: SessionLog,
     parsed: protocol.Message,
     line: str,
     link: str,
-) -> bool needs { std.sys.Stdio } {
+) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     match parsed {
         .Handshake { protocol_version, sender } => {
             let handshake = protocol.Handshake { protocol_version, sender: sender.clone() }
@@ -25,17 +40,21 @@ pub fn accept_handshake(
             } catch {
                 protocol.ProtocolError { message } => {
                     log("${message}: offending line \"${line}\"")
+                    record_handshake(mut logs, link, false, message, .Some(line.clone()))
                     false
                 },
             }
             if !compatible {
                 return false
             }
-            log("handshake with $link ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})")
+            let message = "handshake with $link ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})"
+            log(message)
+            record_handshake(mut logs, link, true, message, .None)
             true
         },
         _ => {
             log("unexpected message before $link handshake: offending line \"${line}\"")
+            record_handshake(mut logs, link, false, "unexpected message before handshake", .Some(line.clone()))
             false
         },
     }

@@ -474,6 +474,8 @@ pub struct SessionSnapshot {
     pub analysis_progress: Vec<AnalysisProgress> = [],
     pub warnings: Vec<Diagnostic> = [],
     pub errors: Vec<Diagnostic> = [],
+    @std.Json(omit_empty: true)
+    pub log_directory: Option<str> = .None,
 }
 
 // Variant fields are inline because @std.Json(tag) flattens them into the envelope.
