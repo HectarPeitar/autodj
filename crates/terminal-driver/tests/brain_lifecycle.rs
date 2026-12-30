@@ -11,9 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ArmMode, Handshake, Message, MixPlanFallbackReason, NEXT_METHOD, OPEN_POOL_METHOD,
-    PAUSE_METHOD, PROTOCOL_VERSION, RESUME_METHOD, SESSION_SNAPSHOT_EVENT, START_METHOD,
-    STOP_METHOD, SessionSnapshot, TransitionState,
+    ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, Handshake, MOVE_QUEUE_ENTRY_METHOD,
+    Message, MixPlanFallbackReason, NEXT_METHOD, OPEN_POOL_METHOD, PAUSE_METHOD,
+    PROTOCOL_VERSION, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD, SESSION_SNAPSHOT_EVENT,
+    SET_ORDER_MODE_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, TransitionState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav};
@@ -1642,5 +1643,632 @@ done"#,
         stderr.matches("\"method\":\"arm\"").count(),
         1,
         "empty Queue after finish must not arm another pair: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+fn queue_edit_engine(root: &Path, name: &str) -> PathBuf {
+    fake_engine(
+        root,
+        name,
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":102,"bpm":122.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":103,"bpm":123.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      ;;
+    *'"method":"track_features"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      if printf '%s' "$line" | grep -qE '"track_id":(104|105)'; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":%s,"bpm":124.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}\n' "$id" "$tid"
+      else
+        printf '{"type":"response","id":%s,"error":{"code":"track_not_found","message":"track not found in Library"}}\n' "$id"
+      fi
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editable() {
+    let temp = TempDir::new("brain-queue-lock");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = queue_edit_engine(root, "engine-queue-lock");
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 4 && snapshot.queue.len() == 4 {
+            assert_eq!(snapshot.queue, vec![100, 101, 102, 103]);
+            break;
+        }
+    }
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut locked = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(100)
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.queue == [101, 102, 103]
+                    && snapshot.preload_lock.active
+                    && snapshot.preload_lock.track_id == Some(101)
+                    && snapshot.transition.is_some()
+                {
+                    locked = true;
+                }
+            }
+        }
+        if start_ok && locked {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        2,
+        MOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"from_position": 0, "to_position": 1}),
+    ));
+    let mut move_rejected = false;
+    let mut lock_warning_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                let error = response.error.expect("move head should be refused");
+                assert_eq!(error.code, "preload_lock");
+                assert_eq!(error.message, "next track is locked by the Preload lock");
+                move_rejected = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.warnings.iter().any(|diagnostic| {
+                    diagnostic.code == "preload_lock"
+                        && diagnostic.message == "next track is locked by the Preload lock"
+                        && diagnostic.track_id == Some(101)
+                }) {
+                    assert_eq!(snapshot.queue, vec![101, 102, 103]);
+                    assert_eq!(snapshot.next_track_id, Some(101));
+                    assert!(snapshot.preload_lock.active);
+                    assert!(snapshot.transition.is_some());
+                    lock_warning_snapshot = true;
+                }
+            }
+        }
+        if move_rejected && lock_warning_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        3,
+        REMOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"position": 0}),
+    ));
+    let mut remove_rejected = false;
+    let mut remove_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 3);
+                let error = response.error.expect("remove locked next should be refused");
+                assert_eq!(error.code, "preload_lock");
+                remove_rejected = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.queue == [101, 102, 103] && snapshot.preload_lock.active {
+                    assert!(snapshot.warnings.iter().any(|diagnostic| {
+                        diagnostic.code == "preload_lock" && diagnostic.track_id == Some(101)
+                    }));
+                    remove_snapshot = true;
+                }
+            }
+        }
+        if remove_rejected && remove_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        4,
+        ADD_TO_QUEUE_METHOD,
+        serde_json::json!({"track_id": 999, "position": 0}),
+    ));
+    let mut insert_rejected = false;
+    let mut insert_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 4);
+                let error = response.error.expect("insert before locked next should be refused");
+                assert_eq!(error.code, "preload_lock");
+                insert_rejected = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.queue == [101, 102, 103] && snapshot.preload_lock.active {
+                    assert!(snapshot.warnings.iter().any(|diagnostic| {
+                        diagnostic.code == "preload_lock" && diagnostic.track_id == Some(101)
+                    }));
+                    insert_snapshot = true;
+                }
+            }
+        }
+        if insert_rejected && insert_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        8,
+        SET_ORDER_MODE_METHOD,
+        serde_json::json!({"order_mode": "smooth_flow"}),
+    ));
+    let mut mode_rejected = false;
+    let mut mode_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 8);
+                let error = response.error.expect("order mode replan should be refused");
+                assert_eq!(error.code, "preload_lock");
+                assert_eq!(error.message, "next track is locked by the Preload lock");
+                mode_rejected = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.queue == [101, 102, 103] && snapshot.preload_lock.active {
+                    assert!(snapshot.warnings.iter().any(|diagnostic| {
+                        diagnostic.code == "preload_lock" && diagnostic.track_id == Some(101)
+                    }));
+                    assert!(snapshot.transition.is_some());
+                    mode_snapshot = true;
+                }
+            }
+        }
+        if mode_rejected && mode_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        5,
+        MOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"from_position": 1, "to_position": 2}),
+    ));
+    let mut move_ok = false;
+    let mut moved_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 5);
+                assert!(response.error.is_none(), "move after next: {response:?}");
+                assert_eq!(response.ok, Some(serde_json::json!({})));
+                move_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.queue == [101, 103, 102] {
+                    assert_eq!(snapshot.pins, vec![2]);
+                    assert_eq!(snapshot.next_track_id, Some(101));
+                    assert!(snapshot.preload_lock.active);
+                    assert_eq!(snapshot.preload_lock.track_id, Some(101));
+                    assert!(snapshot.transition.is_some());
+                    moved_snapshot = true;
+                }
+            }
+        }
+        if move_ok && moved_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        6,
+        REMOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"position": 1}),
+    ));
+    let mut remove_ok = false;
+    let mut removed_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 6);
+                assert!(response.error.is_none(), "remove after next: {response:?}");
+                assert_eq!(response.ok, Some(serde_json::json!({})));
+                remove_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.queue == [101, 102] {
+                    assert_eq!(snapshot.pins, vec![1]);
+                    assert_eq!(snapshot.next_track_id, Some(101));
+                    assert!(snapshot.preload_lock.active);
+                    assert_eq!(snapshot.preload_lock.track_id, Some(101));
+                    assert!(snapshot.transition.is_some());
+                    removed_snapshot = true;
+                }
+            }
+        }
+        if remove_ok && removed_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(7, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 7);
+                assert!(response.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_mid_session_additions_land_in_pool_or_pinned_position_and_exclude_failed_analysis() {
+    let temp = TempDir::new("brain-mid-session-add");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-mid-session-add",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":102,"bpm":122.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":100,"to_track_id":101,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id"
+      ;;
+    *'"method":"play"'*)
+      printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
+      ;;
+    *'"method":"arm"'*)
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      ;;
+    *'"method":"track_features"'*)
+      if printf '%s' "$line" | grep -qF '"track_id":202'; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":202,"bpm":124.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"error":{"code":"not_analysed","message":"track has not been analysed yet"}}\n' "$id"
+      fi
+      ;;
+    *'"method":"analyse"'*)
+      printf '{"type":"response","id":%s,"ok":{"queued":[]}}\n' "$id"
+      if printf '%s' "$line" | grep -qF '"track_ids":[200]'; then
+        printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":200,"progress":0.5}}'
+        printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":200,"bpm":125.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+      elif printf '%s' "$line" | grep -qF '"track_ids":[201]'; then
+        printf '%s\n' '{"type":"event","event":"analysis_failed","data":{"track_id":201,"code":"analysis_failed","message":"could not decode audio"}}'
+      elif printf '%s' "$line" | grep -qF '"track_ids":[203]'; then
+        printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":203,"progress":0.25}}'
+        printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":203,"bpm":123.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+      fi
+      ;;
+    *'"method":"import"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":203}],"errors":[]}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 3 && snapshot.queue.len() == 3 {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut locked = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(100)
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.queue == [101, 102]
+                    && snapshot.preload_lock.active
+                    && snapshot.preload_lock.track_id == Some(101)
+                {
+                    locked = true;
+                }
+            }
+        }
+        if start_ok && locked {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        2,
+        ADD_TO_QUEUE_METHOD,
+        serde_json::json!({"track_id": 200, "position": 1}),
+    ));
+    let mut add_queue_ok = false;
+    let mut missing_warning = false;
+    let mut placed = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none(), "add_to_queue error: {response:?}");
+                add_queue_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.warnings.iter().any(|diagnostic| {
+                    diagnostic.code == "missing_analysis"
+                        && diagnostic.track_id == Some(200)
+                        && diagnostic.message.contains("not been analysed")
+                }) {
+                    missing_warning = true;
+                }
+                if snapshot.queue == [101, 200, 102]
+                    && snapshot.pins == [1]
+                    && snapshot.next_track_id == Some(101)
+                    && !snapshot
+                        .warnings
+                        .iter()
+                        .any(|diagnostic| diagnostic.track_id == Some(200))
+                {
+                    assert!(snapshot.pool.contains(&200));
+                    placed = true;
+                }
+            }
+        }
+        if add_queue_ok && missing_warning && placed {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        3,
+        ADD_TO_POOL_METHOD,
+        serde_json::json!({"track_id": 201}),
+    ));
+    let mut add_pool_ok = false;
+    let mut pool_missing_warning = false;
+    let mut failed_excluded = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 3);
+                assert!(response.error.is_none(), "add_to_pool error: {response:?}");
+                assert_eq!(response.ok, Some(serde_json::json!({})));
+                add_pool_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.warnings.iter().any(|diagnostic| {
+                    diagnostic.code == "missing_analysis" && diagnostic.track_id == Some(201)
+                }) {
+                    pool_missing_warning = true;
+                }
+                if snapshot.warnings.iter().any(|diagnostic| {
+                    diagnostic.code == "analysis_failed"
+                        && diagnostic.track_id == Some(201)
+                        && diagnostic.message == "could not decode audio"
+                }) {
+                    assert!(!snapshot.pool.contains(&201));
+                    assert_eq!(snapshot.queue, vec![101, 200, 102]);
+                    assert_eq!(snapshot.next_track_id, Some(101));
+                    failed_excluded = true;
+                }
+            }
+        }
+        if add_pool_ok && pool_missing_warning && failed_excluded {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        4,
+        ADD_TO_POOL_METHOD,
+        serde_json::json!({"track_id": 202}),
+    ));
+    let mut add_cached_ok = false;
+    let mut cached_placed = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 4);
+                assert!(response.error.is_none(), "add cached error: {response:?}");
+                add_cached_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.pool.contains(&202)
+                    && snapshot.queue == [101, 200, 102, 202]
+                    && snapshot.pins == [1]
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.preload_lock.active
+                {
+                    cached_placed = true;
+                }
+            }
+        }
+        if add_cached_ok && cached_placed {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        5,
+        OPEN_POOL_METHOD,
+        serde_json::json!({"paths": ["/music/mid-session.wav"]}),
+    ));
+    let mut import_ok = false;
+    let mut imported_placed = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 5);
+                assert!(response.error.is_none(), "mid-session import error: {response:?}");
+                import_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.pool.contains(&203)
+                    && snapshot.queue == [101, 200, 102, 203, 202]
+                    && snapshot.pins == [1]
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot.preload_lock.active
+                {
+                    assert_eq!(snapshot.current_track_id, Some(100));
+                    imported_placed = true;
+                }
+            }
+        }
+        if import_ok && imported_placed {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(6, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 6);
+                assert!(response.error.is_none());
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_brain_client_edits_queue_and_observes_preload_lock_refusal() {
+    let temp = TempDir::new("brain-client-queue-edit");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = queue_edit_engine(root, "client-queue-edit-engine");
+    let script = "wait 1500\nstart\nwait 1000\nmove_queue_entry 0 1\nwait 500\nadd_to_pool 104\nwait 1000\nmove_queue_entry 1 2\nwait 500\nremove_queue_entry 2\nwait 500\nadd_to_queue 105 1\nwait 1000\nstop\n";
+    let output = run_brain_client(root, &library, script, brain_binary(), Some(&fake));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "brain client failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(
+            "Response move_queue_entry error preload_lock: next track is locked by the Preload lock"
+        ),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Response add_to_pool ok {}"), "stdout: {stdout}");
+    assert!(stdout.contains("Response move_queue_entry ok {}"), "stdout: {stdout}");
+    assert!(stdout.contains("Response remove_queue_entry ok {}"), "stdout: {stdout}");
+    assert!(stdout.contains("Response add_to_queue ok {}"), "stdout: {stdout}");
+    assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
+    let snapshots: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("Event session_snapshot "))
+        .map(|json| serde_json::from_str(json).expect("snapshot JSON"))
+        .collect();
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["queue"] == serde_json::json!([101, 102, 103])
+                && snapshot["warnings"].as_array().unwrap().iter().any(|warning| {
+                    warning["code"] == "preload_lock"
+                        && warning["message"] == "next track is locked by the Preload lock"
+                        && warning["track_id"] == 101
+                })
+        }),
+        "expected the Preload lock refusal warning in a snapshot: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["pool"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(104))
+                && snapshot["queue"] == serde_json::json!([101, 102, 103, 104])
+        }),
+        "expected add_to_pool to update the Pool and Queue: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["queue"] == serde_json::json!([101, 103, 102, 104])
+                && snapshot["pins"] == serde_json::json!([2])
+        }),
+        "expected move_queue_entry to update the Queue and Pin: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["queue"] == serde_json::json!([101, 103, 104])
+                && snapshot["pins"] == serde_json::json!([])
+                && snapshot["next_track_id"] == 101
+                && snapshot["preload_lock"]["active"] == true
+                && snapshot["preload_lock"]["track_id"] == 101
+        }),
+        "expected remove_queue_entry to update the Queue while the lock holds: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| {
+            snapshot["queue"] == serde_json::json!([101, 105, 103, 104])
+                && snapshot["pins"] == serde_json::json!([1])
+                && snapshot["next_track_id"] == 101
+                && snapshot["preload_lock"]["active"] == true
+        }),
+        "expected add_to_queue to insert and Pin while the lock holds: {stdout}"
     );
 }

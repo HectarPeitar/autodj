@@ -23,6 +23,26 @@ pub struct Session {
     pub pending_plan: Option<protocol.MixPlan>,
     pub pending_fallback_reason: Option<protocol.MixPlanFallbackReason>,
     pub pending_fallback_message: Option<str>,
+    pub played_tracks: Vec<u64>,
+    pub removed_tracks: Vec<u64>,
+    pub pending_queue_inserts: Vec<PendingQueueInsert>,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct PendingQueueInsert {
+    pub track_id: u64,
+    pub position: u64,
+}
+
+@derive(std.Show, Copy)
+pub struct QueueEditOutcome {
+    pub next_changed: bool,
+}
+
+@derive(std.Show)
+pub struct QueueEditRejected {
+    pub code: str,
+    pub message: str,
 }
 
 @derive(std.Show, Copy)
@@ -58,6 +78,9 @@ pub fn Session.new() -> Session {
         pending_plan: .None,
         pending_fallback_reason: .None,
         pending_fallback_message: .None,
+        played_tracks: [],
+        removed_tracks: [],
+        pending_queue_inserts: [],
     }
 }
 
@@ -137,6 +160,125 @@ fn Session.clear_analysis_progress(mut s: Session, track_id: u64) -> () {
     s.analysis_progress = kept
 }
 
+fn remove_id(values: Vec<u64>, track_id: u64) -> Vec<u64> {
+    let kept = std.Vec.new<u64>()
+    for id in values {
+        if id != track_id {
+            kept.push(id)
+        }
+    }
+    kept
+}
+
+fn map_pin_move(pin: u64, from_position: u64, to_position: u64) -> u64 {
+    if pin == from_position {
+        to_position
+    } else if from_position < to_position {
+        if pin > from_position && pin <= to_position {
+            pin - 1u64
+        } else {
+            pin
+        }
+    } else {
+        if pin >= to_position && pin < from_position {
+            pin + 1u64
+        } else {
+            pin
+        }
+    }
+}
+
+fn pins_after_removal(pins: Vec<u64>, removed: u64) -> Vec<u64> {
+    let kept = std.Vec.new<u64>()
+    for pin in pins {
+        if pin < removed {
+            kept.push(pin)
+        } else if pin > removed {
+            kept.push(pin - 1u64)
+        }
+    }
+    kept
+}
+
+fn add_pin_sorted(pins: Vec<u64>, pin: u64) -> Vec<u64> {
+    let out = std.Vec.new<u64>()
+    if (pins.find_index { item => item == pin }).is_some() {
+        for existing in pins {
+            out.push(existing)
+        }
+        return out
+    }
+    let inserted = false
+    for existing in pins {
+        if !inserted && existing > pin {
+            out.push(pin)
+            inserted = true
+        }
+        out.push(existing)
+    }
+    if !inserted {
+        out.push(pin)
+    }
+    out
+}
+
+fn pins_after_insert(pins: Vec<u64>, position: u64) -> Vec<u64> {
+    let shifted = std.Vec.new<u64>()
+    for pin in pins {
+        if pin >= position {
+            shifted.push(pin + 1u64)
+        } else {
+            shifted.push(pin)
+        }
+    }
+    add_pin_sorted(shifted, position)
+}
+
+fn pins_after_move(pins: Vec<u64>, from_position: u64, to_position: u64) -> Vec<u64> {
+    let mapped = std.Vec.new<u64>()
+    for pin in pins {
+        mapped.push(map_pin_move(pin, from_position, to_position))
+    }
+    add_pin_sorted(mapped, to_position)
+}
+
+fn Session.clear_track_warning(mut s: Session, code: str, track_id: u64) -> () {
+    let kept = std.Vec.new<protocol.Diagnostic>()
+    for warning in move std.mem.take(mut s.warnings) {
+        if !(warning.code == code && warning.track_id == .Some(track_id)) {
+            kept.push(move warning)
+        }
+    }
+    s.warnings = kept
+}
+
+fn Session.remove_pending_insert(mut s: Session, track_id: u64) -> () {
+    let kept = std.Vec.new<PendingQueueInsert>()
+    for pending in move std.mem.take(mut s.pending_queue_inserts) {
+        if pending.track_id != track_id {
+            kept.push(pending)
+        }
+    }
+    s.pending_queue_inserts = kept
+}
+
+fn Session.sync_next_after_queue_change(mut s: Session) -> bool {
+    if s.current_track_id is .None {
+        return false
+    }
+    let next: Option<u64> = if s.queue.len() > 0u64 { .Some(s.queue[0u64]) } else { .None }
+    if next == s.next_track_id {
+        return false
+    }
+    s.next_track_id = next
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+    true
+}
+
 fn Session.remove_track(mut s: Session, track_id: u64) -> () {
     let kept_pool = std.Vec.new<u64>()
     for id in move std.mem.take(mut s.pool) {
@@ -153,61 +295,98 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
         }
     }
     s.track_features = kept_features
+
+    s.remove_pending_insert(track_id)
+    s.removed_tracks = remove_id(s.removed_tracks, track_id)
+    let removing = true
+    while removing {
+        let position = s.queue.find_index { item => item == track_id }
+        match position {
+            .Some(i) => {
+                let removed: Option<u64> = std.Vec.try_remove(mut s.queue, i)
+                if removed is .Some(_) {
+                    s.pins = pins_after_removal(std.mem.take(mut s.pins), i)
+                }
+            },
+            .None => break,
+        }
+    }
+    let _ = s.sync_next_after_queue_change()
 }
 
 @derive(std.Show, Copy)
 pub struct UnsupportedOrderMode {}
 
-fn Session.ordered_pool(s: Session) -> Vec<u64> {
+fn Session.ordered_tracks(s: Session, candidates: Vec<u64>) -> Vec<u64> {
+    let count = candidates.len()
     let items = std.Vec.new<ordering.Item>()
-    for track_id in s.pool {
+    let i = 0u64
+    while i < count {
+        let track_id = candidates[i]
         let index = s.track_features.find_index { item => item.track_id == track_id }
-        if index is .Some(i) {
-            items.push(ordering.Item.from_features(s.track_features[i]))
+        if index is .Some(feature_index) {
+            items.push(ordering.Item.from_features(s.track_features[feature_index]))
         } else {
             items.push(ordering.Item.unknown())
         }
+        i += 1u64
     }
     let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
     let queue = std.Vec.new<u64>()
     for index in order {
-        queue.push(s.pool[index])
+        queue.push(candidates[index])
     }
     queue
-}
-
-fn Session.apply_pins(mut s: Session, mut queue: Vec<u64>) -> () {
-    if s.pins.len() == 0u64 || s.queue.len() == 0u64 {
-        return
-    }
-    let old_queue = s.queue.clone()
-    for pin in s.pins {
-        if pin < old_queue.len() && pin < queue.len() {
-            let pinned_id = old_queue[pin]
-            let index = queue.find_index { item => item == pinned_id }
-            if index is .Some(i) {
-                let removed: Option<u64> = std.Vec.try_remove(mut queue, i)
-                if removed is .Some(moved_id) {
-                    let inserted = try {
-                        std.Vec.insert_copy(mut queue, pin, moved_id)?
-                        true
-                    } catch {
-                        std.NotFound { .. } => false,
-                    }
-                    let _ = inserted
-                }
-            }
-        }
-    }
 }
 
 fn Session.replan(mut s: Session) -> () {
     if s.order_mode != protocol.OrderMode.SmoothFlow {
         return
     }
-    let queue = s.ordered_pool()
-    s.apply_pins(mut queue)
+    let candidates = std.Vec.new<u64>()
+    let i = 0u64
+    while i < s.pool.len() {
+        let track_id = s.pool[i]
+        let is_current = s.current_track_id == .Some(track_id)
+        let is_played = s.played_tracks.find_index { item => item == track_id }.is_some()
+        let is_removed = s.removed_tracks.find_index { item => item == track_id }.is_some()
+        if !is_current && !is_played && !is_removed {
+            candidates.push(track_id)
+        }
+        i += 1u64
+    }
+    let queue = s.ordered_tracks(candidates)
+    let old_queue = s.queue.clone()
+    let active = s.current_track_id.is_some()
+    let new_pins = std.Vec.new<u64>()
+    let pin = 0u64
+    while pin < old_queue.len() {
+        let explicit_pin = s.pins.find_index { item => item == pin }.is_some()
+        let pinned = explicit_pin || (active && pin == 0u64)
+        if pinned {
+            let pinned_id = old_queue[pin]
+            let index = queue.find_index { item => item == pinned_id }
+            if index is .Some(i) {
+                let removed: Option<u64> = std.Vec.try_remove(mut queue, i)
+                if removed is .Some(moved_id) {
+                    let insert_at = std.num.min(pin, queue.len())
+                    let inserted = try {
+                        std.Vec.insert_copy(mut queue, insert_at, moved_id)?
+                        true
+                    } catch {
+                        std.NotFound { .. } => false,
+                    }
+                    if inserted && explicit_pin {
+                        new_pins.push(pin)
+                    }
+                }
+            }
+        }
+        pin += 1u64
+    }
+    s.pins = new_pins
     s.queue = queue
+    let _ = s.sync_next_after_queue_change()
 }
 
 pub fn Session.set_order_mode(mut s: Session, mode: protocol.OrderMode) -> () fails { UnsupportedOrderMode } {
@@ -216,25 +395,218 @@ pub fn Session.set_order_mode(mut s: Session, mode: protocol.OrderMode) -> () fa
     }
     s.order_mode = mode
     s.pins = []
+    s.removed_tracks = []
     s.replan()
+}
+
+fn Session.insert_queue_track(mut s: Session, track_id: u64, position: u64) -> bool {
+    let inserted = try {
+        std.Vec.insert_copy(mut s.queue, position, track_id)?
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
+    if inserted {
+        s.pins = pins_after_insert(std.mem.take(mut s.pins), position)
+        s.sync_next_after_queue_change()
+    } else {
+        false
+    }
+}
+
+fn Session.record_preload_lock_refusal(mut s: Session) -> QueueEditRejected {
+    let message = "next track is locked by the Preload lock"
+    s.record_warning("preload_lock", message, s.preload_lock.track_id)
+    QueueEditRejected { code: "preload_lock", message: message }
+}
+
+fn Session.ensure_pooled(mut s: Session, track_id: u64) -> () {
+    if (s.pool.find_index { item => item == track_id }).is_none() {
+        s.pool.push(track_id)
+    }
+}
+
+fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures) -> () {
+    let track_id = features.track_id
+    let index = s.track_features.find_index { item => item.track_id == track_id }
+    if index is .Some(i) {
+        s.track_features[i] = move features
+    } else {
+        s.track_features.push(move features)
+    }
+}
+
+pub fn Session.try_add_to_pool(mut s: Session, track_id: u64) -> bool {
+    let index = s.track_features.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(_) => {
+            s.clear_track_warning("missing_analysis", track_id)
+            let pooled = s.pool.find_index { item => item == track_id }.is_some()
+            if !pooled {
+                s.pool.push(track_id)
+                s.replan()
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn Session.add_to_queue(
+    mut s: Session,
+    track_id: u64,
+    position: u64,
+) -> QueueEditOutcome fails { QueueEditRejected } {
+    if position > s.queue.len() {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    if (s.queue.find_index { item => item == track_id }).is_some() {
+        fail QueueEditRejected { code: "invalid_request", message: "track ${track_id} is already in the Queue" }
+    }
+    if s.preload_lock.active && position == 0u64 {
+        let rejection = s.record_preload_lock_refusal()
+        fail rejection
+    }
+    s.clear_track_warning("missing_analysis", track_id)
+    s.removed_tracks = remove_id(s.removed_tracks, track_id)
+    s.ensure_pooled(track_id)
+    let next_changed = s.insert_queue_track(track_id, position)
+    QueueEditOutcome { next_changed: next_changed }
+}
+
+pub fn Session.add_analysed_to_queue(
+    mut s: Session,
+    move features: protocol.TrackFeatures,
+    position: u64,
+) -> QueueEditOutcome fails { QueueEditRejected } {
+    let track_id = features.track_id
+    if position > s.queue.len() {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    if (s.queue.find_index { item => item == track_id }).is_some() {
+        fail QueueEditRejected { code: "invalid_request", message: "track ${track_id} is already in the Queue" }
+    }
+    if s.preload_lock.active && position == 0u64 {
+        let rejection = s.record_preload_lock_refusal()
+        fail rejection
+    }
+    s.clear_analysis_progress(track_id)
+    s.clear_track_warning("missing_analysis", track_id)
+    s.store_features(move features)
+    s.removed_tracks = remove_id(s.removed_tracks, track_id)
+    s.ensure_pooled(track_id)
+    let next_changed = s.insert_queue_track(track_id, position)
+    QueueEditOutcome { next_changed: next_changed }
+}
+
+pub fn Session.move_queue_entry(
+    mut s: Session,
+    from_position: u64,
+    to_position: u64,
+) -> QueueEditOutcome fails { QueueEditRejected } {
+    if from_position >= s.queue.len() || to_position >= s.queue.len() {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    if from_position == to_position {
+        return QueueEditOutcome { next_changed: false }
+    }
+    if s.preload_lock.active && (from_position == 0u64 || to_position == 0u64) {
+        let rejection = s.record_preload_lock_refusal()
+        fail rejection
+    }
+    let track_id = s.queue[from_position]
+    let removed: Option<u64> = std.Vec.try_remove(mut s.queue, from_position)
+    if removed is .None {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    let inserted = try {
+        std.Vec.insert_copy(mut s.queue, to_position, track_id)?
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
+    if !inserted {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    s.pins = pins_after_move(std.mem.take(mut s.pins), from_position, to_position)
+    let next_changed = s.sync_next_after_queue_change()
+    QueueEditOutcome { next_changed: next_changed }
+}
+
+pub fn Session.remove_queue_entry(
+    mut s: Session,
+    position: u64,
+) -> QueueEditOutcome fails { QueueEditRejected } {
+    if position >= s.queue.len() {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    let track_id = s.queue[position]
+    let locked = s.preload_lock.active
+        && (position == 0u64 || s.preload_lock.track_id == .Some(track_id))
+    if locked {
+        let rejection = s.record_preload_lock_refusal()
+        fail rejection
+    }
+    let removed: Option<u64> = std.Vec.try_remove(mut s.queue, position)
+    if removed is .None {
+        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
+    }
+    s.pins = pins_after_removal(std.mem.take(mut s.pins), position)
+    if (s.removed_tracks.find_index { item => item == track_id }).is_none() {
+        s.removed_tracks.push(track_id)
+    }
+    let next_changed = s.sync_next_after_queue_change()
+    QueueEditOutcome { next_changed: next_changed }
+}
+
+pub fn Session.queue_pending_insert(mut s: Session, track_id: u64, position: u64) -> () {
+    let pending = PendingQueueInsert { track_id: track_id, position: position }
+    let existing = s.pending_queue_inserts.find_index { item => item.track_id == track_id }
+    if existing is .Some(i) {
+        s.pending_queue_inserts[i] = pending
+    } else {
+        s.pending_queue_inserts.push(pending)
+    }
+}
+
+fn Session.place_pending_insert(mut s: Session, track_id: u64) -> () {
+    let index = s.pending_queue_inserts.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => {
+            let pending: PendingQueueInsert = try {
+                std.Vec.remove_copy(mut s.pending_queue_inserts, i)?
+            } catch {
+                std.NotFound { .. } => PendingQueueInsert { track_id: track_id, position: 0u64 },
+            }
+            if (s.queue.find_index { item => item == track_id }).is_some() {
+                s.replan()
+                return
+            }
+            let position = std.num.min(pending.position, s.queue.len())
+            if s.preload_lock.active && position == 0u64 {
+                let _ = s.record_preload_lock_refusal()
+                s.replan()
+                return
+            }
+            let _ = s.insert_queue_track(track_id, position)
+        },
+        .None => s.replan(),
+    }
 }
 
 pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
     s.clear_analysis_progress(track_id)
-    let index = s.track_features.find_index { item => item.track_id == track_id }
-    if index is .Some(i) {
-        s.track_features[i] = move features
-    } else {
-        s.pool.push(track_id)
-        s.track_features.push(move features)
-    }
-    s.replan()
+    s.clear_track_warning("missing_analysis", track_id)
+    s.store_features(move features)
+    s.ensure_pooled(track_id)
+    s.place_pending_insert(track_id)
 }
 
 pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) -> () {
     let track_id = failure.track_id
     s.clear_analysis_progress(track_id)
+    s.clear_track_warning("missing_analysis", track_id)
     s.remove_track(track_id)
     s.replan()
     let existing = s.warnings.find_index { item => item.track_id == .Some(track_id) && item.code == failure.code }
@@ -304,6 +676,7 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
     let from_track_id = s.queue[0u64]
     let to_track_id = s.queue[1u64]
     std.Vec.drop_front(mut s.queue, 1u64)
+    s.pins = pins_after_removal(std.mem.take(mut s.pins), 0u64)
     s.current_track_id = .Some(from_track_id)
     s.next_track_id = .Some(to_track_id)
     s.playback_state = protocol.TransportState.Stopped
@@ -313,19 +686,24 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
+    s.played_tracks = []
     StartPlan { from_track_id: from_track_id, to_track_id: to_track_id }
 }
 
 pub fn Session.apply_mix_plan(mut s: Session, move response: protocol.MixPlanResponse) -> () {
     match move response {
-        .Planned { plan, .. } => {
+        .Planned { plan, to_track_id, .. } => {
             s.pending_plan = .Some(plan)
             s.pending_fallback_reason = .None
             s.pending_fallback_message = .None
+            s.clear_track_warning("missing_analysis", to_track_id)
         },
-        .Fallback { reason, message, .. } => {
+        .Fallback { reason, message, to_track_id, .. } => {
             s.pending_plan = .None
             s.pending_fallback_reason = .Some(reason)
+            if reason == protocol.MixPlanFallbackReason.MissingFeatures {
+                s.record_warning("missing_analysis", message.clone(), .Some(to_track_id))
+            }
             s.pending_fallback_message = .Some(message)
         },
     }
@@ -405,10 +783,18 @@ pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse
             },
         },
     }
-    s.clear_warning_code("transition_fallback")
+    s.clear_track_warning("transition_fallback", response.track_id)
     s.clear_warning_code("already_playing")
     if warning is .Some(text) {
         s.record_warning("transition_fallback", text, .Some(response.track_id))
+    }
+    if fallback_reason == .Some(protocol.MixPlanFallbackReason.MissingFeatures) {
+        match warning.clone() {
+            .Some(text) => s.record_warning("missing_analysis", text, .Some(response.track_id)),
+            .None => s.record_warning("missing_analysis", "track has not been analysed; using Default fade", .Some(response.track_id)),
+        }
+    } else {
+        s.clear_track_warning("missing_analysis", response.track_id)
     }
     s.transition = .Some(protocol.TransitionStatus {
         from_track_id: s.current_track_id,
@@ -499,9 +885,21 @@ pub fn Session.apply_transition_finished(
     if !matches {
         return false
     }
+    match s.current_track_id {
+        .Some(previous_id) => {
+            if previous_id != event.to_track_id
+                && (s.played_tracks.find_index { item => item == previous_id }).is_none() {
+                s.played_tracks.push(previous_id)
+            }
+        },
+        .None => (),
+    }
     let index = s.queue.find_index { item => item == event.to_track_id }
     if index is .Some(i) {
-        let _ = std.Vec.try_remove(mut s.queue, i)
+        let removed: Option<u64> = std.Vec.try_remove(mut s.queue, i)
+        if removed is .Some(_) {
+            s.pins = pins_after_removal(std.mem.take(mut s.pins), i)
+        }
     }
     s.current_track_id = .Some(event.to_track_id)
     if s.queue.len() > 0u64 {
@@ -541,6 +939,8 @@ pub fn Session.apply_audio_error(mut s: Session, message: str) -> () {
 pub fn Session.apply_stop(mut s: Session) -> () {
     s.playback_state = protocol.TransportState.Stopped
     s.clear_active_playback()
+    s.played_tracks = []
+    s.removed_tracks = []
 }
 
 pub fn Session.clear_start_pending(mut s: Session) -> () {
