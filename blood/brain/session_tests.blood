@@ -1792,3 +1792,89 @@ test "a stale stopped playback state does not clear a prepared pair" {
     assert cleared.next_track_id is .None
     assert cleared.playback_state == protocol.TransportState.Stopped
 }
+
+test "Energy aware re-planning updates the Queue and next Track and delegates re-arming to Transition policy" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    session.finish_analysis(sample_features_with(13u64, 123.0, "8A"))
+    let start = session.begin_start()?
+    assert start.from_track_id == 10u64 && start.to_track_id == 11u64
+    assert Session.snapshot(session).queue == [11u64, 12u64, 13u64]
+
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(160.0, 192.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 160.0,
+        mix_end: 192.0,
+        plan: .Some(sample_plan(160.0, 192.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).transition is .Some(_)
+
+    session.fail_analysis(protocol.AnalysisFailure {
+        track_id: 11u64,
+        code: "analysis_failed",
+        message: "could not decode audio",
+    })
+    let replanned = Session.snapshot(session)
+    assert replanned.order_mode == protocol.OrderMode.EnergyAware
+    assert replanned.current_track_id == .Some(10u64)
+    assert replanned.queue == [12u64, 13u64]
+    assert replanned.next_track_id == .Some(12u64)
+    assert replanned.transition is .None
+    assert session.pending_plan is .None
+
+    session.apply_mix_plan(.Fallback {
+        from_track_id: 10u64,
+        to_track_id: 12u64,
+        reason: protocol.MixPlanFallbackReason.NoUsablePlan,
+        message: "no phrase mix fits",
+    })
+    match session.arm_request() {
+        .Some(request) => {
+            assert request.track_id == 12u64
+            assert request.plan is .None
+        },
+        .None => assert false,
+    }
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 12u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 178.0,
+        mix_end: 180.0,
+        plan: .None,
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let armed = Session.snapshot(session)
+    assert armed.queue == [12u64, 13u64]
+    assert armed.next_track_id == .Some(12u64)
+    match armed.transition {
+        .Some(status) => {
+            assert status.from_track_id == .Some(10u64)
+            assert status.to_track_id == 12u64
+            assert status.mode == protocol.ArmMode.DefaultFade
+            assert status.fallback_reason == .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
+            match status.warning {
+                .Some(text) => assert text.contains("no phrase mix fits") && text.contains("Default fade"),
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    assert armed.warnings.find_index { item => item.code == "transition_fallback" && item.track_id == .Some(12u64) } is .Some(_)
+    let logged = session.ordering_log_placements()
+    assert logged.len() == 2u64
+    assert logged[0u64].track_id == 12u64
+    assert logged[1u64].track_id == 13u64
+}

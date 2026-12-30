@@ -1,0 +1,222 @@
+namespace autodj.brain.transition
+
+priv fn pair_features(
+    track_id: u64,
+    bpm: f64,
+    key: str,
+    energy: u8,
+) -> autodj.brain.protocol.TrackFeatures {
+    autodj.brain.protocol.TrackFeatures {
+        track_id: track_id,
+        bpm: bpm,
+        key: key.clone(),
+        artist: .None,
+        energy_rating: .Some(energy),
+        energy_score: .Some(0.5),
+        energy_curve: [],
+        duration: 180.0,
+        sound_start: 0.0,
+        sound_end: 180.0,
+        beat_grid: autodj.brain.protocol.BeatGridFeatures { start: .None },
+        phrases: [],
+        markers: [],
+        mix_in: 0.0,
+        mix_points: [],
+    }
+}
+
+priv fn sample_plan(start: f64, end: f64) -> autodj.brain.protocol.MixPlan {
+    autodj.brain.protocol.MixPlan {
+        start: start,
+        end: end,
+        swap: .None,
+        from_kind: autodj.brain.protocol.MixPlanStart.Outro,
+        in_point: 0.5,
+        from_phrase: .Some(autodj.brain.protocol.PhraseFeatures {
+            start: start,
+            end: end,
+            kind: "Outro",
+            energy: 4u8,
+        }),
+        to_phrase: .Some(autodj.brain.protocol.PhraseFeatures {
+            start: 0.0,
+            end: 16.0,
+            kind: "Intro",
+            energy: 3u8,
+        }),
+    }
+}
+
+test "Mix plan outcomes become pure pending transition policy" {
+    let plan = sample_plan(40.0, 48.0)
+    let planned: autodj.brain.protocol.MixPlanResponse = .Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: plan.clone(),
+    }
+    let kept = pending_from_mix_plan(planned)
+    assert kept.plan is .Some(_)
+    assert kept.fallback_reason is .None
+    assert kept.fallback_message is .None
+    assert kept.clear_missing_analysis == .Some(11u64)
+    assert kept.warnings.is_empty()
+
+    let missing: autodj.brain.protocol.MixPlanResponse = .Fallback {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        reason: autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures,
+        message: "track 11 has not been analysed",
+    }
+    let fallback = pending_from_mix_plan(missing)
+    assert fallback.plan is .None
+    assert fallback.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures)
+    assert fallback.fallback_message == .Some("track 11 has not been analysed")
+    assert fallback.clear_missing_analysis is .None
+    assert fallback.warnings.len() == 1u64
+    assert fallback.warnings[0u64].code == "missing_analysis"
+    assert fallback.warnings[0u64].track_id == .Some(11u64)
+
+    let unusable: autodj.brain.protocol.MixPlanResponse = .Fallback {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        reason: autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan,
+        message: "no phrase mix fits",
+    }
+    let no_plan = pending_from_mix_plan(unusable)
+    assert no_plan.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+    assert no_plan.fallback_message == .Some("no phrase mix fits")
+    assert no_plan.warnings.is_empty()
+}
+
+test "Mix plan errors become NoUsablePlan pending policy with one warning" {
+    let error = pending_from_mix_plan_error("mix_plan_failed", "no plan available", .Some(11u64))
+    assert error.plan is .None
+    assert error.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+    assert error.fallback_message == .Some("no plan available; using Default fade")
+    assert error.clear_missing_analysis is .None
+    assert error.warnings.len() == 1u64
+    assert error.warnings[0u64].code == "mix_plan_error"
+    assert error.warnings[0u64].message == "mix_plan_failed: no plan available"
+    assert error.warnings[0u64].track_id == .Some(11u64)
+}
+
+test "Arm decision returns armed status, fallback reason, warning and diagnostics" {
+    let plan = sample_plan(40.0, 48.0)
+    let planned = decide_arm(
+        .Some(10u64),
+        .None,
+        .None,
+        autodj.brain.protocol.ArmResponse {
+            deck: 1u64,
+            track_id: 11u64,
+            mode: autodj.brain.protocol.ArmMode.PhrasePlan,
+            mix_point: 40.0,
+            mix_end: 48.0,
+            plan: .Some(plan.clone()),
+            warning: .None,
+            fallback_reason: .None,
+        },
+    )
+    assert planned.status.from_track_id == .Some(10u64)
+    assert planned.status.to_track_id == 11u64
+    assert planned.status.state == autodj.brain.protocol.TransitionState.Armed
+    assert planned.status.mode == autodj.brain.protocol.ArmMode.PhrasePlan
+    assert planned.fallback_reason is .None
+    assert planned.warning is .None
+    assert planned.warnings.is_empty()
+    assert planned.clear_missing_analysis == .Some(11u64)
+    let request = arm_request(.Some(11u64), .Some(plan.clone()))
+    match request {
+        .Some(arm_request) => {
+            assert arm_request.track_id == 11u64
+            assert arm_request.plan is .Some(_)
+        },
+        .None => assert false,
+    }
+
+    let fade = decide_arm(
+        .Some(10u64),
+        .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan),
+        .Some("no phrase mix fits"),
+        autodj.brain.protocol.ArmResponse {
+            deck: 1u64,
+            track_id: 11u64,
+            mode: autodj.brain.protocol.ArmMode.DefaultFade,
+            mix_point: 178.0,
+            mix_end: 180.0,
+            plan: .None,
+            warning: .None,
+            fallback_reason: .None,
+        },
+    )
+    assert fade.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+    assert fade.warning == .Some("no phrase mix fits; using Default fade")
+    assert fade.status.warning == .Some("no phrase mix fits; using Default fade")
+    assert fade.warnings.len() == 1u64
+    assert fade.warnings[0u64].code == "transition_fallback"
+    assert fade.warnings[0u64].message == "no phrase mix fits; using Default fade"
+    assert fade.clear_missing_analysis == .Some(11u64)
+
+    let missing = decide_arm(
+        .Some(10u64),
+        .None,
+        .None,
+        autodj.brain.protocol.ArmResponse {
+            deck: 1u64,
+            track_id: 11u64,
+            mode: autodj.brain.protocol.ArmMode.DefaultFade,
+            mix_point: 178.0,
+            mix_end: 180.0,
+            plan: .None,
+            warning: .Some("track 11 has not been analysed; using Default fade"),
+            fallback_reason: .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures),
+        },
+    )
+    assert missing.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures)
+    assert missing.warning == .Some("track 11 has not been analysed; using Default fade")
+    assert missing.warnings.len() == 2u64
+    assert missing.warnings[0u64].code == "transition_fallback"
+    assert missing.warnings[1u64].code == "missing_analysis"
+    assert missing.warnings[1u64].message == "track 11 has not been analysed; using Default fade"
+    assert missing.clear_missing_analysis is .None
+    let from_status = arm_warnings(missing.status)
+    assert from_status.len() == 2u64
+    assert from_status[0u64].code == "transition_fallback"
+    assert from_status[1u64].code == "missing_analysis"
+}
+
+test "Transition log details are pure over the fixed pair features and status" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        pair_features(10u64, 129.0, "8A", 6u8),
+        pair_features(11u64, 130.0, "8A", 7u8),
+    ]
+    let plan = sample_plan(40.0, 48.0)
+    let status = autodj.brain.protocol.TransitionStatus {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+        mode: autodj.brain.protocol.ArmMode.PhrasePlan,
+        state: autodj.brain.protocol.TransitionState.Armed,
+        mix_point: 40.0,
+        mix_end: 48.0,
+        progress: 0.0,
+        fallback_reason: .None,
+        warning: .None,
+    }
+    let details = log_details(features, "next", status, .Some(plan.clone()), .Some("deck warning"))
+    assert details.reason == "next"
+    assert details.skipped
+    assert details.in_point == .Some(0.5)
+    assert details.from_phrase == .Some("Outro")
+    assert details.to_phrase == .Some("Intro")
+    assert details.from_energy == .Some(6u8)
+    assert details.from_key == .Some("8A")
+    assert details.from_bpm == .Some(129.0)
+    assert details.to_energy == .Some(7u8)
+    assert details.to_key == .Some("8A")
+    assert details.to_bpm == .Some(130.0)
+    assert details.audio_error == .Some("deck warning")
+    let started = log_details(features, "start_arm", status, .Some(plan), .None)
+    assert started.reason == "start_arm"
+    assert !started.skipped
+    assert started.audio_error is .None
+}

@@ -1,0 +1,251 @@
+/// Pure transition policy for a fixed current/next pair and Engine outcomes.
+namespace autodj.brain.transition
+
+pub fn default_fade_warning(message: str) -> str {
+    if message.contains("Default fade") {
+        message.clone()
+    } else {
+        "${message}; using Default fade"
+    }
+}
+
+pub struct PendingTransition {
+    pub plan: Option<autodj.brain.protocol.MixPlan>,
+    pub fallback_reason: Option<autodj.brain.protocol.MixPlanFallbackReason>,
+    pub fallback_message: Option<str>,
+    pub warnings: Vec<autodj.brain.protocol.Diagnostic>,
+    pub clear_missing_analysis: Option<u64>,
+}
+
+pub struct ArmedTransition {
+    pub status: autodj.brain.protocol.TransitionStatus,
+    pub fallback_reason: Option<autodj.brain.protocol.MixPlanFallbackReason>,
+    pub warning: Option<str>,
+    pub warnings: Vec<autodj.brain.protocol.Diagnostic>,
+    pub clear_missing_analysis: Option<u64>,
+}
+
+pub fn pending_from_mix_plan(
+    move response: autodj.brain.protocol.MixPlanResponse,
+) -> PendingTransition {
+    match move response {
+        .Planned { plan, to_track_id, .. } => PendingTransition {
+            plan: .Some(plan),
+            fallback_reason: .None,
+            fallback_message: .None,
+            warnings: [],
+            clear_missing_analysis: .Some(to_track_id),
+        },
+        .Fallback { reason, message, to_track_id, .. } => {
+            let warnings = std.Vec.new<autodj.brain.protocol.Diagnostic>()
+            if reason == autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures {
+                warnings.push(autodj.brain.protocol.Diagnostic {
+                    code: "missing_analysis",
+                    message: message.clone(),
+                    track_id: .Some(to_track_id),
+                    path: .None,
+                })
+            }
+            PendingTransition {
+                plan: .None,
+                fallback_reason: .Some(reason),
+                fallback_message: .Some(message),
+                warnings: warnings,
+                clear_missing_analysis: .None,
+            }
+        },
+    }
+}
+
+pub fn pending_from_mix_plan_error(
+    code: str,
+    message: str,
+    next_track_id: Option<u64>,
+) -> PendingTransition {
+    let warnings = std.Vec.new<autodj.brain.protocol.Diagnostic>()
+    warnings.push(autodj.brain.protocol.Diagnostic {
+        code: "mix_plan_error",
+        message: "${code}: ${message}",
+        track_id: next_track_id,
+        path: .None,
+    })
+    PendingTransition {
+        plan: .None,
+        fallback_reason: .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan),
+        fallback_message: .Some("${message}; using Default fade"),
+        warnings: warnings,
+        clear_missing_analysis: .None,
+    }
+}
+
+pub fn arm_request(
+    next_track_id: Option<u64>,
+    plan: Option<autodj.brain.protocol.MixPlan>,
+) -> Option<autodj.brain.protocol.ArmRequest> {
+    match next_track_id {
+        .Some(track_id) => .Some(autodj.brain.protocol.ArmRequest {
+            track_id: track_id,
+            plan: plan.clone(),
+        }),
+        .None => .None,
+    }
+}
+
+pub fn arm_warnings(
+    status: autodj.brain.protocol.TransitionStatus,
+) -> Vec<autodj.brain.protocol.Diagnostic> {
+    let warnings = std.Vec.new<autodj.brain.protocol.Diagnostic>()
+    let warning_text = status.warning.clone()
+    match warning_text.clone() {
+        .Some(text) => warnings.push(autodj.brain.protocol.Diagnostic {
+            code: "transition_fallback",
+            message: text,
+            track_id: .Some(status.to_track_id),
+            path: .None,
+        }),
+        .None => (),
+    }
+    if status.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures) {
+        let message = match warning_text {
+            .Some(text) => text,
+            .None => "track has not been analysed; using Default fade",
+        }
+        warnings.push(autodj.brain.protocol.Diagnostic {
+            code: "missing_analysis",
+            message: message,
+            track_id: .Some(status.to_track_id),
+            path: .None,
+        })
+    }
+    warnings
+}
+
+pub fn decide_arm(
+    from_track_id: Option<u64>,
+    pending_fallback_reason: Option<autodj.brain.protocol.MixPlanFallbackReason>,
+    pending_fallback_message: Option<str>,
+    move response: autodj.brain.protocol.ArmResponse,
+) -> ArmedTransition {
+    let fallback_reason: Option<autodj.brain.protocol.MixPlanFallbackReason> = match response.fallback_reason.clone() {
+        .Some(reason) => .Some(reason),
+        .None => match pending_fallback_reason {
+            .Some(reason) => .Some(reason),
+            .None => {
+                if response.mode == autodj.brain.protocol.ArmMode.DefaultFade {
+                    .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+                } else {
+                    .None
+                }
+            },
+        },
+    }
+    let warning: Option<str> = match response.warning.clone() {
+        .Some(warning) => .Some(warning),
+        .None => match pending_fallback_message {
+            .Some(message) => .Some(default_fade_warning(message)),
+            .None => {
+                if response.mode == autodj.brain.protocol.ArmMode.DefaultFade {
+                    .Some("no Mix plan is available; using Default fade")
+                } else {
+                    .None
+                }
+            },
+        },
+    }
+    let status = autodj.brain.protocol.TransitionStatus {
+        from_track_id: from_track_id,
+        to_track_id: response.track_id,
+        mode: response.mode,
+        state: autodj.brain.protocol.TransitionState.Armed,
+        mix_point: response.mix_point,
+        mix_end: response.mix_end,
+        progress: 0.0,
+        fallback_reason: fallback_reason,
+        warning: warning.clone(),
+    }
+    let warnings = arm_warnings(status)
+    let clear_missing_analysis: Option<u64> = if fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures) {
+        .None
+    } else {
+        .Some(response.track_id)
+    }
+    ArmedTransition {
+        status: status,
+        fallback_reason: fallback_reason,
+        warning: warning,
+        warnings: warnings,
+        clear_missing_analysis: clear_missing_analysis,
+    }
+}
+
+fn feature_index(
+    features: [autodj.brain.protocol.TrackFeatures],
+    track_id: Option<u64>,
+) -> Option<u64> {
+    match track_id {
+        .Some(id) => features.find_index { item => item.track_id == id },
+        .None => .None,
+    }
+}
+
+pub fn log_details(
+    features: [autodj.brain.protocol.TrackFeatures],
+    reason: str,
+    status: autodj.brain.protocol.TransitionStatus,
+    plan: Option<autodj.brain.protocol.MixPlan>,
+    audio_error: Option<str>,
+) -> autodj.brain.TransitionLogDetails {
+    let in_point: Option<f64> = match plan.clone() {
+        .Some(value) => .Some(value.in_point),
+        .None => .None,
+    }
+    let from_phrase: Option<str> = match plan.clone() {
+        .Some(value) => match value.from_phrase {
+            .Some(phrase) => .Some(phrase.kind.clone()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let to_phrase: Option<str> = match plan.clone() {
+        .Some(value) => match value.to_phrase {
+            .Some(phrase) => .Some(phrase.kind.clone()),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let from_index = feature_index(features, status.from_track_id)
+    let to_index = feature_index(features, .Some(status.to_track_id))
+    autodj.brain.TransitionLogDetails {
+        reason: reason.clone(),
+        status: status.clone(),
+        in_point: in_point,
+        from_phrase: from_phrase,
+        to_phrase: to_phrase,
+        from_energy: match from_index {
+            .Some(i) => features[i].energy_rating,
+            .None => .None,
+        },
+        from_key: match from_index {
+            .Some(i) => .Some(features[i].key.clone()),
+            .None => .None,
+        },
+        from_bpm: match from_index {
+            .Some(i) => .Some(features[i].bpm),
+            .None => .None,
+        },
+        to_energy: match to_index {
+            .Some(i) => features[i].energy_rating,
+            .None => .None,
+        },
+        to_key: match to_index {
+            .Some(i) => .Some(features[i].key.clone()),
+            .None => .None,
+        },
+        to_bpm: match to_index {
+            .Some(i) => .Some(features[i].bpm),
+            .None => .None,
+        },
+        skipped: reason == "next",
+        audio_error: audio_error.clone(),
+    }
+}

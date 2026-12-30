@@ -344,6 +344,140 @@ test "Smooth flow puts tracks with neither key nor BPM last" {
     assert order == [1u64, 2u64, 0u64]
 }
 
+priv fn decision_features(
+    track_id: u64,
+    bpm: f64,
+    energy: Option<u8>,
+    artist: Option<str>,
+) -> autodj.brain.protocol.TrackFeatures {
+    autodj.brain.protocol.TrackFeatures {
+        track_id: track_id,
+        bpm: bpm,
+        key: "8A",
+        artist: artist.clone(),
+        energy_rating: energy,
+        energy_score: .None,
+        energy_curve: [],
+        duration: 180.0,
+        sound_start: 0.0,
+        sound_end: 180.0,
+        beat_grid: autodj.brain.protocol.BeatGridFeatures { start: .None },
+        phrases: [],
+        markers: [],
+        mix_in: 0.0,
+        mix_points: [],
+    }
+}
+
+test "plan_queue orders Smooth flow purely over features Pins and explanations" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(6u8), .None),
+        decision_features(11u64, 140.0, .Some(6u8), .None),
+        decision_features(12u64, 121.0, .Some(6u8), .None),
+        decision_features(13u64, 139.0, .Some(6u8), .None),
+    ]
+    let result = plan_queue(features, QueueInput {
+        order_mode: autodj.brain.protocol.OrderMode.SmoothFlow,
+        planned_length_seconds: .None,
+        candidates: [10u64, 11u64, 12u64, 13u64],
+        history: [],
+        pins: [0u64],
+        old_queue: [13u64, 10u64, 11u64, 12u64],
+        pin_active_head: false,
+    })
+    assert result.queue == [13u64, 10u64, 12u64, 11u64]
+    assert result.pins == [0u64]
+    assert result.placements.is_empty()
+    assert result.notes.is_empty()
+    let explained = explain_queue(features, autodj.brain.protocol.OrderMode.SmoothFlow, result.queue, result.pins, false, result.placements)
+    assert explained.len() == 4u64
+    assert explained[0u64].phase == "smooth_flow"
+    assert explained[0u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
+}
+
+test "plan_queue is a pure Energy aware decision over features history Pins and arc context" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(3u8), .Some("artist-a")),
+        decision_features(11u64, 121.0, .Some(6u8), .Some("artist-b")),
+        decision_features(12u64, 122.0, .Some(9u8), .Some("artist-c")),
+    ]
+    let plain = plan_queue(features, QueueInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        candidates: [10u64, 11u64, 12u64],
+        history: [],
+        pins: [],
+        old_queue: [],
+        pin_active_head: false,
+    })
+    assert plain.queue == [10u64, 11u64, 12u64]
+    assert plain.pins.is_empty()
+    assert plain.placements.len() == 3u64
+    assert plain.placements[2u64].phase == "cool_down"
+    assert plain.placements[0u64].terms.find_index { term => term.name == "energy_arc" } is .Some(_)
+
+    let same_energy: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(3u8), .Some("artist-a")),
+        decision_features(11u64, 121.0, .Some(3u8), .Some("artist-b")),
+    ]
+    let avoided = plan_queue(same_energy, QueueInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        candidates: [10u64, 11u64],
+        history: [.Some("artist-a")],
+        pins: [],
+        old_queue: [],
+        pin_active_head: false,
+    })
+    assert avoided.queue == [11u64, 10u64]
+
+    let pinned = plan_queue(features, QueueInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .Some(3600.0),
+        candidates: [10u64, 11u64, 12u64],
+        history: [],
+        pins: [0u64],
+        old_queue: [12u64, 10u64, 11u64],
+        pin_active_head: false,
+    })
+    assert pinned.queue[0u64] == 12u64
+    assert pinned.pins == [0u64]
+    assert pinned.notes.find_index { note => note.contains("planned length") } is .Some(_)
+}
+
+test "fresh_pass_order is pure over features history and pass rotation" {
+    let features: Vec<autodj.brain.protocol.TrackFeatures> = [
+        decision_features(10u64, 120.0, .Some(6u8), .Some("artist-a")),
+        decision_features(11u64, 121.0, .Some(6u8), .Some("artist-b")),
+        decision_features(12u64, 122.0, .Some(6u8), .Some("artist-a")),
+    ]
+    let rotated = fresh_pass_order(features, FreshPassInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        pool: [10u64, 11u64, 12u64],
+        history: [],
+        last_played: .None,
+        pass_number: 2u64,
+        pins: [],
+        old_queue: [],
+    })
+    assert rotated.queue == [10u64, 11u64, 12u64]
+    assert rotated.placements.len() == 3u64
+    let fresh = plan_start_fresh_pass(features, FreshPassInput {
+        order_mode: autodj.brain.protocol.OrderMode.EnergyAware,
+        planned_length_seconds: .None,
+        pool: [10u64, 11u64, 12u64],
+        history: [],
+        last_played: .Some(10u64),
+        pass_number: 2u64,
+        pins: [1u64],
+        old_queue: [11u64, 12u64],
+    })
+    assert fresh.queue.len() == 2u64
+    assert fresh.queue[1u64] == 12u64
+    assert fresh.pins == [1u64]
+}
+
 test "key parsing and steps follow the Camelot rings" {
     assert CamelotKey.parse("8A") == .Some(CamelotKey { number: 8u8, minor: true })
     assert CamelotKey.parse("8B") == .Some(CamelotKey { number: 8u8, minor: false })

@@ -4229,3 +4229,177 @@ done"#,
         "audio-error stopped state must continue with the queued head: {stderr}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn brain_energy_aware_replan_updates_queue_and_next_and_rearms_through_transition_policy() {
+    let temp = TempDir::new("brain-replan-rearm");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-replan-rearm",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":102,"bpm":122.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":103,"bpm":123.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+failed=0
+arms=0
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      from=$(printf '%s' "$line" | sed -n 's/.*"from_track_id":\([0-9]*\).*/\1/p')
+      to=$(printf '%s' "$line" | sed -n 's/.*"to_track_id":\([0-9]*\).*/\1/p')
+      if [ "$to" = "102" ]; then
+        printf '{"type":"response","id":%s,"ok":{"status":"fallback","from_track_id":%s,"to_track_id":%s,"reason":"no_usable_plan","message":"no phrase mix fits"}}\n' "$id" "$from" "$to"
+      else
+        printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":%s,"to_track_id":%s,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id" "$from" "$to"
+      fi
+      ;;
+    *'"method":"play"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":%s}}\n' "$id" "$tid"
+      ;;
+    *'"method":"arm"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      arms=$((arms + 1))
+      if printf '%s' "$line" | grep -q '"plan":null'; then
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+      else
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      fi
+      if [ "$arms" -eq 1 ] && [ "$failed" -eq 0 ]; then
+        failed=1
+        printf '%s\n' '{"type":"event","event":"analysis_failed","data":{"track_id":101,"code":"analysis_failed","message":"could not decode audio"}}'
+      fi
+      ;;
+    *'"method":"disarm"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.pool.len() == 4 && snapshot.queue.len() == 4 {
+            assert_eq!(snapshot.queue, vec![100, 101, 102, 103]);
+            assert_eq!(snapshot.order_mode, autodj_protocol::OrderMode::EnergyAware);
+            break;
+        }
+    }
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut replanned = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if let Some(transition) = &snapshot.transition {
+                    if transition.to_track_id == 102
+                        && transition.mode == ArmMode::DefaultFade
+                        && transition.fallback_reason == Some(MixPlanFallbackReason::NoUsablePlan)
+                    {
+                        assert_eq!(snapshot.current_track_id, Some(100));
+                        assert_eq!(snapshot.next_track_id, Some(102));
+                        assert_eq!(snapshot.queue, vec![102, 103]);
+                        assert_eq!(snapshot.order_mode, autodj_protocol::OrderMode::EnergyAware);
+                        let warning = transition.warning.as_deref().expect("replan fallback warning");
+                        assert!(warning.contains("no phrase mix fits"), "warning: {warning}");
+                        assert!(warning.contains("Default fade"), "warning: {warning}");
+                        assert!(snapshot.warnings.iter().any(|diagnostic| {
+                            diagnostic.code == "analysis_failed"
+                                && diagnostic.track_id == Some(101)
+                        }));
+                        assert!(snapshot.warnings.iter().any(|diagnostic| {
+                            diagnostic.code == "transition_fallback"
+                                && diagnostic.track_id == Some(102)
+                        }));
+                        replanned = true;
+                    }
+                }
+            }
+        }
+        if start_ok && replanned {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(2, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    let requests: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("request "))
+        .collect();
+    let initial_plan = requests
+        .iter()
+        .position(|line| {
+            line.contains("\"method\":\"mix_plan\"") && line.contains("\"to_track_id\":101")
+        })
+        .expect("initial pair mix_plan");
+    let disarm = requests
+        .iter()
+        .position(|line| line.contains("\"method\":\"disarm\""))
+        .expect("replan must disarm the stale pair");
+    let replanned_plan = requests
+        .iter()
+        .position(|line| {
+            line.contains("\"method\":\"mix_plan\"") && line.contains("\"to_track_id\":102")
+        })
+        .expect("replan must plan the replacement pair");
+    assert!(initial_plan < disarm, "disarm after initial plan: {stderr}");
+    assert!(disarm < replanned_plan, "disarm before replacement plan: {stderr}");
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|line| line.contains("\"method\":\"disarm\""))
+            .count(),
+        1,
+        "one disarm for the replanned pair: {stderr}"
+    );
+
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "ordering_decision").iter().any(|entry| {
+        entry["data"]["reason"] == "analysis_failed"
+            && entry["data"]["order_mode"] == "energy_aware"
+            && entry["data"]["queue"] == serde_json::json!([102, 103])
+    }));
+    assert!(events_named(&brain_logs, "transition").iter().any(|entry| {
+        entry["data"]["reason"] == "advance_arm"
+            && entry["data"]["to_track_id"] == 102
+            && entry["data"]["mode"] == "default_fade"
+            && entry["data"]["rule"] == "fallback:no_usable_plan"
+            && entry["data"]["fallback_reason"] == "no_usable_plan"
+    }));
+}

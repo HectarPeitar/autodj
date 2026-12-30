@@ -67,6 +67,37 @@ pub struct Ordered {
     pub notes: Vec<str>,
 }
 
+pub struct QueueInput {
+    pub order_mode: autodj.brain.protocol.OrderMode,
+    pub planned_length_seconds: Option<f64>,
+    pub candidates: Vec<u64>,
+    pub history: Vec<Option<str>>,
+    pub pins: Vec<u64>,
+    pub old_queue: Vec<u64>,
+    pub pin_active_head: bool,
+    pub mixing: Mixing = Mixing.Harmonic,
+}
+
+pub struct FreshPassInput {
+    pub order_mode: autodj.brain.protocol.OrderMode,
+    pub planned_length_seconds: Option<f64>,
+    pub pool: Vec<u64>,
+    pub history: Vec<Option<str>>,
+    pub last_played: Option<u64>,
+    pub pass_number: u64,
+    pub pins: Vec<u64>,
+    pub old_queue: Vec<u64>,
+    pub mixing: Mixing = Mixing.Harmonic,
+}
+
+@derive(std.Eq, std.Show)
+pub struct QueueOrder {
+    pub queue: Vec<u64>,
+    pub pins: Vec<u64>,
+    pub placements: Vec<Placement>,
+    pub notes: Vec<str>,
+}
+
 const WEIGHT_ARC: f64 = 1.4
 const WEIGHT_DIRECTION: f64 = 0.8
 const WEIGHT_JUMP: f64 = 0.9
@@ -820,6 +851,513 @@ pub fn energy_aware_with_history(
     }
 
     Ordered { order: order, placements: placements, notes: notes }
+}
+
+pub fn feature_energy(features: [autodj.brain.protocol.TrackFeatures], track_id: u64) -> Option<u8> {
+    let index = features.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => match features[i].energy_rating {
+            .Some(value) => if value >= 1u8 && value <= 10u8 { .Some(value) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+pub fn feature_artist(features: [autodj.brain.protocol.TrackFeatures], track_id: u64) -> Option<str> {
+    let index = features.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => features[i].artist_identity(),
+        .None => .None,
+    }
+}
+
+pub fn artist_history(
+    features: [autodj.brain.protocol.TrackFeatures],
+    played_tracks: [u64],
+    latest: Option<u64>,
+) -> Vec<Option<str>> {
+    let history = std.Vec.new<Option<str>>()
+    for track_id in played_tracks {
+        history.push(feature_artist(features, track_id))
+    }
+    match latest {
+        .Some(id) => {
+            let duplicate = played_tracks.len() > 0u64
+                && played_tracks[played_tracks.len() - 1u64] == id
+            if !duplicate {
+                history.push(feature_artist(features, id))
+            }
+        },
+        .None => (),
+    }
+    history
+}
+
+fn order_candidates(
+    features: [autodj.brain.protocol.TrackFeatures],
+    order_mode: autodj.brain.protocol.OrderMode,
+    planned_length_seconds: Option<f64>,
+    candidates: [u64],
+    history: Vec<Option<str>>,
+    mixing: Mixing,
+) -> QueueOrder {
+    let items = std.Vec.new<Item>()
+    for track_id in candidates {
+        let index = features.find_index { item => item.track_id == track_id }
+        match index {
+            .Some(feature_index) => items.push(Item.from_features(features[feature_index])),
+            .None => items.push(Item.unknown_for(track_id)),
+        }
+    }
+    let queue = std.Vec.new<u64>()
+    let placements = std.Vec.new<Placement>()
+    let notes = std.Vec.new<str>()
+    if order_mode == autodj.brain.protocol.OrderMode.EnergyAware {
+        let ordered = energy_aware_with_history(items, planned_length_seconds, mixing, history)
+        for index in ordered.order {
+            queue.push(candidates[index])
+        }
+        placements = ordered.placements
+        notes = ordered.notes
+    } else {
+        let order = smooth_flow(items, 0u64, mixing)
+        for index in order {
+            queue.push(candidates[index])
+        }
+    }
+    QueueOrder { queue: queue, pins: [], placements: placements, notes: notes }
+}
+
+pub fn plan_queue(features: [autodj.brain.protocol.TrackFeatures], input: QueueInput) -> QueueOrder {
+    let ordered = order_candidates(
+        features,
+        input.order_mode,
+        input.planned_length_seconds,
+        input.candidates,
+        input.history,
+        input.mixing,
+    )
+    let avoid_artists = input.order_mode == autodj.brain.protocol.OrderMode.EnergyAware
+    let (queue, new_pins) = apply_pins_to_order(
+        features,
+        input.pins,
+        input.old_queue,
+        ordered.queue,
+        input.pin_active_head,
+        avoid_artists,
+    )
+    QueueOrder {
+        queue: queue,
+        pins: new_pins,
+        placements: ordered.placements,
+        notes: ordered.notes,
+    }
+}
+
+pub fn fresh_pass_order(
+    features: [autodj.brain.protocol.TrackFeatures],
+    input: FreshPassInput,
+) -> QueueOrder {
+    let planned_length_seconds = input.planned_length_seconds
+    let order_mode = input.order_mode
+    let last_played = input.last_played
+    let pass_number = input.pass_number
+    let base = order_candidates(
+        features,
+        order_mode,
+        planned_length_seconds,
+        input.pool,
+        input.history,
+        input.mixing,
+    )
+    let ordered = base.queue
+    let placements = base.placements
+    let notes = base.notes
+    let count = ordered.len()
+    if count == 0u64 {
+        return QueueOrder { queue: ordered, pins: [], placements: placements, notes: notes }
+    }
+    let offset = if count > 1u64 && pass_number > 1u64 {
+        (pass_number - 1u64) % count
+    } else {
+        0u64
+    }
+    let chosen = rotate_fresh_order(ordered, offset, last_played)
+    let picked = chosen.clone()
+    let safe = artist_adjacency_free(features, chosen)
+    if order_mode == autodj.brain.protocol.OrderMode.EnergyAware && !safe {
+        let attempts = 1u64
+        let found = false
+        while attempts < count && !found {
+            let candidate_offset = (offset + attempts) % count
+            let candidate = rotate_fresh_order(ordered, candidate_offset, last_played)
+            if artist_adjacency_free(features, candidate) {
+                picked = candidate
+                found = true
+            }
+            attempts += 1u64
+        }
+    }
+    QueueOrder { queue: picked, pins: [], placements: placements, notes: notes }
+}
+
+pub fn plan_start_fresh_pass(
+    features: [autodj.brain.protocol.TrackFeatures],
+    input: FreshPassInput,
+) -> QueueOrder {
+    let order_mode = input.order_mode
+    let pins = input.pins.clone()
+    let old_queue = input.old_queue.clone()
+    let last_played = input.last_played
+    let fresh = fresh_pass_order(features, input)
+    let full = fresh.queue
+    let count = full.len()
+    let base = std.Vec.new<u64>()
+    for track_id in full {
+        let skip_current = count > 1u64 && last_played == .Some(track_id)
+        if !skip_current {
+            base.push(track_id)
+        }
+    }
+    let ordered = base.clone()
+    if order_mode == autodj.brain.protocol.OrderMode.EnergyAware {
+        ordered = reorder_artist_safe(features, base)
+    }
+    let avoid_artists = order_mode == autodj.brain.protocol.OrderMode.EnergyAware
+    let (queue, new_pins) = apply_pins_to_order(features, pins, old_queue, ordered, false, avoid_artists)
+    QueueOrder {
+        queue: queue,
+        pins: new_pins,
+        placements: fresh.placements,
+        notes: fresh.notes,
+    }
+}
+
+pub fn plan_playback_fresh_pass(
+    features: [autodj.brain.protocol.TrackFeatures],
+    input: FreshPassInput,
+) -> QueueOrder {
+    let order_mode = input.order_mode
+    let pins = input.pins.clone()
+    let old_queue = input.old_queue.clone()
+    let fresh = fresh_pass_order(features, input)
+    let avoid_artists = order_mode == autodj.brain.protocol.OrderMode.EnergyAware
+    let (queue, new_pins) = apply_pins_to_order(features, pins, old_queue, fresh.queue, false, avoid_artists)
+    QueueOrder {
+        queue: queue,
+        pins: new_pins,
+        placements: fresh.placements,
+        notes: fresh.notes,
+    }
+}
+
+pub fn explain_queue(
+    features: [autodj.brain.protocol.TrackFeatures],
+    order_mode: autodj.brain.protocol.OrderMode,
+    queue: [u64],
+    pins: [u64],
+    preserve_head: bool,
+    raw_placements: [Placement],
+) -> Vec<Placement> {
+    let final = std.Vec.new<Placement>()
+    let position = 0u64
+    while position < queue.len() {
+        let track_id = queue[position]
+        let pinned = (pins.find_index { pin => pin == position }).is_some()
+        let preserved_next = preserve_head && position == 0u64
+        let raw_index = raw_placements.find_index { placement => placement.track_id == track_id }
+        let notes = std.Vec.new<str>()
+        let phase: str = if order_mode == autodj.brain.protocol.OrderMode.EnergyAware { "fallback" } else { "smooth_flow" }
+        let target_energy: f64 = 0.0
+        let energy_rating = feature_energy(features, track_id)
+        let score: f64 = 0.0
+        let terms = std.Vec.new<ScoreTerm>()
+        match raw_index {
+            .Some(i) => {
+                let base = raw_placements[i].clone()
+                for note in move base.notes {
+                    notes.push(move note)
+                }
+                phase = base.phase
+                target_energy = base.target_energy
+                energy_rating = base.energy_rating
+                score = base.score
+                terms = base.terms
+            },
+            .None => {
+                if order_mode == autodj.brain.protocol.OrderMode.EnergyAware {
+                    notes.push("energy aware placement was not scored; fallback")
+                } else {
+                    notes.push("smooth flow baseline")
+                }
+            },
+        }
+        if pinned {
+            notes.push("placed by Pin")
+        } else if preserved_next {
+            notes.push("next track preserved")
+        }
+        if position > 0u64 {
+            let previous_id = queue[position - 1u64]
+            match (feature_energy(features, previous_id), feature_energy(features, track_id)) {
+                (.Some(previous), .Some(current)) => {
+                    if is_large_energy_jump(previous, current) {
+                        let already_noted = (notes.find_index { note => note.contains("large energy jump") }).is_some()
+                        if !already_noted {
+                            notes.push("large energy jump ${previous} -> ${current} accepted in final Queue")
+                        }
+                    }
+                },
+                _ => (),
+            }
+            if order_mode == autodj.brain.protocol.OrderMode.EnergyAware {
+                let previous_artist = feature_artist(features, previous_id)
+                let current_artist = feature_artist(features, track_id)
+                if autodj.brain.protocol.artist_names_match(previous_artist, current_artist) {
+                    let previous_position = position - 1u64
+                    let previous_pinned = (pins.find_index { pin => pin == previous_position }).is_some()
+                    let has_same_artist_note = (notes.find_index { note => note.contains("same artist") }).is_some()
+                    let constrained_by_pins = pins.len() > 0u64
+                    if pinned || previous_pinned || constrained_by_pins {
+                        let has_pin_note = (notes.find_index { note => note.contains("same artist") && note.contains("Pin") }).is_some()
+                        if !has_pin_note {
+                            notes.push("same artist repeat forced by Pin")
+                        }
+                    } else if !has_same_artist_note {
+                        match current_artist {
+                            .Some(name) => notes.push("same artist repeat forced: artist ${name} has no other artist available"),
+                            .None => (),
+                        }
+                    }
+                }
+            }
+        }
+        final.push(Placement {
+            track_id: track_id,
+            position: position,
+            phase: phase,
+            target_energy: target_energy,
+            energy_rating: energy_rating,
+            score: score,
+            terms: terms,
+            notes: notes,
+        })
+        position += 1u64
+    }
+    final
+}
+
+fn rotate_fresh_order(ordered: [u64], offset: u64, last_played: Option<u64>) -> Vec<u64> {
+    let count = ordered.len()
+    let rotated = std.Vec.new<u64>()
+    let k = 0u64
+    while k < count {
+        rotated.push(ordered[(offset + k) % count])
+        k += 1u64
+    }
+    if count > 1u64 {
+        match last_played {
+            .Some(last) => {
+                if rotated[0u64] == last {
+                    let moved = rotated[0u64]
+                    std.Vec.drop_front(mut rotated, 1u64)
+                    rotated.push(moved)
+                }
+            },
+            .None => (),
+        }
+    }
+    rotated
+}
+
+fn artist_adjacency_free(features: [autodj.brain.protocol.TrackFeatures], ids: [u64]) -> bool {
+    let position = 1u64
+    while position < ids.len() {
+        let previous = feature_artist(features, ids[position - 1u64])
+        let current = feature_artist(features, ids[position])
+        if autodj.brain.protocol.artist_names_match(previous, current) {
+            return false
+        }
+        position += 1u64
+    }
+    true
+}
+
+fn reorder_artist_safe(features: [autodj.brain.protocol.TrackFeatures], ids: [u64]) -> Vec<u64> {
+    let remaining = std.Vec.new<u64>()
+    for id in ids {
+        remaining.push(id)
+    }
+    let out = std.Vec.new<u64>()
+    let last_artist: Option<str> = .None
+    while remaining.len() > 0u64 {
+        let picked = 0u64
+        match last_artist.clone() {
+            .Some(_) => {
+                let scan = 0u64
+                let found = false
+                while scan < remaining.len() && !found {
+                    let candidate_artist = feature_artist(features, remaining[scan])
+                    if !autodj.brain.protocol.artist_names_match(last_artist, candidate_artist) {
+                        picked = scan
+                        found = true
+                    }
+                    scan += 1u64
+                }
+            },
+            .None => (),
+        }
+        let removed: Option<u64> = std.Vec.try_remove(mut remaining, picked)
+        match removed {
+            .Some(id) => {
+                last_artist = feature_artist(features, id)
+                out.push(id)
+            },
+            .None => break,
+        }
+    }
+    out
+}
+
+fn add_pin_sorted(pins: Vec<u64>, pin: u64) -> Vec<u64> {
+    let out = std.Vec.new<u64>()
+    if (pins.find_index { item => item == pin }).is_some() {
+        for existing in pins {
+            out.push(existing)
+        }
+        return out
+    }
+    let inserted = false
+    for existing in pins {
+        if !inserted && existing > pin {
+            out.push(pin)
+            inserted = true
+        }
+        out.push(existing)
+    }
+    if !inserted {
+        out.push(pin)
+    }
+    out
+}
+
+priv fn apply_pins_to_order(
+    features: [autodj.brain.protocol.TrackFeatures],
+    pins: Vec<u64>,
+    old_queue: Vec<u64>,
+    ordered: Vec<u64>,
+    pin_active_head: bool,
+    avoid_artist_adjacency: bool,
+) -> (Vec<u64>, Vec<u64>) {
+    let pinned_ids = std.Vec.new<u64>()
+    let pinned_positions = std.Vec.new<u64>()
+    let pinned_explicit = std.Vec.new<bool>()
+    let i = 0u64
+    while i < old_queue.len() {
+        let explicit = (pins.find_index { item => item == i }).is_some()
+        let implicit = pin_active_head && i == 0u64
+        if explicit || implicit {
+            let id = old_queue[i]
+            let still_present = (ordered.find_index { item => item == id }).is_some()
+            let already = (pinned_ids.find_index { item => item == id }).is_some()
+            if still_present && !already {
+                pinned_ids.push(id)
+                pinned_positions.push(i)
+                pinned_explicit.push(explicit)
+            }
+        }
+        i += 1u64
+    }
+    let remaining = std.Vec.new<u64>()
+    for id in ordered {
+        if (pinned_ids.find_index { item => item == id }).is_none() {
+            remaining.push(id)
+        }
+    }
+    let total = remaining.len() + pinned_ids.len()
+    if total == 0u64 {
+        return (std.Vec.new<u64>(), std.Vec.new<u64>())
+    }
+    let slots = std.Vec.new<Option<u64>>()
+    let s_i = 0u64
+    while s_i < total {
+        slots.push(.None)
+        s_i += 1u64
+    }
+    let new_pins = std.Vec.new<u64>()
+    let p = 0u64
+    while p < pinned_ids.len() {
+        let target = std.num.min(pinned_positions[p], total - 1u64)
+        let slot = target
+        let offset = 0u64
+        while offset < total {
+            let candidate = (target + offset) % total
+            if slots[candidate] is .None {
+                slot = candidate
+                break
+            }
+            offset += 1u64
+        }
+        slots[slot] = .Some(pinned_ids[p])
+        if pinned_explicit[p] {
+            new_pins = add_pin_sorted(new_pins, slot)
+        }
+        p += 1u64
+    }
+    let fill = 0u64
+    while fill < total {
+        if slots[fill] is .None && remaining.len() > 0u64 {
+            let prev_artist: Option<str> = if fill > 0u64 {
+                match slots[fill - 1u64] {
+                    .Some(id) => feature_artist(features, id),
+                    .None => .None,
+                }
+            } else {
+                .None
+            }
+            let next_artist: Option<str> = if fill + 1u64 < total {
+                match slots[fill + 1u64] {
+                    .Some(id) => feature_artist(features, id),
+                    .None => .None,
+                }
+            } else {
+                .None
+            }
+            let first_artist = feature_artist(features, remaining[0u64])
+            let first_conflict = autodj.brain.protocol.artist_names_match(prev_artist, first_artist)
+                || autodj.brain.protocol.artist_names_match(next_artist, first_artist)
+            let picked = 0u64
+            if first_conflict && avoid_artist_adjacency {
+                let scan = 1u64
+                let found = false
+                while scan < remaining.len() && !found {
+                    let candidate_artist = feature_artist(features, remaining[scan])
+                    let conflict = autodj.brain.protocol.artist_names_match(prev_artist, candidate_artist)
+                        || autodj.brain.protocol.artist_names_match(next_artist, candidate_artist)
+                    if !conflict {
+                        picked = scan
+                        found = true
+                    }
+                    scan += 1u64
+                }
+            }
+            let removed_remaining: Option<u64> = std.Vec.try_remove(mut remaining, picked)
+            match removed_remaining {
+                .Some(id) => slots[fill] = .Some(id),
+                .None => (),
+            }
+        }
+        fill += 1u64
+    }
+    let queue = std.Vec.new<u64>()
+    for slot in slots {
+        match slot {
+            .Some(id) => queue.push(id),
+            .None => (),
+        }
+    }
+    (queue, new_pins)
 }
 
 pub fn smooth_flow(items: [Item], fixed: u64, mixing: Mixing) -> Vec<u64> {
