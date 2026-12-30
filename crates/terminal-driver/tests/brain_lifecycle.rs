@@ -10,9 +10,12 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use autodj_protocol::{Handshake, Message, PROTOCOL_VERSION, SESSION_SNAPSHOT_EVENT, STOP_METHOD};
+use autodj_protocol::{
+    Handshake, Message, OPEN_POOL_METHOD, PROTOCOL_VERSION, SESSION_SNAPSHOT_EVENT,
+    STOP_METHOD, SessionSnapshot,
+};
 
-use common::{TempDir, driver_command};
+use common::{TempDir, driver_command, write_fixture_wav};
 
 fn brain_binary() -> &'static PathBuf {
     static BRAIN: OnceLock<PathBuf> = OnceLock::new();
@@ -576,4 +579,249 @@ printf '{"type":"response","id":%s,"ok":{}}\n' "$id""#,
     }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_imports_paths_analyses_tracks_and_updates_snapshots() {
+    let temp = TempDir::new("brain-import-flow");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-import-flow",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"import"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":100},{"track_id":101}],"errors":[{"path":"/music/missing.wav","code":"not_found","message":"path does not exist"}]}}\n' "$id"
+      ;;
+    *'"method":"analyse"'*)
+      printf '{"type":"response","id":%s,"ok":{"queued":[100,101]}}\n' "$id"
+      printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":100,"progress":0.5}}'
+      printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8B","energy_rating":6,"energy_score":0.55,"energy_curve":[],"duration":40.0,"sound_start":0.0,"sound_end":40.0,"beat_grid":{"markers":[],"beats_per_bar":4.0,"start":null},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+      printf '%s\n' '{"type":"event","event":"analysis_progress","data":{"track_id":101,"progress":0.25}}'
+      printf '%s\n' '{"type":"event","event":"analysis_failed","data":{"track_id":101,"code":"analysis_failed","message":"could not decode audio"}}'
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    brain.send(&Message::request(
+        1,
+        OPEN_POOL_METHOD,
+        serde_json::json!({"paths": ["/music/set", "/music/missing.wav"]}),
+    ));
+
+    let mut saw_import_start = false;
+    let mut saw_import_errors = false;
+    let mut saw_progress = false;
+    let mut saw_open_pool_ok = false;
+    let final_snapshot: SessionSnapshot = loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "open_pool error: {response:?}");
+                assert_eq!(response.ok, Some(serde_json::json!({})));
+                saw_open_pool_ok = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
+                    .expect("snapshot payload");
+                if let Some(progress) = snapshot.import_progress.as_ref() {
+                    if progress.completed_paths == 0 && progress.total_paths == 2 {
+                        saw_import_start = true;
+                    }
+                }
+                if snapshot
+                    .errors
+                    .iter()
+                    .any(|error| error.path.as_deref() == Some("/music/missing.wav") && error.code == "not_found")
+                {
+                    saw_import_errors = true;
+                }
+                if snapshot.analysis_progress.iter().any(|progress| {
+                    progress.track_id == 100 && (progress.progress - 0.5).abs() < 1e-9
+                }) {
+                    saw_progress = true;
+                }
+                if snapshot.pool == [100]
+                    && snapshot.track_features.len() == 1
+                    && snapshot.track_features[0].track_id == 100
+                    && snapshot.analysis_progress.is_empty()
+                    && snapshot.warnings.len() == 1
+                {
+                    assert_eq!(snapshot.warnings[0].code, "analysis_failed");
+                    assert_eq!(snapshot.warnings[0].message, "could not decode audio");
+                    assert_eq!(snapshot.warnings[0].track_id, Some(101));
+                    break snapshot;
+                }
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    };
+    brain.send(&Message::request(2, STOP_METHOD, serde_json::json!({})));
+    match brain.read_message() {
+        Message::Response(response) => {
+            assert_eq!(response.id, 2);
+            assert!(response.error.is_none());
+        }
+        other => panic!("expected stop response, got {other:?}"),
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(saw_import_start, "missing initial import progress snapshot");
+    assert!(saw_import_errors, "missing per-path import error snapshot");
+    assert!(saw_progress, "missing analysis progress snapshot");
+    assert!(saw_open_pool_ok, "missing open_pool response");
+    assert_eq!(
+        final_snapshot.import_progress,
+        Some(autodj_protocol::ImportProgress {
+            completed_paths: 2,
+            total_paths: 2,
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_surfaces_engine_import_and_analysis_request_errors_in_snapshots() {
+    let temp = TempDir::new("brain-request-errors");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-request-errors",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"import"'*)
+      if printf '%s' "$line" | grep -q 'fail-import'; then
+        printf '{"type":"response","id":%s,"error":{"code":"import_failed","message":"failed to write Library"}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":200}],"errors":[]}}\n' "$id"
+      fi
+      ;;
+    *'"method":"analyse"'*)
+      printf '{"type":"response","id":%s,"error":{"code":"library_failed","message":"failed to read Library"}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+
+    brain.send(&Message::request(
+        1,
+        OPEN_POOL_METHOD,
+        serde_json::json!({"paths": ["/music/fail-import"]}),
+    ));
+    let mut import_failed_response = false;
+    let mut import_error_snapshot = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                let error = response.error.expect("import error response");
+                assert_eq!(error.code, "import_failed");
+                import_failed_response = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
+                    .expect("snapshot payload");
+                if snapshot
+                    .errors
+                    .iter()
+                    .any(|error| error.code == "import_failed" && error.message == "failed to write Library")
+                {
+                    import_error_snapshot = true;
+                }
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+        if import_failed_response && import_error_snapshot {
+            break;
+        }
+    }
+
+    brain.send(&Message::request(
+        2,
+        OPEN_POOL_METHOD,
+        serde_json::json!({"paths": ["/music/good.wav"]}),
+    ));
+    let mut open_pool_ok_again = false;
+    loop {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 2);
+                assert!(response.error.is_none());
+                open_pool_ok_again = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot = serde_json::from_value(event.data)
+                    .expect("snapshot payload");
+                if snapshot
+                    .errors
+                    .iter()
+                    .any(|error| error.code == "library_failed" && error.message == "failed to read Library")
+                {
+                    break;
+                }
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+    assert!(open_pool_ok_again, "second open_pool response");
+    brain.send(&Message::request(3, STOP_METHOD, serde_json::json!({})));
+    match brain.read_message() {
+        Message::Response(response) => assert_eq!(response.id, 3),
+        other => panic!("expected stop response, got {other:?}"),
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+}
+
+#[test]
+fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() {
+    let temp = TempDir::new("brain-client-import");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let wav = root.join("good.wav");
+    write_fixture_wav(&wav, 2);
+    let missing = root.join("missing.wav");
+    let script = format!(
+        "open_pool {} {}\nwait 5000\nstop\n",
+        wav.display(),
+        missing.display()
+    );
+    let output = run_brain_client(root, &library, &script, brain_binary(), None);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "brain client failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("Response open_pool ok"), "stdout: {stdout}");
+    assert!(stdout.contains("\"track_features\":[{"), "stdout: {stdout}");
+    assert!(stdout.contains("\"analysis_progress\":[{"), "stdout: {stdout}");
+    assert!(stdout.contains("\"pool\":["), "stdout: {stdout}");
+    assert!(
+        stdout.contains(&missing.to_string_lossy().to_string())
+            && stdout.contains("not_found"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
 }

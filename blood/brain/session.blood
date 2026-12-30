@@ -1,22 +1,36 @@
 /// The Session state owned by the Brain event loop.
 namespace autodj.brain
 
-@derive(std.Eq, std.Show, Copy)
+@derive(std.Eq)
 pub struct Session {
     pub order_mode: protocol.OrderMode,
+    pub pool: Vec<u64>,
+    pub track_features: Vec<protocol.TrackFeatures>,
+    pub import_progress: Option<protocol.ImportProgress>,
+    pub analysis_progress: Vec<protocol.AnalysisProgress>,
+    pub warnings: Vec<protocol.Diagnostic>,
+    pub errors: Vec<protocol.Diagnostic>,
 }
 
 pub fn Session.new() -> Session {
     // Smooth flow is the interim default until Energy aware arrives in Phase 3.
-    Session { order_mode: .SmoothFlow }
+    Session {
+        order_mode: .SmoothFlow,
+        pool: [],
+        track_features: [],
+        import_progress: .None,
+        analysis_progress: [],
+        warnings: [],
+        errors: [],
+    }
 }
 
 pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
     protocol.SessionSnapshot {
-        pool: [],
+        pool: s.pool.clone(),
         queue: [],
         pins: [],
-        track_features: [],
+        track_features: s.track_features.clone(),
         current_track_id: .None,
         next_track_id: .None,
         playback_state: protocol.TransportState.Stopped,
@@ -24,9 +38,107 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         planned_length_seconds: .None,
         preload_lock: protocol.PreloadLock { active: false, track_id: .None },
         transition: .None,
-        import_progress: .None,
-        analysis_progress: [],
-        warnings: [],
-        errors: [],
+        import_progress: s.import_progress,
+        analysis_progress: s.analysis_progress.clone(),
+        warnings: s.warnings.clone(),
+        errors: s.errors.clone(),
     }
+}
+
+pub fn Session.begin_import(mut s: Session, total_paths: u64) -> () {
+    s.import_progress = .Some(protocol.ImportProgress {
+        completed_paths: 0u64,
+        total_paths: total_paths,
+    })
+}
+
+pub fn Session.finish_import(mut s: Session, total_paths: u64) -> () {
+    s.import_progress = .Some(protocol.ImportProgress {
+        completed_paths: total_paths,
+        total_paths: total_paths,
+    })
+}
+
+pub fn Session.record_import_errors(mut s: Session, errors: Vec<protocol.ImportError>) -> () {
+    for error in errors {
+        s.errors.push(protocol.Diagnostic {
+            code: error.code.clone(),
+            message: error.message.clone(),
+            track_id: .None,
+            path: .Some(error.path.clone()),
+        })
+    }
+}
+
+pub fn Session.record_error(mut s: Session, code: str, message: str) -> () {
+    s.errors.push(protocol.Diagnostic {
+        code: code.clone(),
+        message: message.clone(),
+        track_id: .None,
+        path: .None,
+    })
+}
+
+pub fn Session.record_analysis_progress(
+    mut s: Session,
+    progress: protocol.AnalysisProgress,
+) -> () {
+    let index = s.analysis_progress.find_index { item => item.track_id == progress.track_id }
+    if index is .Some(i) {
+        s.analysis_progress[i] = progress
+    } else {
+        s.analysis_progress.push(progress)
+    }
+}
+
+fn Session.clear_analysis_progress(mut s: Session, track_id: u64) -> () {
+    let kept = std.Vec.new<protocol.AnalysisProgress>()
+    for progress in move std.mem.take(mut s.analysis_progress) {
+        if progress.track_id != track_id {
+            kept.push(progress)
+        }
+    }
+    s.analysis_progress = kept
+}
+
+fn Session.remove_track(mut s: Session, track_id: u64) -> () {
+    let kept_pool = std.Vec.new<u64>()
+    for id in move std.mem.take(mut s.pool) {
+        if id != track_id {
+            kept_pool.push(id)
+        }
+    }
+    s.pool = kept_pool
+
+    let kept_features = std.Vec.new<protocol.TrackFeatures>()
+    for features in move std.mem.take(mut s.track_features) {
+        if features.track_id != track_id {
+            kept_features.push(move features)
+        }
+    }
+    s.track_features = kept_features
+}
+
+pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> () {
+    let track_id = features.track_id
+    s.clear_analysis_progress(track_id)
+    let index = s.track_features.find_index { item => item.track_id == track_id }
+    if index is .Some(i) {
+        s.track_features[i] = move features
+    } else {
+        s.pool.push(track_id)
+        s.track_features.push(move features)
+    }
+}
+
+pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) -> () {
+    let track_id = failure.track_id
+    s.clear_analysis_progress(track_id)
+    s.remove_track(track_id)
+    s.warnings.push(protocol.Diagnostic {
+        code: failure.code.clone(),
+        message: failure.message.clone(),
+        track_id: .Some(track_id),
+        path: .None,
+    })
 }

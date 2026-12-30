@@ -4,9 +4,25 @@ namespace autodj.brain
 const TICK_NS: u64 = 10_000_000u64
 
 @derive(std.Eq, std.Show, std.Copy)
+enum PendingKind {
+    Import,
+    Analyse,
+    Stop,
+}
+
+@derive(std.Eq, std.Show, std.Copy)
 struct PendingRequest {
     engine_id: u64,
-    ui_id: u64,
+    ui_id: Option<u64>,
+    kind: PendingKind,
+    total_paths: u64,
+}
+
+@derive(std.Eq, std.Show, std.Copy)
+enum Outcome {
+    Continue,
+    ExitOk,
+    ExitError,
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock } {
@@ -57,23 +73,12 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
     }
 
     let session = Session.new()
-    let snapshot = Session.snapshot(session)
-    let snapshot_value = try { std.json.Value.parse(std.json.encode(snapshot))? } catch {
-        std.json.Bad { .. } => {
-            log("failed to encode the initial Session snapshot")
-            std.json.Value.Null
-        },
-    }
-    let initial_event = protocol.Message.Event {
-        event: protocol.SESSION_SNAPSHOT_EVENT,
-        data: snapshot_value,
-    }
-    if !send_ui(initial_event) {
+    if !send_snapshot(session) {
         close_engine(engine)
         return 0
     }
 
-    let pending: Option<PendingRequest> = .None
+    let pending: Vec<PendingRequest> = []
     let next_engine_id = 1u64
     let running = true
     let exit_code = 0u8
@@ -92,31 +97,59 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                     },
                 }
                 if parsed is .Some(message) {
-                    match message {
+                    match move message {
                         .Response { id, ok, error } => {
-                            match pending {
-                                .Some(request) if request.engine_id == id => {
-                                    let succeeded = error.is_none()
-                                    let response = protocol.Message.Response {
-                                        id: request.ui_id,
-                                        ok: ok,
-                                        error: error,
-                                    }
-                                    pending = .None
-                                    let sent = send_ui(response)
-                                    if !sent || succeeded {
+                            let index = pending.find_index { request => request.engine_id == id }
+                            let removed: Option<PendingRequest> = if index is .Some(i) {
+                                try {
+                                    .Some(std.Vec.remove_copy(mut pending, i)?)
+                                } catch {
+                                    std.NotFound { .. } => .None,
+                                }
+                            } else {
+                                .None
+                            }
+                            if removed is .Some(request) {
+                                let outcome = handle_engine_response(
+                                    mut engine,
+                                    mut session,
+                                    mut pending,
+                                    mut next_engine_id,
+                                    request,
+                                    move ok,
+                                    move error,
+                                )
+                                match outcome {
+                                    .Continue => (),
+                                    .ExitOk => {
                                         exit_code = 0u8
                                         running = false
-                                    }
+                                    },
+                                    .ExitError => {
+                                        exit_code = 1u8
+                                        running = false
+                                    },
+                                }
+                            } else {
+                                log("unexpected engine response id $id: offending line \"${line}\"")
+                                exit_code = 1u8
+                                running = false
+                            }
+                        },
+                        .Event { event, data } => {
+                            let outcome = handle_engine_event(mut session, event, data, line)
+                            match outcome {
+                                .Continue => (),
+                                .ExitOk => {
+                                    exit_code = 0u8
+                                    running = false
                                 },
-                                _ => {
-                                    log("unexpected engine response id $id: offending line \"${line}\"")
+                                .ExitError => {
                                     exit_code = 1u8
                                     running = false
                                 },
                             }
                         },
-                        .Event { .. } => (),
                         _ => {
                             log("unexpected message from engine: offending line \"${line}\"")
                             exit_code = 1u8
@@ -161,17 +194,48 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                         },
                     }
                     if parsed is .Some(message) {
-                        match message {
-                            .Request { id, method, .. } => {
-                                if method == protocol.STOP_METHOD {
-                                    match pending {
-                                        .Some(_) => {
+                        match move message {
+                            .Request { id, method, params } => {
+                                if method == protocol.OPEN_POOL_METHOD {
+                                    let open_pool: Option<protocol.OpenPoolRequest> = try {
+                                        .Some(decode_params<protocol.OpenPoolRequest>(params)?)
+                                    } catch {
+                                        std.json.Bad { .. } => .None,
+                                    }
+                                    match move open_pool {
+                                        .Some(request) => {
+                                            let total_paths = request.paths.len()
+                                            session.begin_import(total_paths)
+                                            let engine_id = next_engine_id
+                                            next_engine_id += 1u64
+                                            let engine_request = protocol.Message.Request {
+                                                id: engine_id,
+                                                method: protocol.IMPORT_METHOD,
+                                                params: encode_params(protocol.ImportRequest { paths: request.paths }),
+                                            }
+                                            if send_engine(mut engine, engine_request) {
+                                                pending.push(PendingRequest {
+                                                    engine_id: engine_id,
+                                                    ui_id: .Some(id),
+                                                    kind: .Import,
+                                                    total_paths: total_paths,
+                                                })
+                                                if !send_snapshot(session) {
+                                                    exit_code = 0u8
+                                                    running = false
+                                                }
+                                            } else {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                        .None => {
                                             let error = protocol.Message.Response {
                                                 id: id,
                                                 ok: .Unchanged,
                                                 error: .Some(protocol.ResponseError {
-                                                    code: "busy",
-                                                    message: "a request is already in flight",
+                                                    code: "invalid_request",
+                                                    message: "invalid open_pool params",
                                                 }),
                                             }
                                             if !send_ui(error) {
@@ -179,24 +243,25 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                 running = false
                                             }
                                         },
-                                        .None => {
-                                            let engine_id = next_engine_id
-                                            next_engine_id += 1u64
-                                            let request = protocol.Message.Request {
-                                                id: engine_id,
-                                                method: protocol.STOP_METHOD,
-                                                params: std.json.object().finish(),
-                                            }
-                                            if send_engine(mut engine, request) {
-                                                pending = .Some(PendingRequest {
-                                                    engine_id: engine_id,
-                                                    ui_id: id,
-                                                })
-                                            } else {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
+                                    }
+                                } else if method == protocol.STOP_METHOD {
+                                    let engine_id = next_engine_id
+                                    next_engine_id += 1u64
+                                    let request = protocol.Message.Request {
+                                        id: engine_id,
+                                        method: protocol.STOP_METHOD,
+                                        params: std.json.object().finish(),
+                                    }
+                                    if send_engine(mut engine, request) {
+                                        pending.push(PendingRequest {
+                                            engine_id: engine_id,
+                                            ui_id: .Some(id),
+                                            kind: .Stop,
+                                            total_paths: 0u64,
+                                        })
+                                    } else {
+                                        exit_code = 0u8
+                                        running = false
                                     }
                                 } else {
                                     let error = protocol.Message.Response {
@@ -243,4 +308,232 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
 
     close_engine(engine)
     exit_code
+}
+
+fn handle_engine_response(
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+) -> Outcome needs { std.sys.Stdio } {
+    match request.kind {
+        .Import => {
+            if error is .Some(err) {
+                session.finish_import(request.total_paths)
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    let response = protocol.Message.Response {
+                        id: ui_id,
+                        ok: .Unchanged,
+                        error: .Some(protocol.ResponseError {
+                            code: err.code.clone(),
+                            message: err.message.clone(),
+                        }),
+                    }
+                    if !send_ui(response) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                let payload: Option<std.json.Value> = match move ok {
+                    .Set { value } => .Some(value),
+                    .Clear => .Some(std.json.Value.Null),
+                    .Unchanged => .None,
+                }
+                let decoded: Option<protocol.ImportResponse> = match payload {
+                    .Some(value) => try {
+                        .Some(decode_params<protocol.ImportResponse>(value)?)
+                    } catch {
+                        std.json.Bad { .. } => .None,
+                    },
+                    .None => .None,
+                }
+                match move decoded {
+                    .Some(import_response) => {
+                        session.record_import_errors(import_response.errors)
+                        session.finish_import(request.total_paths)
+                        if request.ui_id is .Some(ui_id) {
+                            let response = protocol.Message.Response {
+                                id: ui_id,
+                                ok: .Set { value: std.json.object().finish() },
+                                error: .None,
+                            }
+                            if !send_ui(response) {
+                                return .ExitOk
+                            }
+                        }
+                        if !send_snapshot(session) {
+                            return .ExitOk
+                        }
+                        let track_ids = std.Vec.new<u64>()
+                        for track in import_response.tracks {
+                            track_ids.push(track.track_id)
+                        }
+                        if track_ids.len() > 0u64 {
+                            let engine_id = next_engine_id
+                            next_engine_id += 1u64
+                            let analyse = protocol.Message.Request {
+                                id: engine_id,
+                                method: protocol.ANALYSE_METHOD,
+                                params: encode_params(protocol.AnalyseRequest { track_ids: track_ids }),
+                            }
+                            if send_engine(mut engine, analyse) {
+                                pending.push(PendingRequest {
+                                    engine_id: engine_id,
+                                    ui_id: .None,
+                                    kind: .Analyse,
+                                    total_paths: 0u64,
+                                })
+                                .Continue
+                            } else {
+                                .ExitOk
+                            }
+                        } else {
+                            .Continue
+                        }
+                    },
+                    .None => {
+                        session.finish_import(request.total_paths)
+                        session.record_error("invalid_response", "engine import response could not be decoded")
+                        if request.ui_id is .Some(ui_id) {
+                            let response = protocol.Message.Response {
+                                id: ui_id,
+                                ok: .Unchanged,
+                                error: .Some(protocol.ResponseError {
+                                    code: "invalid_response",
+                                    message: "engine import response could not be decoded",
+                                }),
+                            }
+                            if !send_ui(response) {
+                                return .ExitOk
+                            }
+                        }
+                        if send_snapshot(session) { .Continue } else { .ExitOk }
+                    },
+                }
+            }
+        },
+        .Analyse => {
+            if error is .Some(err) {
+                session.record_error(err.code, err.message)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            } else {
+                .Continue
+            }
+        },
+        .Stop => {
+            let succeeded = error.is_none()
+            if error is .Some(err) {
+                session.record_error(err.code, err.message)
+            }
+            let sent = true
+            if request.ui_id is .Some(ui_id) {
+                let response = protocol.Message.Response {
+                    id: ui_id,
+                    ok: ok,
+                    error: error,
+                }
+                sent = send_ui(response)
+            }
+            if !sent {
+                return .ExitOk
+            }
+            if succeeded {
+                .ExitOk
+            } else if send_snapshot(session) {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+fn handle_engine_event(
+    mut session: Session,
+    event: str,
+    data: std.json.Value,
+    line: str,
+) -> Outcome needs { std.sys.Stdio } {
+    if event == protocol.ANALYSIS_PROGRESS_EVENT {
+        let decoded: Option<protocol.AnalysisProgress> = try {
+            .Some(decode_params<protocol.AnalysisProgress>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(progress) => {
+                session.record_analysis_progress(progress)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            },
+            .None => {
+                log("malformed analysis_progress event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.ANALYSIS_FINISHED_EVENT {
+        let decoded: Option<protocol.TrackFeatures> = try {
+            .Some(decode_params<protocol.TrackFeatures>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(features) => {
+                session.finish_analysis(features)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            },
+            .None => {
+                log("malformed analysis_finished event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else if event == protocol.ANALYSIS_FAILED_EVENT {
+        let decoded: Option<protocol.AnalysisFailure> = try {
+            .Some(decode_params<protocol.AnalysisFailure>(data)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        match move decoded {
+            .Some(failure) => {
+                session.fail_analysis(failure)
+                if send_snapshot(session) { .Continue } else { .ExitOk }
+            },
+            .None => {
+                log("malformed analysis_failed event: offending line \"${line}\"")
+                .ExitError
+            },
+        }
+    } else {
+        .Continue
+    }
+}
+
+fn decode_params<T: std.Json>(params: std.json.Value) -> T fails { std.json.Bad } {
+    std.json.decode<T>(std.json.encode(params))?
+}
+
+fn encode_params<T: std.Json>(value: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(value)) ?? std.json.Value.Null
+}
+
+fn send_snapshot(s: Session) -> bool needs { std.sys.Stdio } {
+    let snapshot = Session.snapshot(s)
+    let encoded = std.json.encode(snapshot)
+    let value = try {
+        std.json.Value.parse(encoded)?
+    } catch {
+        std.json.Bad { .. } => {
+            log("failed to encode the Session snapshot")
+            return false
+        },
+    }
+    let event = protocol.Message.Event {
+        event: protocol.SESSION_SNAPSHOT_EVENT,
+        data: value,
+    }
+    send_ui(event)
 }

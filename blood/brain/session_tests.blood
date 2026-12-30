@@ -29,3 +29,88 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"transition\":null")
     assert encoded.contains("\"import_progress\":null")
 }
+
+priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
+    protocol.TrackFeatures {
+        track_id: track_id,
+        bpm: 120.0,
+        key: "8B",
+        energy_rating: .Some(6u8),
+        energy_score: .Some(0.55),
+        energy_curve: [],
+        duration: 180.0,
+        sound_start: 0.0,
+        sound_end: 180.0,
+        beat_grid: protocol.BeatGridFeatures { start: .None },
+        phrases: [],
+        markers: [],
+        mix_in: 0.0,
+        mix_points: [],
+    }
+}
+
+test "Pool import reports progress and surfaces per-path errors" {
+    let session = Session.new()
+    session.begin_import(3u64)
+    assert Session.snapshot(session).import_progress == .Some(protocol.ImportProgress {
+        completed_paths: 0u64,
+        total_paths: 3u64,
+    })
+    let errors: Vec<protocol.ImportError> = [
+        protocol.ImportError {
+            path: "/music/missing.wav",
+            code: "not_found",
+            message: "path does not exist",
+        },
+    ]
+    session.record_import_errors(errors)
+    session.finish_import(3u64)
+    let snapshot = Session.snapshot(session)
+    assert snapshot.import_progress == .Some(protocol.ImportProgress {
+        completed_paths: 3u64,
+        total_paths: 3u64,
+    })
+    assert snapshot.errors.len() == 1u64
+    assert snapshot.errors[0u64].code == "not_found"
+    assert snapshot.errors[0u64].message == "path does not exist"
+    assert snapshot.errors[0u64].path == .Some("/music/missing.wav")
+    assert snapshot.errors[0u64].track_id is .None
+}
+
+test "analysis progress updates and finished tracks join the Pool and feature cache" {
+    let session = Session.new()
+    session.record_analysis_progress(protocol.AnalysisProgress { track_id: 10u64, progress: 0.25 })
+    session.record_analysis_progress(protocol.AnalysisProgress { track_id: 10u64, progress: 0.75 })
+    let in_progress = Session.snapshot(session)
+    assert in_progress.analysis_progress.len() == 1u64
+    assert in_progress.analysis_progress[0u64].progress == 0.75
+    assert in_progress.pool.len() == 0u64
+    assert in_progress.track_features.len() == 0u64
+
+    session.finish_analysis(sample_features(10u64))
+    let finished = Session.snapshot(session)
+    assert finished.analysis_progress.len() == 0u64
+    assert finished.pool == [10u64]
+    assert finished.track_features.len() == 1u64
+    assert finished.track_features[0u64].track_id == 10u64
+}
+
+test "failed analysis excludes the track from the Pool and adds a warning" {
+    let session = Session.new()
+    session.finish_analysis(sample_features(10u64))
+    session.record_analysis_progress(protocol.AnalysisProgress { track_id: 10u64, progress: 0.5 })
+    session.fail_analysis(protocol.AnalysisFailure {
+        track_id: 10u64,
+        code: "analysis_failed",
+        message: "could not decode audio",
+    })
+    let snapshot = Session.snapshot(session)
+    assert snapshot.analysis_progress.len() == 0u64
+    assert snapshot.pool.len() == 0u64
+    assert snapshot.track_features.len() == 0u64
+    assert snapshot.warnings.len() == 1u64
+    assert snapshot.warnings[0u64].code == "analysis_failed"
+    assert snapshot.warnings[0u64].message == "could not decode audio"
+    assert snapshot.warnings[0u64].track_id == .Some(10u64)
+    assert snapshot.warnings[0u64].path is .None
+}
