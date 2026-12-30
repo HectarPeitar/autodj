@@ -30,6 +30,10 @@ pub struct FixtureTrack {
     pub bpm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_rating: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
     #[serde(default)]
     pub duration: f64,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -150,6 +154,26 @@ pub struct OrderingCase {
     pub orders: BTreeMap<String, Vec<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnergyAwareFixture {
+    pub format_version: u32,
+    pub tracks: Vec<FixtureTrack>,
+    pub cases: Vec<EnergyAwareCase>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnergyAwareCase {
+    pub name: String,
+    pub pool: Vec<String>,
+    pub mixing: FixtureMixing,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_length_seconds: Option<f64>,
+    pub energy_aware: Vec<String>,
+    pub smooth_flow: Vec<String>,
+}
+
 pub fn write_fixture<T: Serialize>(path: &Path, fixture: &T) -> Result<(), String> {
     let mut text = serde_json::to_string_pretty(fixture).map_err(|e| e.to_string())?;
     text.push('\n');
@@ -159,6 +183,20 @@ pub fn write_fixture<T: Serialize>(path: &Path, fixture: &T) -> Result<(), Strin
 pub fn load_ordering(path: &Path) -> Result<OrderingFixture, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let fixture: OrderingFixture =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if fixture.format_version != FORMAT_VERSION {
+        return Err(format!(
+            "{}: unsupported format version {}",
+            path.display(),
+            fixture.format_version
+        ));
+    }
+    Ok(fixture)
+}
+
+pub fn load_energy_aware(path: &Path) -> Result<EnergyAwareFixture, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let fixture: EnergyAwareFixture =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     if fixture.format_version != FORMAT_VERSION {
         return Err(format!(
