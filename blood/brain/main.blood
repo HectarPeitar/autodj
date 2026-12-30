@@ -270,6 +270,66 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                         },
                                     }
+                                } else if method == protocol.SET_ORDER_MODE_METHOD {
+                                    let set_order: Option<protocol.SetOrderModeRequest> = try {
+                                        .Some(decode_params<protocol.SetOrderModeRequest>(params)?)
+                                    } catch {
+                                        std.json.Bad { .. } => .None,
+                                    }
+                                    match move set_order {
+                                        .Some(request) => {
+                                            let rejected: Option<str> = try {
+                                                session.set_order_mode(request.order_mode)?
+                                                .None
+                                            } catch {
+                                                UnsupportedOrderMode { .. } => .Some("order mode is not implemented yet"),
+                                            }
+                                            match rejected {
+                                                .Some(message) => {
+                                                    let error = protocol.Message.Response {
+                                                        id: id,
+                                                        ok: .Unchanged,
+                                                        error: .Some(protocol.ResponseError {
+                                                            code: "not_implemented",
+                                                            message: message,
+                                                        }),
+                                                    }
+                                                    if !send_ui(error) {
+                                                        exit_code = 0u8
+                                                        running = false
+                                                    }
+                                                },
+                                                .None => {
+                                                    let response = protocol.Message.Response {
+                                                        id: id,
+                                                        ok: .Set { value: std.json.object().finish() },
+                                                        error: .None,
+                                                    }
+                                                    if !send_ui(response) {
+                                                        exit_code = 0u8
+                                                        running = false
+                                                    } else if !send_snapshot(session) {
+                                                        exit_code = 0u8
+                                                        running = false
+                                                    }
+                                                },
+                                            }
+                                        },
+                                        .None => {
+                                            let error = protocol.Message.Response {
+                                                id: id,
+                                                ok: .Unchanged,
+                                                error: .Some(protocol.ResponseError {
+                                                    code: "invalid_request",
+                                                    message: "invalid set_order_mode params",
+                                                }),
+                                            }
+                                            if !send_ui(error) {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                    }
                                 } else if method == protocol.STOP_METHOD {
                                     let engine_id = next_engine_id
                                     next_engine_id += 1u64

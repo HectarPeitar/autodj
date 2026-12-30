@@ -269,7 +269,7 @@ fn terminal_brain_client_sends_intents_and_prints_error_responses() {
     let output = run_brain_client(
         root,
         &library,
-        "set_order_mode smooth_flow\nstart\nstop\n",
+        "set_order_mode smooth_flow\nset_order_mode shuffle\nstart\nstop\n",
         brain_binary(),
         None,
     );
@@ -279,6 +279,10 @@ fn terminal_brain_client_sends_intents_and_prints_error_responses() {
     assert!(
         output.status.success(),
         "brain session failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("Response set_order_mode ok {}"),
+        "stdout: {stdout}"
     );
     assert!(
         stdout.contains("Response set_order_mode error not_implemented"),
@@ -654,6 +658,7 @@ done"#,
                     saw_progress = true;
                 }
                 if snapshot.pool == [100]
+                    && snapshot.queue == [100]
                     && snapshot.track_features.len() == 1
                     && snapshot.track_features[0].track_id == 100
                     && snapshot.analysis_progress.is_empty()
@@ -811,7 +816,7 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
     write_fixture_wav(&wav, 2);
     let missing = root.join("missing.wav");
     let script = format!(
-        "open_pool {} {}\nwait 5000\nstop\n",
+        "open_pool {} {}\nwait 5000\nset_order_mode smooth_flow\nwait 200\nstop\n",
         wav.display(),
         missing.display()
     );
@@ -848,6 +853,16 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
             .unwrap()
             .is_empty()),
         "expected finished tracks to join the Pool: {stdout}"
+    );
+    assert!(
+        stdout.contains("Response set_order_mode ok {}"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        snapshots.iter().any(|snapshot| snapshot["order_mode"] == "smooth_flow"
+            && !snapshot["queue"].as_array().unwrap().is_empty()
+            && snapshot["queue"] == snapshot["pool"]),
+        "expected the ordered Pool in the Queue snapshot: {stdout}"
     );
     let missing_text = missing.to_string_lossy().into_owned();
     assert!(

@@ -1,0 +1,226 @@
+/// Pure baseline ordering over track features, mirroring openDJ's mix_order.
+namespace autodj.brain.ordering
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Mixing {
+    Harmonic,
+    Fuzzy,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct CamelotKey {
+    pub number: u8,
+    pub minor: bool,
+}
+
+@derive(Copy)
+pub struct Item {
+    pub bpm: f64,
+    pub key: Option<CamelotKey>,
+}
+
+pub fn CamelotKey.parse(text: str) -> Option<CamelotKey> {
+    let len = text.len()
+    if len < 2u64 || len > 3u64 {
+        return .None
+    }
+    let letter = text.byte(len - 1u64)
+    if letter != 'A' && letter != 'B' {
+        return .None
+    }
+    let digits = len - 1u64
+    let number: u8 = 0u8
+    for i in 0..digits {
+        let byte = text.byte(i)
+        if byte < '0' || byte > '9' {
+            return .None
+        }
+        number = number * 10u8 + (byte - '0')
+    }
+    if number < 1u8 || number > 12u8 {
+        return .None
+    }
+    .Some(CamelotKey { number: number, minor: letter == 'B' })
+}
+
+pub fn Item.from_features(features: autodj.brain.protocol.TrackFeatures) -> Item {
+    Item {
+        bpm: features.bpm,
+        key: CamelotKey.parse(features.key),
+    }
+}
+
+fn mixes(a: CamelotKey, b: CamelotKey, mixing: Mixing) -> bool {
+    let neighbours = (a.number + 12u8 - b.number) % 12u8 == 1u8
+        || (b.number + 12u8 - a.number) % 12u8 == 1u8
+    a.number == b.number || (neighbours && (mixing == Mixing.Fuzzy || a.minor == b.minor))
+}
+
+pub fn key_steps(a: CamelotKey, b: CamelotKey, mixing: Mixing) -> u32 {
+    if a == b {
+        return 0u32
+    }
+    if mixes(a, b, mixing) {
+        return 1u32
+    }
+    let na = a.number.to_u32()
+    let nb = b.number.to_u32()
+    let raw = if na >= nb { na - nb } else { nb - na }
+    let dn = std.num.min(raw, 12u32 - raw)
+    let extra = if a.minor != b.minor { 1u32 } else { 0u32 }
+    dn + extra
+}
+
+fn jump_percent(from: f64, to: f64) -> f64 {
+    (to / from - 1.0) * 100.0
+}
+
+pub fn bpm_jump(a: f64, b: f64) -> Option<f64> {
+    if a <= 0.0 || b <= 0.0 {
+        return .None
+    }
+    let best = jump_percent(a, b)
+    let best_abs = std.f64.abs(best)
+    let doubled = jump_percent(a, b * 2.0)
+    let doubled_abs = std.f64.abs(doubled)
+    if doubled_abs < best_abs {
+        best = doubled
+        best_abs = doubled_abs
+    }
+    let halved = jump_percent(a, b / 2.0)
+    let halved_abs = std.f64.abs(halved)
+    if halved_abs < best_abs {
+        best = halved
+    }
+    .Some(best)
+}
+
+fn cost(a: Item, b: Item, mixing: Mixing) -> f64 {
+    let key: f64 = match (a.key, b.key) {
+        (.Some(x), .Some(y)) => key_steps(x, y, mixing).to_f64(),
+        _ => 4.0,
+    }
+    let tempo: f64 = match bpm_jump(a.bpm, b.bpm) {
+        .Some(jump) => std.num.min(std.f64.abs(jump) / 6.0, 5.0),
+        .None => 3.0,
+    }
+    key + tempo
+}
+
+fn take_index(mut values: Vec<u64>, index: u64) -> u64 {
+    match std.Vec.try_remove(mut values, index) {
+        .Some(value) => value,
+        .None => 0u64,
+    }
+}
+
+fn reverse_range(mut values: Vec<u64>, from: u64, to: u64) -> () {
+    let left = from
+    let right = to - 1u64
+    while left < right {
+        std.Vec.swap(mut values, left, right)
+        left += 1u64
+        right -= 1u64
+    }
+}
+
+fn path(items: [Item], from: Option<u64>, move todo: Vec<u64>, mixing: Mixing) -> Vec<u64> {
+    let path = std.Vec.new<u64>()
+    let anchored = from.is_some()
+    match from {
+        .Some(fixed) => path.push(fixed),
+        .None => {
+            if todo.len() > 0u64 {
+                path.push(take_index(mut todo, 0u64))
+            } else {
+                return path
+            }
+        },
+    }
+    while todo.len() > 0u64 {
+        let last = path[path.len() - 1u64]
+        let best_index = 0u64
+        let best_cost = cost(items[last], items[todo[0u64]], mixing)
+        let scan = 1u64
+        while scan < todo.len() {
+            let candidate = cost(items[last], items[todo[scan]], mixing)
+            if candidate < best_cost {
+                best_index = scan
+                best_cost = candidate
+            }
+            scan += 1u64
+        }
+        path.push(take_index(mut todo, best_index))
+    }
+    let n = path.len()
+    let better = true
+    let rounds = 0u64
+    while better && rounds < 50u64 {
+        better = false
+        rounds += 1u64
+        let i = 1u64
+        while n > 1u64 && i < n - 1u64 {
+            let j = i + 1u64
+            while j < n {
+                let before = cost(items[path[i - 1u64]], items[path[i]], mixing)
+                    + if j + 1u64 < n {
+                        cost(items[path[j]], items[path[j + 1u64]], mixing)
+                    } else {
+                        0.0
+                    }
+                let after = cost(items[path[i - 1u64]], items[path[j]], mixing)
+                    + if j + 1u64 < n {
+                        cost(items[path[i]], items[path[j + 1u64]], mixing)
+                    } else {
+                        0.0
+                    }
+                if after + 1e-9 < before {
+                    reverse_range(mut path, i, j + 1u64)
+                    better = true
+                }
+                j += 1u64
+            }
+            i += 1u64
+        }
+    }
+    if anchored {
+        std.Vec.drop_front(mut path, 1u64)
+    }
+    path
+}
+
+pub fn smooth_flow(items: [Item], fixed: u64, mixing: Mixing) -> Vec<u64> {
+    let fixed_len = std.num.min(fixed, items.len())
+    let out = std.Vec.new<u64>()
+    let rest = std.Vec.new<u64>()
+    let index = 0u64
+    while index < fixed_len {
+        out.push(index)
+        index += 1u64
+    }
+    let rest_start = index
+    let i = rest_start
+    while i < items.len() {
+        rest.push(i)
+        i += 1u64
+    }
+    let known = std.Vec.new<u64>()
+    let unknown = std.Vec.new<u64>()
+    for item_index in rest {
+        let item = items[item_index]
+        if item.key.is_some() || item.bpm > 0.0 {
+            known.push(item_index)
+        } else {
+            unknown.push(item_index)
+        }
+    }
+    let from: Option<u64> = if out.len() > 0u64 { .Some(out[out.len() - 1u64]) } else { .None }
+    let ordered = path(items, from, move known, mixing)
+    for item_index in ordered {
+        out.push(item_index)
+    }
+    for item_index in unknown {
+        out.push(item_index)
+    }
+    out
+}

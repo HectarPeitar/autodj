@@ -1,0 +1,89 @@
+/// Golden-fixture tests for the pure ordering core.
+namespace autodj.brain.ordering
+
+@derive(std.Json)
+struct Fixture {
+    tracks: Vec<FixtureTrack>,
+    cases: Vec<FixtureCase>,
+}
+
+@derive(std.Json)
+struct FixtureTrack {
+    id: str,
+    bpm: f64,
+    key: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct FixtureCase {
+    name: str,
+    fixed: u64,
+    mixing: str,
+    orders: FixtureOrders,
+}
+
+@derive(std.Json)
+struct FixtureOrders {
+    @std.Json(rename: "Smooth flow")
+    smooth_flow: Vec<str>,
+}
+
+fn load_fixture(file: str) -> Fixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let path: str = "../../fixtures/$file"
+    let text = std.sys.Fs.read_text(path)?
+    std.json.decode<Fixture>(text)?
+}
+
+test "Smooth flow matches golden ordering fixtures" {
+    provide { std.sys.SystemFs } {
+        for file in ["ordering_synthetic.json", "ordering_recorded.json"] {
+            let fixture = load_fixture(file)?
+            let cases = move fixture.cases
+            let items = std.Vec.new<Item>()
+            let ids = std.Vec.new<str>()
+            for track in move fixture.tracks {
+                ids.push(track.id.clone())
+                let key: Option<CamelotKey> = match track.key {
+                    .Some(text) => CamelotKey.parse(text),
+                    .None => .None,
+                }
+                items.push(Item { bpm: track.bpm, key: key })
+            }
+            for case in cases {
+                let mixing = if case.mixing == "fuzzy" { Mixing.Fuzzy } else { Mixing.Harmonic }
+                let order = smooth_flow(items, case.fixed, mixing)
+                assert order.len() == case.orders.smooth_flow.len()
+                for i in 0..order.len() {
+                    let got = ids[order[i]]
+                    let want = case.orders.smooth_flow[i]
+                    assert got == want
+                }
+            }
+        }
+    }
+}
+
+test "Smooth flow puts tracks with neither key nor BPM last" {
+    let items: Vec<Item> = [
+        Item { bpm: 0.0, key: .None },
+        Item { bpm: 120.0, key: .None },
+        Item { bpm: 122.0, key: .Some(CamelotKey { number: 8u8, minor: false }) },
+    ]
+    let order = smooth_flow(items, 0u64, Mixing.Harmonic)
+    assert order == [1u64, 2u64, 0u64]
+}
+
+test "key steps follow harmonic and fuzzy mixing" {
+    let a = CamelotKey { number: 8u8, minor: false }
+    let b = CamelotKey { number: 8u8, minor: true }
+    let c = CamelotKey { number: 9u8, minor: true }
+    let d = CamelotKey { number: 10u8, minor: false }
+    assert key_steps(a, a, Mixing.Harmonic) == 0u32
+    assert key_steps(a, b, Mixing.Harmonic) == 1u32
+    assert key_steps(a, c, Mixing.Harmonic) == 2u32
+    assert key_steps(a, c, Mixing.Fuzzy) == 1u32
+    assert key_steps(a, d, Mixing.Harmonic) == 2u32
+    assert key_steps(CamelotKey { number: 12u8, minor: false }, CamelotKey { number: 1u8, minor: false }, Mixing.Harmonic) == 1u32
+    assert key_steps(a, CamelotKey { number: 2u8, minor: false }, Mixing.Harmonic) == 6u32
+    assert key_steps(a, CamelotKey { number: 9u8, minor: false }, Mixing.Harmonic) == 1u32
+}

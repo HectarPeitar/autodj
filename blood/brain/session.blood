@@ -5,6 +5,8 @@ namespace autodj.brain
 pub struct Session {
     pub order_mode: protocol.OrderMode,
     pub pool: Vec<u64>,
+    pub queue: Vec<u64>,
+    pub pins: Vec<u64>,
     pub track_features: Vec<protocol.TrackFeatures>,
     pub import_progress: Option<protocol.ImportProgress>,
     pub analysis_progress: Vec<protocol.AnalysisProgress>,
@@ -17,6 +19,8 @@ pub fn Session.new() -> Session {
     Session {
         order_mode: .SmoothFlow,
         pool: [],
+        queue: [],
+        pins: [],
         track_features: [],
         import_progress: .None,
         analysis_progress: [],
@@ -28,8 +32,8 @@ pub fn Session.new() -> Session {
 pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
     protocol.SessionSnapshot {
         pool: s.pool.clone(),
-        queue: [],
-        pins: [],
+        queue: s.queue.clone(),
+        pins: s.pins.clone(),
         track_features: s.track_features.clone(),
         current_track_id: .None,
         next_track_id: .None,
@@ -119,6 +123,39 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
     s.track_features = kept_features
 }
 
+@derive(std.Show, Copy)
+pub struct UnsupportedOrderMode {}
+
+fn Session.replan(mut s: Session) -> () {
+    if s.order_mode != protocol.OrderMode.SmoothFlow {
+        return
+    }
+    let items = std.Vec.new<ordering.Item>()
+    for track_id in s.pool {
+        let index = s.track_features.find_index { item => item.track_id == track_id }
+        if index is .Some(i) {
+            items.push(ordering.Item.from_features(s.track_features[i]))
+        } else {
+            items.push(ordering.Item { bpm: 0.0, key: .None })
+        }
+    }
+    let order = ordering.smooth_flow(items, 0u64, ordering.Mixing.Harmonic)
+    let queue = std.Vec.new<u64>()
+    for index in order {
+        queue.push(s.pool[index])
+    }
+    s.queue = queue
+}
+
+pub fn Session.set_order_mode(mut s: Session, mode: protocol.OrderMode) -> () fails { UnsupportedOrderMode } {
+    if mode != protocol.OrderMode.SmoothFlow {
+        fail UnsupportedOrderMode {}
+    }
+    s.order_mode = mode
+    s.pins = []
+    s.replan()
+}
+
 pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
     s.clear_analysis_progress(track_id)
@@ -129,12 +166,14 @@ pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeat
         s.pool.push(track_id)
         s.track_features.push(move features)
     }
+    s.replan()
 }
 
 pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) -> () {
     let track_id = failure.track_id
     s.clear_analysis_progress(track_id)
     s.remove_track(track_id)
+    s.replan()
     let existing = s.warnings.find_index { item => item.track_id == .Some(track_id) && item.code == failure.code }
     let warning = protocol.Diagnostic {
         code: failure.code.clone(),

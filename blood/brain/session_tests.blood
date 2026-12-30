@@ -30,11 +30,11 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"import_progress\":null")
 }
 
-priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
+priv fn sample_features_with(track_id: u64, bpm: f64, key: str) -> protocol.TrackFeatures {
     protocol.TrackFeatures {
         track_id: track_id,
-        bpm: 120.0,
-        key: "8B",
+        bpm: bpm,
+        key: key.clone(),
         energy_rating: .Some(6u8),
         energy_score: .Some(0.55),
         energy_curve: [],
@@ -47,6 +47,10 @@ priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
         mix_in: 0.0,
         mix_points: [],
     }
+}
+
+priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
+    sample_features_with(track_id, 120.0, "8B")
 }
 
 test "Pool import reports progress and surfaces per-path errors" {
@@ -107,10 +111,48 @@ test "failed analysis excludes the track from the Pool and adds a warning" {
     let snapshot = Session.snapshot(session)
     assert snapshot.analysis_progress.len() == 0u64
     assert snapshot.pool.len() == 0u64
+    assert snapshot.queue.len() == 0u64
     assert snapshot.track_features.len() == 0u64
     assert snapshot.warnings.len() == 1u64
     assert snapshot.warnings[0u64].code == "analysis_failed"
     assert snapshot.warnings[0u64].message == "could not decode audio"
     assert snapshot.warnings[0u64].track_id == .Some(10u64)
     assert snapshot.warnings[0u64].path is .None
+}
+
+test "analysed Pool is ordered into the Queue in the snapshot" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 140.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(13u64, 139.0, "8A"))
+    let snapshot = Session.snapshot(session)
+    assert snapshot.pool == [10u64, 11u64, 12u64, 13u64]
+    assert snapshot.queue == [10u64, 12u64, 13u64, 11u64]
+    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+}
+
+test "changing Order mode re-plans the Queue and clears Pins" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 140.0, "8A"))
+    session.pins.push(1u64)
+    session.queue = [11u64, 10u64]
+    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
+    let snapshot = Session.snapshot(session)
+    assert snapshot.pins.len() == 0u64
+    assert snapshot.queue == [10u64, 11u64]
+    assert snapshot.order_mode == protocol.OrderMode.SmoothFlow
+}
+
+test "unsupported Order modes are rejected without changing state" {
+    let session = Session.new()
+    let rejected = try {
+        session.set_order_mode(protocol.OrderMode.Shuffle)?
+        false
+    } catch {
+        UnsupportedOrderMode { .. } => true,
+    }
+    assert rejected
+    assert Session.snapshot(session).order_mode == protocol.OrderMode.SmoothFlow
 }
