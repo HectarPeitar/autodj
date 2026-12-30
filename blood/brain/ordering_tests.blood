@@ -334,6 +334,190 @@ test "Energy aware avoids the previous track artist from history while keeping u
     assert neutral.placements[0u64].notes.find_index { note => note.contains("force") } is .None
 }
 
+@derive(std.Json)
+struct EnergyFixture {
+    tracks: Vec<EnergyFixtureTrack>,
+    cases: Vec<EnergyFixtureCase>,
+}
+
+@derive(std.Json)
+struct EnergyFixtureTrack {
+    id: str,
+    bpm: f64,
+    key: Option<str> = .None,
+    energy_rating: Option<u8> = .None,
+    artist: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct EnergyFixtureCase {
+    name: str,
+    pool: Vec<str>,
+    mixing: str,
+    planned_length_seconds: Option<f64> = .None,
+    energy_aware: Vec<str>,
+    smooth_flow: Vec<str>,
+}
+
+@derive(std.Eq, std.Show, Copy)
+struct OrderMetrics {
+    energy_arc_fit: f64,
+    large_jumps: u64,
+    key_continuity: f64,
+    tempo_continuity: f64,
+    artist_repeats: u64,
+}
+
+const CONTINUITY_WEIGHT: f64 = 0.1
+
+fn load_energy_fixture() -> EnergyFixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = std.sys.Fs.read_text("../../fixtures/ordering_energy_aware.json")?
+    std.json.decode<EnergyFixture>(text)?
+}
+
+fn build_energy_pool(tracks: [EnergyFixtureTrack], pool: [str]) -> (Vec<Item>, Vec<str>) {
+    let items = std.Vec.new<Item>()
+    let ids = std.Vec.new<str>()
+    let ordinal = 0u64
+    for track_id in pool {
+        let index = tracks.find_index { t => t.id == track_id }
+        match index {
+            .Some(i) => {
+                let track = tracks[i]
+                let key: Option<CamelotKey> = match track.key {
+                    .Some(text) => CamelotKey.parse(text),
+                    .None => .None,
+                }
+                items.push(Item {
+                    bpm: track.bpm,
+                    key: key,
+                    track_id: ordinal + 1u64,
+                    energy: track.energy_rating,
+                    artist: track.artist.clone(),
+                })
+                ids.push(track.id.clone())
+                ordinal += 1u64
+            },
+            .None => assert false,
+        }
+    }
+    (items, ids)
+}
+
+fn mixing_of(name: str) -> Mixing {
+    if name == "fuzzy" { Mixing.Fuzzy } else { Mixing.Harmonic }
+}
+
+fn ordered_ids(ids: [str], order: [u64]) -> Vec<str> {
+    let out = std.Vec.new<str>()
+    for index in order {
+        out.push(ids[index].clone())
+    }
+    out
+}
+
+fn order_metrics(
+    items: [Item],
+    order: [u64],
+    planned_length_seconds: Option<f64>,
+    mixing: Mixing,
+) -> OrderMetrics {
+    let total = order.len()
+    let arc_sum = 0.0
+    let large_jumps = 0u64
+    let key_sum = 0.0
+    let tempo_sum = 0.0
+    let artist_repeats = 0u64
+    let pos = 0u64
+    while pos < total {
+        let current = items[order[pos]]
+        let arc = arc_for_position(pos, total, planned_length_seconds)
+        let target = arc.0
+        let effective: f64 = match current.energy {
+            .Some(energy) => energy.to_f64(),
+            .None => 5.0,
+        }
+        arc_sum += std.f64.abs(effective - target)
+        if pos > 0u64 {
+            let previous = items[order[pos - 1u64]]
+            match (previous.energy, current.energy) {
+                (.Some(from), .Some(to)) => if is_large_energy_jump(from, to) {
+                    large_jumps += 1u64
+                },
+                _ => (),
+            }
+            match (previous.key, current.key) {
+                (.Some(a), .Some(b)) => key_sum += key_steps(a, b, mixing).to_f64(),
+                _ => key_sum += 4.0,
+            }
+            match bpm_jump(previous.bpm, current.bpm) {
+                .Some(jump) => tempo_sum += std.num.min(std.f64.abs(jump) / 6.0, 5.0),
+                .None => tempo_sum += 3.0,
+            }
+            if autodj.brain.protocol.artist_names_match(
+                previous.artist_identity(),
+                current.artist_identity(),
+            ) {
+                artist_repeats += 1u64
+            }
+        }
+        pos += 1u64
+    }
+    let transitions = if total > 1u64 { (total - 1u64).to_f64() } else { 1.0 }
+    OrderMetrics {
+        energy_arc_fit: if total > 0u64 { arc_sum / total.to_f64() } else { 0.0 },
+        large_jumps: large_jumps,
+        key_continuity: key_sum / transitions,
+        tempo_continuity: tempo_sum / transitions,
+        artist_repeats: artist_repeats,
+    }
+}
+
+fn comparison_score(metrics: OrderMetrics) -> f64 {
+    metrics.energy_arc_fit
+        + metrics.large_jumps.to_f64()
+        + metrics.artist_repeats.to_f64()
+        + CONTINUITY_WEIGHT * (metrics.key_continuity + metrics.tempo_continuity)
+}
+
+test "Energy aware matches golden Energy aware ordering fixtures" {
+    provide { std.sys.SystemFs } {
+        let fixture = load_energy_fixture()?
+        let cases = fixture.cases.clone()
+        for case in cases {
+            let (items, ids) = build_energy_pool(fixture.tracks, case.pool)
+            let mixing = mixing_of(case.mixing)
+            let ordered = energy_aware(items, case.planned_length_seconds, mixing)
+            let got = ordered_ids(ids, ordered.order)
+            assert got == case.energy_aware
+        }
+    }
+}
+
+test "Energy aware beats Smooth flow on golden comparison Pools" {
+    provide { std.sys.SystemFs } {
+        let fixture = load_energy_fixture()?
+        let cases = fixture.cases.clone()
+        for case in cases {
+            let (items, ids) = build_energy_pool(fixture.tracks, case.pool)
+            let mixing = mixing_of(case.mixing)
+            let energy_aware_order = energy_aware(items, case.planned_length_seconds, mixing)
+            let smooth_flow_order = smooth_flow(items, 0u64, mixing)
+            assert ordered_ids(ids.clone(), smooth_flow_order.clone()) == case.smooth_flow
+            let ea = order_metrics(items, energy_aware_order.order, case.planned_length_seconds, mixing)
+            let smooth = order_metrics(items, smooth_flow_order, case.planned_length_seconds, mixing)
+            assert ea.energy_arc_fit <= smooth.energy_arc_fit
+            assert ea.large_jumps <= smooth.large_jumps
+            assert ea.artist_repeats <= smooth.artist_repeats
+            let improved = ea.energy_arc_fit < smooth.energy_arc_fit
+                || ea.large_jumps < smooth.large_jumps
+                || ea.artist_repeats < smooth.artist_repeats
+            assert improved
+            assert comparison_score(ea) < comparison_score(smooth)
+        }
+    }
+}
+
 test "Smooth flow puts tracks with neither key nor BPM last" {
     let items: Vec<Item> = [
         Item { bpm: 0.0, key: .None },
