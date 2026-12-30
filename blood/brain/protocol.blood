@@ -253,6 +253,7 @@ pub struct TrackFeatures {
 }
 
 /// Trims an artist tag and maps missing or blank metadata to unknown (`None`).
+/// Kept aligned with the Engine's `pipeline::artist_identity` rule.
 pub fn normalize_artist(value: Option<str>) -> Option<str> {
     match value {
         .Some(artist) => {
@@ -267,22 +268,12 @@ pub fn normalize_artist(value: Option<str>) -> Option<str> {
     }
 }
 
-/// Trims the artist tag and maps missing or blank metadata to unknown (`None`).
-pub fn TrackFeatures.artist_identity(features: TrackFeatures) -> Option<str> {
-    normalize_artist(features.artist)
-}
-
 /// True only when both artist tags are known and equal; unknown never matches unknown.
 pub fn artist_names_match(a: Option<str>, b: Option<str>) -> bool {
     match (normalize_artist(a), normalize_artist(b)) {
         (.Some(left), .Some(right)) => left == right,
         _ => false,
     }
-}
-
-/// True only when both tracks have the same known artist; unknown never matches unknown.
-pub fn same_artist(a: TrackFeatures, b: TrackFeatures) -> bool {
-    artist_names_match(a.artist, b.artist)
 }
 
 @derive(std.Json, std.Eq)
@@ -436,6 +427,18 @@ pub enum OrderMode {
     HarmonicPath,
     SmoothFlow,
     Reverse,
+}
+
+pub fn OrderMode.is_energy_aware(mode: OrderMode) -> bool {
+    mode == OrderMode.EnergyAware
+}
+
+pub fn OrderMode.avoids_artist_adjacency(mode: OrderMode) -> bool {
+    mode == OrderMode.EnergyAware
+}
+
+pub fn OrderMode.is_supported(mode: OrderMode) -> bool {
+    mode == OrderMode.SmoothFlow || mode == OrderMode.EnergyAware
 }
 
 @derive(std.Json, std.Eq, Copy)

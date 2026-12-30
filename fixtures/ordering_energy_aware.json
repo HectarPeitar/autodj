@@ -493,20 +493,20 @@
       "energy_aware": [
         "synthetic:ea-wave-02",
         "synthetic:ea-wave-04",
-        "synthetic:ea-wave-05",
-        "synthetic:ea-wave-07",
         "synthetic:ea-wave-09",
-        "synthetic:ea-wave-11",
         "synthetic:ea-wave-12",
+        "synthetic:ea-wave-11",
         "synthetic:ea-wave-03",
-        "synthetic:ea-wave-01",
-        "synthetic:ea-wave-08",
-        "synthetic:ea-wave-16",
         "synthetic:ea-wave-13",
+        "synthetic:ea-wave-16",
+        "synthetic:ea-wave-08",
+        "synthetic:ea-wave-06",
         "synthetic:ea-wave-15",
         "synthetic:ea-wave-14",
-        "synthetic:ea-wave-10",
-        "synthetic:ea-wave-06"
+        "synthetic:ea-wave-05",
+        "synthetic:ea-wave-07",
+        "synthetic:ea-wave-01",
+        "synthetic:ea-wave-10"
       ],
       "smooth_flow": [
         "synthetic:ea-wave-01",
@@ -549,10 +549,10 @@
         "synthetic:ea-smooth-10",
         "synthetic:ea-smooth-06",
         "synthetic:ea-smooth-02",
-        "synthetic:ea-smooth-03",
         "synthetic:ea-smooth-07",
-        "synthetic:ea-smooth-08",
+        "synthetic:ea-smooth-03",
         "synthetic:ea-smooth-04",
+        "synthetic:ea-smooth-08",
         "synthetic:ea-smooth-01"
       ],
       "smooth_flow": [

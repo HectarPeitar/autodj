@@ -34,7 +34,7 @@ test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid 
             ordering.Placement {
                 track_id: 10u64,
                 position: 0u64,
-                phase: "warm_up",
+                phase: ordering.ArcPhase.WarmUp,
                 target_energy: 2.5,
                 energy_rating: .Some(7u8),
                 score: 1.4,

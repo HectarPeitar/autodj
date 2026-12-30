@@ -46,7 +46,7 @@ test "Session snapshot carries normalized artist identity and unknown stays unkn
     assert snapshot.track_features[0u64].artist == .Some("artist-a")
     assert snapshot.track_features[1u64].artist is .None
     assert snapshot.track_features[2u64].artist is .None
-    assert !protocol.same_artist(snapshot.track_features[1u64], snapshot.track_features[2u64])
+    assert !protocol.artist_names_match(snapshot.track_features[1u64].artist, snapshot.track_features[2u64].artist)
     let encoded = std.json.encode(snapshot)
     assert encoded.contains("\"artist\":\"artist-a\"")
     assert encoded.contains("\"artist\":null")
@@ -113,6 +113,15 @@ priv fn sample_features_with_energy_artist(
     let features = sample_features_with_artist(track_id, 120.0, "8A", artist)
     features.energy_rating = energy_rating
     features
+}
+
+priv fn analyse_artist_track(
+    mut session: Session,
+    track_id: u64,
+    energy_rating: Option<u8>,
+    artist: Option<str>,
+) -> () {
+    let _ = session.finish_analysis(sample_features_with_energy_artist(track_id, energy_rating, artist))
 }
 
 test "Pool import reports progress and surfaces per-path errors" {
@@ -237,6 +246,25 @@ test "unsupported Order modes are rejected without changing state" {
         assert rejected
         assert Session.snapshot(session).order_mode == protocol.OrderMode.EnergyAware
     }
+}
+
+priv fn fresh_pass_queue(
+    session: Session,
+    last_played: Option<u64>,
+    pass_number: u64,
+) -> Vec<u64> {
+    let input = ordering.OrderInput {
+        order_mode: session.order_mode,
+        planned_length_seconds: session.planned_length_seconds,
+        tracks: session.pool.clone(),
+        history: session.artist_history(last_played),
+        previous_track_id: last_played,
+        pass_number: pass_number,
+        pins: session.pins.clone(),
+        old_queue: session.queue.clone(),
+        mixing: ordering.Mixing.Harmonic,
+    }
+    ordering.fresh_pass_order(session.track_features, input).queue
 }
 
 priv fn sample_plan(start: f64, end: f64) -> protocol.MixPlan {
@@ -1124,7 +1152,7 @@ test "removed Queue entries stay eligible for automatic re-planning and fresh pa
     let replanned = Session.snapshot(session)
     assert replanned.queue == [11u64, 12u64, 13u64, 14u64]
 
-    let order = Session.fresh_pass_order(session, .Some(14u64), 2u64)
+    let order = fresh_pass_queue(session, .Some(14u64), 2u64)
     assert order.len() == 5u64
     assert order.contains(12u64)
 }
@@ -1135,35 +1163,35 @@ test "fresh pass order rotates the Pool and avoids an immediate repeat" {
     session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
     session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
 
-    let order = Session.fresh_pass_order(session, .Some(12u64), 2u64)
+    let order = fresh_pass_queue(session, .Some(12u64), 2u64)
     assert order.len() == 3u64
     assert order == [11u64, 12u64, 10u64]
     assert order[0u64] != 12u64
     assert order.contains(10u64) && order.contains(11u64) && order.contains(12u64)
 
-    let avoided = Session.fresh_pass_order(session, .Some(11u64), 2u64)
+    let avoided = fresh_pass_queue(session, .Some(11u64), 2u64)
     assert avoided == [12u64, 10u64, 11u64]
     assert avoided[0u64] != 11u64
 
-    let later = Session.fresh_pass_order(session, .Some(12u64), 3u64)
+    let later = fresh_pass_queue(session, .Some(12u64), 3u64)
     assert later == [10u64, 11u64, 12u64]
     assert later != order
-    assert Session.fresh_pass_order(session, .Some(12u64), 2u64) == order
-    assert Session.fresh_pass_order(session, .Some(12u64), 3u64) == later
+    assert fresh_pass_queue(session, .Some(12u64), 2u64) == order
+    assert fresh_pass_queue(session, .Some(12u64), 3u64) == later
 }
 
 test "fresh pass order handles one, two, removed and empty Pool cases" {
     let two = Session.new()
     two.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
     two.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
-    let avoided = Session.fresh_pass_order(two, .Some(11u64), 2u64)
+    let avoided = fresh_pass_queue(two, .Some(11u64), 2u64)
     assert avoided.len() == 2u64
     assert avoided[0u64] != 11u64
     assert avoided.contains(10u64) && avoided.contains(11u64)
 
     let one = Session.new()
     one.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
-    let repeated = Session.fresh_pass_order(one, .Some(10u64), 2u64)
+    let repeated = fresh_pass_queue(one, .Some(10u64), 2u64)
     assert repeated == [10u64]
 
     let removed_from_queue = Session.new()
@@ -1171,11 +1199,11 @@ test "fresh pass order handles one, two, removed and empty Pool cases" {
     removed_from_queue.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
     removed_from_queue.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
     let _ = removed_from_queue.remove_queue_entry(1u64)?
-    let order = Session.fresh_pass_order(removed_from_queue, .Some(12u64), 2u64)
+    let order = fresh_pass_queue(removed_from_queue, .Some(12u64), 2u64)
     assert order.len() == 3u64
     assert order.contains(11u64)
 
-    let empty = Session.fresh_pass_order(Session.new(), .None, 2u64)
+    let empty = fresh_pass_queue(Session.new(), .None, 2u64)
     assert empty.len() == 0u64
 }
 
@@ -1411,6 +1439,61 @@ test "planned set length reshapes the upcoming Queue while preserving Pins and l
     assert cleared.transition == transition_before
 }
 
+test "planned set length reshapes a long Pool Queue while preserving Pins and the locked next track" {
+    let session = Session.new()
+    let energies: [u8; 12] = [3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 7u8, 5u8, 3u8, 6u8, 8u8]
+    for i in 0..12u64 {
+        session.finish_analysis(sample_features_with_energy(
+            10u64 + i,
+            120.0 + i.to_f64(),
+            .Some(energies[i]),
+        ))
+    }
+    let initial = Session.snapshot(session).queue.clone()
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let medium = Session.snapshot(session).queue.clone()
+    assert medium != initial
+    assert session.last_ordering_notes.find_index { note => note.contains("planned length") } is .Some(_)
+    let _ = session.set_planned_length(.Some(7200.0))?
+    let long = Session.snapshot(session).queue.clone()
+    assert long != medium
+    let _ = session.set_planned_length(.None)?
+    assert Session.snapshot(session).queue == initial
+
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let started = session.begin_start()?
+    let next_id = started.to_track_id
+    let pinned_before = session.move_queue_entry(4u64, 2u64)?
+    assert !pinned_before.next_changed
+    let pinned_track_id = Session.snapshot(session).queue[2u64]
+    arm_locked_default_fade(mut session, next_id)
+    let before = Session.snapshot(session)
+    let _ = session.set_planned_length(.Some(7200.0))?
+    let after = Session.snapshot(session)
+    assert after.queue != before.queue
+    assert after.queue[0u64] == next_id
+    assert after.queue[2u64] == pinned_track_id
+    assert after.pins == [2u64]
+    assert after.preload_lock == before.preload_lock
+    assert after.transition == before.transition
+    let logged = session.ordering_log_placements()
+    for i in 0..logged.len() {
+        assert logged[i].track_id == after.queue[i]
+        assert logged[i].position == i
+    }
+    assert logged[0u64].notes.find_index { note => note.contains("next track preserved") } is .Some(_)
+    assert logged[0u64].target_energy == 2.5
+    assert logged[2u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
+    let _ = session.set_planned_length(.None)?
+    let cleared = Session.snapshot(session)
+    assert cleared.queue != after.queue
+    assert cleared.queue[0u64] == next_id
+    assert cleared.queue[2u64] == pinned_track_id
+    assert cleared.pins == [2u64]
+    assert cleared.preload_lock == before.preload_lock
+    assert cleared.transition == before.transition
+}
+
 test "Session ordering records missing and narrow rating explanations" {
     let missing = Session.new()
     missing.finish_analysis(sample_features_with_energy(10u64, 120.0, .None))
@@ -1509,9 +1592,9 @@ test "fresh passes preserve pinned Queue entries" {
 
 test "Energy aware re-planning avoids the current track artist when another artist is available" {
     let session = Session.new()
-    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-b"))
     assert Session.snapshot(session).queue == [10u64, 12u64, 11u64]
     let plan = session.begin_start()?
     assert plan.from_track_id == 10u64 && plan.to_track_id == 12u64
@@ -1524,16 +1607,16 @@ test "Energy aware re-planning avoids the current track artist when another arti
     assert snapshot.next_track_id == .Some(12u64)
     let current = snapshot.track_features.find_index { item => item.track_id == 10u64 }
     match current {
-        .Some(index) => assert !protocol.same_artist(snapshot.track_features[index], snapshot.track_features[2u64]),
+        .Some(index) => assert !protocol.artist_names_match(snapshot.track_features[index].artist, snapshot.track_features[2u64].artist),
         .None => assert false,
     }
 }
 
 test "a Pin that forces same-artist adjacency is preserved and explained in the ordering log" {
     let session = Session.new()
-    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-b"))
     assert Session.snapshot(session).queue == [10u64, 12u64, 11u64]
     session.queue = [12u64, 10u64, 11u64]
     session.pins = [1u64]
@@ -1546,15 +1629,15 @@ test "a Pin that forces same-artist adjacency is preserved and explained in the 
     let current = snapshot.track_features.find_index { item => item.track_id == 10u64 }
     let neighbor = snapshot.track_features.find_index { item => item.track_id == 11u64 }
     match (current, neighbor) {
-        (.Some(left), .Some(right)) => assert protocol.same_artist(snapshot.track_features[left], snapshot.track_features[right]),
+        (.Some(left), .Some(right)) => assert protocol.artist_names_match(snapshot.track_features[left].artist, snapshot.track_features[right].artist),
         _ => assert false,
     }
     assert logged[2u64].notes.find_index { note => note.contains("same artist") && note.contains("forced by Pin") } is .Some(_)
 
     let indirect = Session.new()
-    indirect.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    indirect.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
-    indirect.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    analyse_artist_track(mut indirect, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut indirect, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut indirect, 12u64, .Some(6u8), .Some("artist-b"))
     indirect.queue = [10u64, 11u64, 12u64]
     indirect.pins = [2u64]
     let _ = indirect.set_planned_length(.Some(3600.0))?
@@ -1565,18 +1648,81 @@ test "a Pin that forces same-artist adjacency is preserved and explained in the 
     assert indirect_log[1u64].notes.find_index { note => note.contains("same artist") && note.contains("Pin") } is .Some(_)
 }
 
+test "a Pin forcing current to next same-artist adjacency is preserved and explained in the ordering log" {
+    let session = Session.new()
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-b"))
+    session.current_track_id = .Some(10u64)
+    session.queue = [11u64, 12u64]
+    session.pins = [0u64]
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue[0u64] == 11u64
+    assert snapshot.pins == [0u64]
+    let logged = session.ordering_log_placements()
+    assert logged[0u64].track_id == 11u64
+    assert logged[0u64].notes.find_index { note => note.contains("placed by Pin") } is .Some(_)
+    assert logged[0u64].notes.find_index { note => note.contains("same artist") && note.contains("forced by Pin") } is .Some(_)
+}
+
+test "an unrelated Pin does not mislabel a no-alternative repeat as forced by Pin" {
+    let session = Session.new()
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 13u64, .Some(6u8), .Some("artist-b"))
+    session.queue = [13u64, 10u64, 11u64, 12u64]
+    session.pins = [0u64]
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let logged = session.ordering_log_placements()
+    let saw_repeat = 0u64
+    for placement in logged {
+        assert placement.notes.find_index { note => note.contains("no alternative in the Pool") } is .None
+        if (placement.notes.find_index { note => note.contains("same artist repeat forced") }) is .Some(_) {
+            saw_repeat += 1u64
+        }
+        assert placement.notes.find_index { note => note.contains("forced by Pin") } is .None
+    }
+    assert saw_repeat > 0u64
+}
+
+test "fresh-pass explanations match the final Queue and never claim the head was preserved" {
+    let session = Session.new()
+    analyse_artist_track(mut session, 10u64, .Some(3u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(5u8), .Some("artist-b"))
+    analyse_artist_track(mut session, 12u64, .Some(7u8), .Some("artist-c"))
+    session.current_track_id = .Some(10u64)
+    session.queue = []
+    session.pass_number = 1u64
+    let next = session.start_fresh_pass(.Some(10u64))
+    assert next is .Some(_)
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue.len() == 2u64
+    let logged = session.ordering_log_placements()
+    assert logged.len() == snapshot.queue.len()
+    for i in 0..logged.len() {
+        assert logged[i].track_id == snapshot.queue[i]
+        assert logged[i].position == i
+    }
+    assert logged[0u64].notes.find_index { note => note.contains("next track preserved") } is .None
+    assert session.last_ordering.len() == snapshot.queue.len()
+    assert session.last_ordering[0u64].track_id == snapshot.queue[0u64]
+    assert session.last_ordering[0u64].position == 0u64
+}
+
 test "Pins survive Energy aware re-planning and fresh passes with artist variety" {
     let session = Session.new()
-    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(7u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(3u8), .Some("artist-b")))
-    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(9u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(13u64, .Some(5u8), .Some("artist-c")))
+    analyse_artist_track(mut session, 10u64, .Some(7u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(3u8), .Some("artist-b"))
+    analyse_artist_track(mut session, 12u64, .Some(9u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 13u64, .Some(5u8), .Some("artist-c"))
     let moved = session.move_queue_entry(2u64, 1u64)?
     assert !moved.next_changed
     let pinned_id = Session.snapshot(session).queue[1u64]
     assert Session.snapshot(session).pins == [1u64]
 
-    session.finish_analysis(sample_features_with_energy_artist(14u64, .Some(6u8), .Some("artist-d")))
+    analyse_artist_track(mut session, 14u64, .Some(6u8), .Some("artist-d"))
     let replanned = Session.snapshot(session)
     assert replanned.pins == [1u64]
     assert replanned.queue[1u64] == pinned_id
@@ -1594,14 +1740,14 @@ test "Pins survive Energy aware re-planning and fresh passes with artist variety
 
 test "Session ordering log records forced same-artist repeats and keeps unknown artists neutral" {
     let repeated = Session.new()
-    repeated.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    repeated.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
+    analyse_artist_track(mut repeated, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut repeated, 11u64, .Some(6u8), .Some("artist-a"))
     let repeated_log = repeated.ordering_log_placements()
     assert repeated_log[1u64].notes.find_index { note => note.contains("same artist repeat forced") && note.contains("artist-a") } is .Some(_)
 
     let unknown = Session.new()
-    unknown.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .None))
-    unknown.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("   ")))
+    analyse_artist_track(mut unknown, 10u64, .Some(6u8), .None)
+    analyse_artist_track(mut unknown, 11u64, .Some(6u8), .Some("   "))
     let unknown_log = unknown.ordering_log_placements()
     for placement in unknown_log {
         assert placement.notes.find_index { note => note.contains("same artist") } is .None
@@ -1611,16 +1757,16 @@ test "Session ordering log records forced same-artist repeats and keeps unknown 
 
 test "fresh pass order picks an artist-safe rotation when the default rotation would repeat an artist" {
     let session = Session.new()
-    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-b")))
-    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-a")))
-    let order = Session.fresh_pass_order(session, .None, 2u64)
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-b"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-a"))
+    let order = fresh_pass_queue(session, .None, 2u64)
     assert order == [10u64, 11u64, 12u64]
     for position in 1..order.len() {
         let previous = session.track_features.find_index { item => item.track_id == order[position - 1u64] }
         let current = session.track_features.find_index { item => item.track_id == order[position] }
         match (previous, current) {
-            (.Some(left), .Some(right)) => assert !protocol.same_artist(session.track_features[left], session.track_features[right]),
+            (.Some(left), .Some(right)) => assert !protocol.artist_names_match(session.track_features[left].artist, session.track_features[right].artist),
             _ => assert false,
         }
     }
@@ -1628,14 +1774,14 @@ test "fresh pass order picks an artist-safe rotation when the default rotation w
 
 test "fresh pass ordering keeps artist explanations in the ordering log" {
     let session = Session.new()
-    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(11u64, .Some(6u8), .Some("artist-a")))
-    session.finish_analysis(sample_features_with_energy_artist(12u64, .Some(6u8), .Some("artist-b")))
+    analyse_artist_track(mut session, 10u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 11u64, .Some(6u8), .Some("artist-a"))
+    analyse_artist_track(mut session, 12u64, .Some(6u8), .Some("artist-b"))
     session.last_ordering = []
     session.last_ordering_notes = []
     session.current_track_id = .Some(10u64)
     let _ = session.start_fresh_pass(.Some(10u64))
-    assert session.last_ordering.len() == 3u64
+    assert session.last_ordering.len() == 2u64
     let logged = session.ordering_log_placements()
     assert logged.len() == 2u64
     for placement in logged {
