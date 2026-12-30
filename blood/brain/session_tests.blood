@@ -1048,7 +1048,7 @@ test "fallback and missing-analysis warnings persist across later arms until rep
     }
 }
 
-test "removed Queue entries stay out of automatic re-planning until Order mode changes" {
+test "removed Queue entries stay eligible for automatic re-planning and fresh passes" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
     let removed = session.remove_queue_entry(1u64)?
     assert !removed.next_changed
@@ -1056,12 +1056,11 @@ test "removed Queue entries stay out of automatic re-planning until Order mode c
 
     session.finish_analysis(sample_features_with(14u64, 124.0, "8A"))
     let replanned = Session.snapshot(session)
-    assert replanned.queue == [11u64, 13u64, 14u64]
-    assert !replanned.queue.contains(12u64)
+    assert replanned.queue == [11u64, 12u64, 13u64, 14u64]
 
-    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
-    let reordered = Session.snapshot(session)
-    assert reordered.queue == [11u64, 12u64, 13u64, 14u64]
+    let order = Session.fresh_pass_order(session, .Some(14u64), 2u64)
+    assert order.len() == 5u64
+    assert order.contains(12u64)
 }
 
 test "fresh pass order rotates the Pool and avoids an immediate repeat" {
@@ -1101,14 +1100,14 @@ test "fresh pass order handles one, two, removed and empty Pool cases" {
     let repeated = Session.fresh_pass_order(one, .Some(10u64), 2u64)
     assert repeated == [10u64]
 
-    let with_removed = Session.new()
-    with_removed.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
-    with_removed.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
-    with_removed.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
-    with_removed.removed_tracks.push(11u64)
-    let filtered = Session.fresh_pass_order(with_removed, .Some(12u64), 2u64)
-    assert !filtered.contains(11u64)
-    assert filtered.len() == 2u64
+    let removed_from_queue = Session.new()
+    removed_from_queue.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    removed_from_queue.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    removed_from_queue.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    let _ = removed_from_queue.remove_queue_entry(1u64)?
+    let order = Session.fresh_pass_order(removed_from_queue, .Some(12u64), 2u64)
+    assert order.len() == 3u64
+    assert order.contains(11u64)
 
     let empty = Session.fresh_pass_order(Session.new(), .None, 2u64)
     assert empty.len() == 0u64
@@ -1287,4 +1286,224 @@ test "planned length can be set, changed mid-session and cleared with validation
 
     session.apply_stop()
     assert session.elapsed_seconds(500.0) == 0.0
+}
+
+
+test "multi-Pin re-planning keeps every pinned track at its position" {
+    let session = Session.new()
+    session.pool = [13u64, 12u64, 11u64, 10u64]
+    session.queue = [10u64, 11u64, 12u64, 13u64]
+    session.pins = [1u64, 3u64]
+    session.replan()
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [12u64, 11u64, 10u64, 13u64]
+    assert snapshot.queue[1u64] == 11u64
+    assert snapshot.queue[3u64] == 13u64
+    assert snapshot.pins == [1u64, 3u64]
+}
+
+test "add_to_pool restores a Pool track removed from the Queue" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    let removed = session.remove_queue_entry(1u64)?
+    assert !removed.next_changed
+    assert Session.snapshot(session).queue == [11u64]
+    assert Session.snapshot(session).pool == [10u64, 11u64, 12u64]
+
+    assert session.try_add_to_pool(12u64)
+    let restored = Session.snapshot(session)
+    assert restored.queue == [11u64, 12u64]
+    assert restored.next_track_id == .Some(11u64)
+}
+
+test "changing Order mode during the Preload lock preserves next and its plan and clears Pins" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    arm_locked_default_fade(mut session, 11u64)
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    let before = Session.snapshot(session)
+    assert before.queue == [11u64, 13u64, 12u64]
+    assert before.pins == [1u64]
+    assert before.preload_lock.active
+    let transition_before = before.transition.clone()
+
+    session.set_order_mode(protocol.OrderMode.SmoothFlow)?
+    let after = Session.snapshot(session)
+    assert after.queue == [11u64, 12u64, 13u64]
+    assert after.pins.len() == 0u64
+    assert after.next_track_id == .Some(11u64)
+    assert after.preload_lock.active
+    assert after.transition == transition_before
+}
+
+test "fresh passes preserve pinned Queue entries" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
+    session.finish_analysis(sample_features_with(13u64, 123.0, "8A"))
+    session.current_track_id = .Some(10u64)
+    session.queue = [11u64, 12u64, 13u64]
+    session.pins = [2u64]
+    session.pass_number = 2u64
+    session.fresh_pass_active = true
+
+    let _ = session.start_fresh_pass(.Some(10u64))
+    let fresh = Session.snapshot(session)
+    assert fresh.pass_number == 3u64
+    assert fresh.fresh_pass_active
+    assert fresh.queue[2u64] == 13u64
+    assert fresh.pins == [2u64]
+
+    session.apply_stop()
+    assert Session.snapshot(session).pins.len() == 0u64
+}
+
+test "restarting after track_finished or audio-error uses the full Pool" {
+    let finished = start_session_with_tracks([10u64, 11u64])
+    finished.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    assert finished.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+    })
+    assert finished.apply_track_finished(protocol.TrackFinishedEvent {
+        deck: 1u64,
+        track_id: 11u64,
+        position: 180.0,
+        duration: 180.0,
+    })
+    let restarted = finished.begin_start()?
+    assert restarted.from_track_id == 10u64 && restarted.to_track_id == 11u64
+
+    let errored = start_session_with_tracks([10u64, 11u64])
+    let cleared = errored.apply_audio_error("audio output lost")
+    assert cleared
+    let restarted_after_error = errored.begin_start()?
+    assert restarted_after_error.from_track_id == 10u64
+    assert restarted_after_error.to_track_id == 11u64
+}
+
+test "mix_plan errors arm the Default fade with a recorded warning" {
+    let session = start_session_with_tracks([10u64, 11u64])
+    session.apply_mix_plan_error("mix_plan_failed", "no plan available")
+    let request = session.arm_request()
+    match request {
+        .Some(arm) => assert arm.plan is .None,
+        .None => assert false,
+    }
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 178.0,
+        mix_end: 180.0,
+        plan: .None,
+        warning: .None,
+        fallback_reason: .None,
+    })
+    let snapshot = Session.snapshot(session)
+    assert snapshot.warnings.find_index { item => item.code == "mix_plan_error" && item.track_id == .Some(11u64) } is .Some(_)
+    assert snapshot.warnings.find_index { item => item.code == "transition_fallback" && item.track_id == .Some(11u64) } is .Some(_)
+    match snapshot.transition {
+        .Some(transition) => {
+            assert transition.mode == protocol.ArmMode.DefaultFade
+            assert transition.fallback_reason == .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
+            match transition.warning {
+                .Some(text) => assert text.contains("no plan available") && text.contains("Default fade"),
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+}
+
+test "transition log details carry plan phrases, features, skip and audio error" {
+    let session = start_session_with_tracks([10u64, 11u64])
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    let _ = session.apply_audio_error("deck warning")
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: protocol.MixPlan {
+            start: 40.0,
+            end: 48.0,
+            swap: .None,
+            from_kind: protocol.MixPlanStart.Outro,
+            in_point: 0.5,
+            from_phrase: .Some(protocol.PhraseFeatures {
+                start: 40.0,
+                end: 48.0,
+                kind: "Outro",
+                energy: 4u8,
+            }),
+            to_phrase: .Some(protocol.PhraseFeatures {
+                start: 0.0,
+                end: 16.0,
+                kind: "Intro",
+                energy: 3u8,
+            }),
+        },
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 40.0,
+        mix_end: 48.0,
+        plan: session.pending_plan.clone(),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    match Session.snapshot(session).transition {
+        .Some(status) => {
+            let details = session.transition_log_details("next", status)
+            assert details.reason == "next"
+            assert details.skipped
+            assert details.in_point == .Some(0.5)
+            assert details.from_phrase == .Some("Outro")
+            assert details.to_phrase == .Some("Intro")
+            assert details.from_energy == .Some(6u8)
+            assert details.from_key == .Some("8A")
+            assert details.from_bpm == .Some(129.0)
+            assert details.to_bpm == .Some(130.0)
+            assert details.to_key == .Some("8A")
+            assert details.audio_error == .Some("deck warning")
+        },
+        .None => assert false,
+    }
+}
+
+test "a stale stopped playback state does not clear a prepared pair" {
+    let session = start_session_with_tracks([10u64, 11u64])
+    session.apply_playback_state(protocol.PlaybackStateEvent {
+        state: protocol.TransportState.Stopped,
+        deck: .None,
+        track_id: .None,
+        position: 0.0,
+        duration: 0.0,
+        preloaded_track_id: .None,
+    })
+    let prepared = Session.snapshot(session)
+    assert prepared.current_track_id == .Some(10u64)
+    assert prepared.next_track_id == .Some(11u64)
+
+    session.apply_playback_state(protocol.PlaybackStateEvent {
+        state: protocol.TransportState.Playing,
+        deck: .Some(0u64),
+        track_id: .Some(10u64),
+        position: 0.0,
+        duration: 180.0,
+        preloaded_track_id: .Some(11u64),
+    })
+    session.apply_playback_state(protocol.PlaybackStateEvent {
+        state: protocol.TransportState.Stopped,
+        deck: .None,
+        track_id: .None,
+        position: 0.0,
+        duration: 0.0,
+        preloaded_track_id: .None,
+    })
+    let cleared = Session.snapshot(session)
+    assert cleared.current_track_id is .None
+    assert cleared.next_track_id is .None
+    assert cleared.playback_state == protocol.TransportState.Stopped
 }
