@@ -92,6 +92,7 @@ fn analysis_emits_progress_and_finished_feature_record_and_query_returns_it() {
     let mut finished = features_from_events(&events);
     let features = finished.remove(&track_id).expect("finished feature record");
     assert_eq!(features.track_id, track_id);
+    assert_eq!(features.artist, None, "untagged fixture has unknown artist");
     assert!((features.bpm - 120.0).abs() <= 0.5, "bpm: {}", features.bpm);
     assert!(!features.key.is_empty(), "key must be detected");
     assert!(
@@ -245,6 +246,33 @@ fn undecodable_track_fails_individually_and_other_tracks_continue() {
 
     let good_query = engine.query_features(6, good_id);
     assert!(good_query.error.is_none());
+    let output = engine.finish_clean();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+}
+
+#[test]
+fn analysis_carries_artist_metadata_into_feature_records() {
+    let temp = TempDir::new("artist-features");
+    let root = temp.path();
+    let wav = root.join("tagged.wav");
+    write_fixture_wav_with_artist(&wav, 2, "  token-artist  ");
+
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&wav]);
+    assert_eq!(imported.tracks.len(), 1, "errors: {:?}", imported.errors);
+    let track_id = imported.tracks[0].track_id;
+    let accepted = engine.analyse_request(2, &[track_id]);
+    assert_eq!(accepted.queued, [track_id]);
+    let events = engine.wait_for_analysis(&[track_id]);
+    let features = features_from_events(&events)
+        .remove(&track_id)
+        .expect("finished feature record");
+    assert_eq!(features.artist.as_deref(), Some("token-artist"));
+
+    let response = engine.query_features(3, track_id);
+    let queried: TrackFeatures =
+        serde_json::from_value(response.ok.expect("query ok")).expect("query features");
+    assert_eq!(queried.artist.as_deref(), Some("token-artist"));
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }

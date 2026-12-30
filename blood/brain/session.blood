@@ -504,11 +504,15 @@ fn Session.ensure_pooled(mut s: Session, track_id: u64) -> () {
 
 fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
+    let stored = protocol.TrackFeatures {
+        artist: features.artist_identity(),
+        ..features
+    }
     let index = s.track_features.find_index { item => item.track_id == track_id }
     if index is .Some(i) {
-        s.track_features[i] = move features
+        s.track_features[i] = move stored
     } else {
-        s.track_features.push(move features)
+        s.track_features.push(move stored)
     }
 }
 
