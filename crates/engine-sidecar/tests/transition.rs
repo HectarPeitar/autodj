@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use autodj_protocol::{
     ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, AnalysisFailure, ArmMode, ArmResponse, Message,
-    MixPlan, MixPlanResponse, MixPlanStart, PlayResponse, PlaybackStateEvent, PreloadResponse,
-    STOP_METHOD, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures,
-    TransitionFinishedEvent, TransitionProgressEvent, TransportState,
+    MixPlan, MixPlanFallbackReason, MixPlanResponse, MixPlanStart, PlayResponse,
+    PlaybackStateEvent, PreloadResponse, STOP_METHOD, TRANSITION_FINISHED_EVENT,
+    TRANSITION_PROGRESS_EVENT, TrackFeatures, TransitionFinishedEvent, TransitionProgressEvent,
+    TransportState,
 };
 
 mod common;
@@ -213,6 +214,10 @@ fn arm_missing_analysis_uses_default_fade_with_warning_and_completes() {
         "default fade end: {}",
         armed.mix_end
     );
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
+    );
     let warning = armed.warning.expect("missing analysis warning");
     assert!(warning.contains(&a.to_string()), "warning: {warning}");
     assert!(warning.contains(&b.to_string()), "warning: {warning}");
@@ -364,6 +369,10 @@ fn next_without_a_fitting_boundary_falls_back_to_default_fade_with_warning() {
         armed.mix_end
     );
     assert!(armed.mix_end <= duration + 0.5);
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::NoUsablePlan)
+    );
     let warning = armed.warning.expect("no-fit warning");
     assert!(warning.contains("phrase boundary"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");
@@ -408,6 +417,10 @@ fn next_missing_analysis_uses_default_fade_with_warning() {
     assert_eq!(armed.track_id, b);
     assert_eq!(armed.plan, None);
     assert!(armed.mix_end > armed.mix_point && armed.mix_end <= 4.5);
+    assert_eq!(
+        armed.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
+    );
     let warning = armed.warning.expect("missing analysis warning");
     assert!(warning.contains(&a.to_string()), "warning: {warning}");
     assert!(warning.contains(&b.to_string()), "warning: {warning}");

@@ -379,14 +379,17 @@ fn Session.refresh_preload_lock(mut s: Session) -> bool {
 }
 
 pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse) -> () {
-    let fallback_reason: Option<protocol.MixPlanFallbackReason> = match s.pending_fallback_reason.clone() {
+    let fallback_reason: Option<protocol.MixPlanFallbackReason> = match response.fallback_reason.clone() {
         .Some(reason) => .Some(reason),
-        .None => {
-            if response.mode == protocol.ArmMode.DefaultFade {
-                .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
-            } else {
-                .None
-            }
+        .None => match s.pending_fallback_reason.clone() {
+            .Some(reason) => .Some(reason),
+            .None => {
+                if response.mode == protocol.ArmMode.DefaultFade {
+                    .Some(protocol.MixPlanFallbackReason.NoUsablePlan)
+                } else {
+                    .None
+                }
+            },
         },
     }
     let warning: Option<str> = match response.warning.clone() {
@@ -422,6 +425,7 @@ pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
     let _ = s.refresh_preload_lock()
 }
 
@@ -430,17 +434,24 @@ pub fn Session.update_playback_position(mut s: Session, position: f64) -> bool {
     s.refresh_preload_lock()
 }
 
+fn Session.clear_active_playback(mut s: Session) -> () {
+    s.current_track_id = .None
+    s.next_track_id = .None
+    s.transition = .None
+    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.playback_position = 0.0
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
+}
+
 pub fn Session.apply_playback_state(mut s: Session, state: protocol.PlaybackStateEvent) -> () {
     s.playback_state = state.state
     if state.position >= 0.0 {
         s.playback_position = state.position
     }
     if state.state == protocol.TransportState.Stopped {
-        s.current_track_id = .None
-        s.next_track_id = .None
-        s.transition = .None
-        s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
-        s.playback_position = 0.0
+        s.clear_active_playback()
         return
     }
     if state.track_id is .Some(track_id) {
@@ -498,8 +509,13 @@ pub fn Session.apply_transition_finished(
     } else {
         s.next_track_id = .None
     }
+    s.playback_state = protocol.TransportState.Playing
+    s.playback_position = 0.0
     s.transition = .None
     s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
+    s.pending_plan = .None
+    s.pending_fallback_reason = .None
+    s.pending_fallback_message = .None
     true
 }
 
@@ -511,28 +527,20 @@ pub fn Session.apply_track_finished(
         return false
     }
     s.playback_state = protocol.TransportState.Stopped
-    s.current_track_id = .None
-    s.next_track_id = .None
-    s.transition = .None
-    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
-    s.playback_position = 0.0
+    s.clear_active_playback()
     true
 }
 
 pub fn Session.apply_audio_error(mut s: Session, message: str) -> () {
     s.record_error("audio_error", message)
+    if s.playback_state == protocol.TransportState.Stopped {
+        s.clear_active_playback()
+    }
 }
 
 pub fn Session.apply_stop(mut s: Session) -> () {
     s.playback_state = protocol.TransportState.Stopped
-    s.current_track_id = .None
-    s.next_track_id = .None
-    s.transition = .None
-    s.preload_lock = protocol.PreloadLock { active: false, track_id: .None }
-    s.playback_position = 0.0
-    s.pending_plan = .None
-    s.pending_fallback_reason = .None
-    s.pending_fallback_message = .None
+    s.clear_active_playback()
 }
 
 pub fn Session.clear_start_pending(mut s: Session) -> () {

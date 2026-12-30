@@ -529,6 +529,7 @@ impl Playback {
             mix_end: 0.0,
             plan: None,
             warning: None,
+            fallback_reason: None,
         })
     }
 
@@ -774,6 +775,8 @@ impl Playback {
             self.transport = Transport::Stopped;
             self.active = None;
             self.preloaded = None;
+            let snapshot = self.snapshot();
+            self.events.push(PlaybackEvent::State(snapshot));
         }
         self.events
             .push(PlaybackEvent::Completed(Completion::LoadFailed {
@@ -1045,6 +1048,7 @@ impl Playback {
         self.transport = Transport::Stopped;
         self.active = None;
         self.armed = None;
+        self.preloaded = None;
         self.events
             .push(PlaybackEvent::TrackFinished(TrackFinishedEvent {
                 deck: active.deck,
@@ -1116,6 +1120,7 @@ fn arm_response(deck: usize, track_id: usize, resolved: ResolvedArm) -> ArmRespo
         mix_end: resolved.plan.end,
         plan: resolved.mix_plan,
         warning: resolved.warning,
+        fallback_reason: resolved.fallback_reason,
     }
 }
 
@@ -1199,6 +1204,7 @@ mod tests {
             },
             mix_plan: None,
             warning: None,
+            fallback_reason: None,
         }
     }
 

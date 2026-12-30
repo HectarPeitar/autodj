@@ -1,7 +1,7 @@
 use autodj_protocol::{
-    ARM_METHOD, ArmMode, ArmRequest, ArmResponse, Message, MixPlan, MixPlanStart, PhraseFeatures,
-    TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TransitionFinishedEvent,
-    TransitionProgressEvent,
+    ARM_METHOD, ArmMode, ArmRequest, ArmResponse, Message, MixPlan, MixPlanFallbackReason,
+    MixPlanStart, PhraseFeatures, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT,
+    TransitionFinishedEvent, TransitionProgressEvent,
 };
 
 mod common;
@@ -90,6 +90,7 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
             mix_end: 192.0,
             plan: Some(sample_plan()),
             warning: None,
+            fallback_reason: None,
         }
     );
 
@@ -106,6 +107,10 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
     assert_eq!(
         fallback.warning.as_deref(),
         Some("track 1000002 has not been analysed; using Default fade")
+    );
+    assert_eq!(
+        fallback.fallback_reason,
+        Some(MixPlanFallbackReason::MissingFeatures)
     );
 }
 
