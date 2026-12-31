@@ -26,7 +26,7 @@ use crate::features::FeatureStore;
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
 use crate::transition::{ArmContext, resolve_arm, resolve_next, unanalysed_message};
-use crate::worker::{AnalysisWorker, WorkerEvent, WorkerTask};
+use crate::worker::{AnalyseTask, WorkerEvent, Workers};
 
 const TICK: Duration = Duration::from_millis(10);
 
@@ -100,7 +100,7 @@ struct Server<W: Write> {
     writer: W,
     library: Library,
     features: FeatureStore,
-    worker: AnalysisWorker,
+    workers: Workers,
     worker_events: Receiver<WorkerEvent>,
     in_progress: HashMap<usize, f64>,
     failed: HashMap<usize, String>,
@@ -117,7 +117,7 @@ pub fn run<W: Write>(
     library: Library,
     features: FeatureStore,
 ) -> Result<(), String> {
-    let (worker, worker_events) = AnalysisWorker::spawn()?;
+    let (workers, worker_events) = Workers::spawn()?;
     let failed = features.load_failures().unwrap_or_else(|error| {
         eprintln!("autodj-engine-sidecar: {error}");
         HashMap::new()
@@ -126,7 +126,7 @@ pub fn run<W: Write>(
         writer,
         library,
         features,
-        worker,
+        workers,
         worker_events,
         in_progress: HashMap::new(),
         failed,
@@ -644,10 +644,7 @@ impl<W: Write> Server<W> {
         let id = request.id;
         match request.method.as_str() {
             IMPORT_METHOD => match serde_json::from_value::<ImportRequest>(request.params) {
-                Ok(params) => match self.worker.submit(WorkerTask::Import {
-                    request_id: id,
-                    paths: params.paths,
-                }) {
+                Ok(params) => match self.workers.submit_import(id, params.paths) {
                     Ok(()) => RequestResult::Deferred,
                     Err(message) => RequestResult::Respond(Message::response_error(
                         id,
@@ -690,6 +687,7 @@ impl<W: Write> Server<W> {
                         }
                         let mut cached_events = Vec::new();
                         let mut submitted = HashSet::new();
+                        let mut analysis_tasks = Vec::new();
                         for (track_id, track) in queue {
                             if !reanalyse && !self.failed.contains_key(&track_id) {
                                 match self.features.load(track_id) {
@@ -718,11 +716,18 @@ impl<W: Write> Server<W> {
                             }
                             self.failed.remove(&track_id);
                             self.in_progress.insert(track_id, 0.0);
-                            if let Err(message) = self.worker.submit(WorkerTask::Analyse {
+                            analysis_tasks.push(AnalyseTask {
                                 track: Box::new(track),
                                 fresh: reanalyse,
-                            }) {
-                                self.in_progress.remove(&track_id);
+                            });
+                        }
+                        if !analysis_tasks.is_empty() {
+                            let queued_ids: Vec<usize> =
+                                analysis_tasks.iter().map(|task| task.track.id).collect();
+                            if let Err(message) = self.workers.submit_analysis(analysis_tasks) {
+                                for track_id in queued_ids {
+                                    self.in_progress.remove(&track_id);
+                                }
                                 return RequestResult::Respond(Message::response_error(
                                     id,
                                     "analysis_failed",
