@@ -22,6 +22,26 @@ enum PendingKind {
     AddToQueue { track_id: u64, position: u64 },
 }
 
+pub fn PendingKind.is_transport_control(kind: PendingKind) -> bool {
+    match kind {
+        .StartMixPlan => true,
+        .StartPlay => true,
+        .StartArm => true,
+        .Next => true,
+        .AdvanceMixPlan => true,
+        .AdvanceArm => true,
+        .Pause => true,
+        .Resume => true,
+        .Stop => true,
+        .Disarm => true,
+        .Import => false,
+        .LibraryList => false,
+        .Analyse => false,
+        .Reanalyse => false,
+        .AddToQueue { .. } => false,
+    }
+}
+
 @derive(std.Eq, std.Show, std.Copy)
 struct PendingRequest {
     engine_id: u64,

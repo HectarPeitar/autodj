@@ -363,6 +363,17 @@ pub fn handle_track_finished_event(
     }
 }
 
+pub fn should_continue_after_audio_error(
+    cleared: bool,
+    last_played: Option<u64>,
+    pending: [PendingRequest],
+) -> bool {
+    if !cleared || last_played.is_none() {
+        return false
+    }
+    (pending.find_index { request => request.kind.is_transport_control() }).is_none()
+}
+
 pub fn handle_audio_error_event(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
@@ -384,7 +395,7 @@ pub fn handle_audio_error_event(
             let last_played = session.current_track_id
             let cleared = session.apply_audio_error(error.message)
             log_lock_change(mut logs, before_lock, session.preload_lock, "audio_error", session.playback_position)
-            if cleared && last_played is .Some(_) && pending.len() == 0u64 {
+            if should_continue_after_audio_error(cleared, last_played, pending) {
                 let decision = decide_playback_continuation(
                     mut logs,
                     mut session,

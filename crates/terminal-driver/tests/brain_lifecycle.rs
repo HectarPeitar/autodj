@@ -4295,6 +4295,9 @@ while read line; do
   printf 'request %s\n' "$line" >&2
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
+    *'"method":"import"'*)
+      printf 'received-unanswered-import %s\n' "$line" >&2
+      ;;
     *'"method":"mix_plan"'*)
       from=$(printf '%s' "$line" | sed -n 's/.*"from_track_id":\([0-9]*\).*/\1/p')
       to=$(printf '%s' "$line" | sed -n 's/.*"to_track_id":\([0-9]*\).*/\1/p')
@@ -4329,13 +4332,26 @@ done"#,
             break;
         }
     }
-    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    brain.send(&Message::request(
+        1,
+        IMPORT_LIBRARY_METHOD,
+        serde_json::json!({"paths": ["/music/slow-import.wav"]}),
+    ));
+    loop {
+        let snapshot = assert_snapshot_event(&brain.read_message());
+        if snapshot.import_progress.as_ref().is_some_and(|progress| {
+            progress.total_paths == 1 && progress.completed_paths == 0
+        }) {
+            break;
+        }
+    }
+    brain.send(&Message::request(2, START_METHOD, serde_json::json!({})));
     let mut saw_audio_error = false;
-    let mut continued = false;
+    let mut continued_with_import_pending = false;
     loop {
         match brain.read_message() {
             Message::Response(response) => {
-                assert_eq!(response.id, 1);
+                assert_eq!(response.id, 2);
             }
             message => {
                 let snapshot = assert_snapshot_event(&message);
@@ -4350,20 +4366,21 @@ done"#,
                     && snapshot.next_track_id.is_none()
                     && snapshot.queue.is_empty()
                     && snapshot.playback_state == TransportState::Playing
+                    && snapshot.import_progress.is_some()
                 {
-                    continued = true;
+                    continued_with_import_pending = true;
                 }
             }
         }
-        if saw_audio_error && continued {
+        if saw_audio_error && continued_with_import_pending {
             break;
         }
     }
-    brain.send(&Message::request(2, STOP_METHOD, serde_json::json!({})));
+    brain.send(&Message::request(3, STOP_METHOD, serde_json::json!({})));
     loop {
         match brain.read_message() {
             Message::Response(response) => {
-                assert_eq!(response.id, 2);
+                assert_eq!(response.id, 3);
                 break;
             }
             _ => {}
@@ -4371,6 +4388,11 @@ done"#,
     }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"import\"")
+            && stderr.contains("received-unanswered-import"),
+        "import request must remain unanswered in flight: {stderr}"
+    );
     assert!(
         stderr.contains("\"method\":\"play\"") && stderr.contains("\"track_id\":101"),
         "audio-error stopped state must continue with the queued head: {stderr}"
