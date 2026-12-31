@@ -298,6 +298,13 @@ impl EngineProcess {
         self.events.drain(..).collect()
     }
 
+    pub fn buffered_terminal_tracks(&self) -> Vec<usize> {
+        self.events
+            .iter()
+            .filter_map(terminal_analysis_track)
+            .collect()
+    }
+
     pub fn query_features(&mut self, id: u64, track_id: usize) -> Response {
         let params = serde_json::to_value(TrackFeaturesRequest { track_id })
             .expect("encode features params");

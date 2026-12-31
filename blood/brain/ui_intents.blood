@@ -350,106 +350,27 @@ pub fn handle_start_intent(
     }
 }
 
-pub fn handle_pause_intent(
+pub fn handle_transport_intent(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut pending: Vec<PendingRequest>,
     mut next_engine_id: u64,
     id: u64,
+    method: str,
+    kind: PendingKind,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     let engine_id = next_engine_id
     next_engine_id += 1u64
     let request = protocol.Message.Request {
         id: engine_id,
-        method: protocol.PAUSE_METHOD,
+        method: method.clone(),
         params: std.json.object().finish(),
     }
     if send_engine(mut logs, mut engine, request) {
         pending.push(PendingRequest {
             engine_id: engine_id,
             ui_id: .Some(id),
-            kind: .Pause,
-            total_paths: 0u64,
-        })
-        .Continue
-    } else {
-        .ExitOk
-    }
-}
-
-pub fn handle_resume_intent(
-    mut logs: SessionLog,
-    mut engine: std.sys.IoChild,
-    mut pending: Vec<PendingRequest>,
-    mut next_engine_id: u64,
-    id: u64,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
-    let engine_id = next_engine_id
-    next_engine_id += 1u64
-    let request = protocol.Message.Request {
-        id: engine_id,
-        method: protocol.RESUME_METHOD,
-        params: std.json.object().finish(),
-    }
-    if send_engine(mut logs, mut engine, request) {
-        pending.push(PendingRequest {
-            engine_id: engine_id,
-            ui_id: .Some(id),
-            kind: .Resume,
-            total_paths: 0u64,
-        })
-        .Continue
-    } else {
-        .ExitOk
-    }
-}
-
-pub fn handle_next_intent(
-    mut logs: SessionLog,
-    mut engine: std.sys.IoChild,
-    mut pending: Vec<PendingRequest>,
-    mut next_engine_id: u64,
-    id: u64,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
-    let engine_id = next_engine_id
-    next_engine_id += 1u64
-    let request = protocol.Message.Request {
-        id: engine_id,
-        method: protocol.NEXT_METHOD,
-        params: std.json.object().finish(),
-    }
-    if send_engine(mut logs, mut engine, request) {
-        pending.push(PendingRequest {
-            engine_id: engine_id,
-            ui_id: .Some(id),
-            kind: .Next,
-            total_paths: 0u64,
-        })
-        .Continue
-    } else {
-        .ExitOk
-    }
-}
-
-pub fn handle_stop_intent(
-    mut logs: SessionLog,
-    mut engine: std.sys.IoChild,
-    mut pending: Vec<PendingRequest>,
-    mut next_engine_id: u64,
-    id: u64,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
-    let engine_id = next_engine_id
-    next_engine_id += 1u64
-    let request = protocol.Message.Request {
-        id: engine_id,
-        method: protocol.STOP_METHOD,
-        params: std.json.object().finish(),
-    }
-    if send_engine(mut logs, mut engine, request) {
-        pending.push(PendingRequest {
-            engine_id: engine_id,
-            ui_id: .Some(id),
-            kind: .Stop,
+            kind: kind,
             total_paths: 0u64,
         })
         .Continue

@@ -34,6 +34,28 @@ pub fn handle_engine_event(
     }
 }
 
+fn apply_continuation(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    decision: ContinuationDecision,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if decision.planned_stop {
+        if !send_snapshot(mut logs, session) {
+            return .ExitOk
+        }
+        request_stop_engine(mut logs, mut engine, mut pending, mut next_engine_id)
+    } else if decision.start is .Some(_) {
+        begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .None)
+    } else if send_snapshot(mut logs, session) {
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
 pub fn handle_analysis_progress_event(
     mut logs: SessionLog,
     mut session: Session,
@@ -194,18 +216,7 @@ pub fn handle_playback_state_event(
                     prior_started,
                     "playback_stopped_continue",
                 )
-                if decision.planned_stop {
-                    if !send_snapshot(mut logs, session) {
-                        return .ExitOk
-                    }
-                    request_stop_engine(mut logs, mut engine, mut pending, mut next_engine_id)
-                } else if decision.start is .Some(_) {
-                    begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .None)
-                } else if send_snapshot(mut logs, session) {
-                    .Continue
-                } else {
-                    .ExitOk
-                }
+                apply_continuation(mut logs, mut engine, session, mut pending, mut next_engine_id, decision)
             } else if send_snapshot(mut logs, session) {
                 .Continue
             } else {
@@ -343,18 +354,7 @@ pub fn handle_track_finished_event(
                     "track_finished_continue",
                 )
                 log_lock_change(mut logs, before_lock, session.preload_lock, "track_finished", session.playback_position)
-                if decision.planned_stop {
-                    if !send_snapshot(mut logs, session) {
-                        return .ExitOk
-                    }
-                    request_stop_engine(mut logs, mut engine, mut pending, mut next_engine_id)
-                } else if decision.start is .Some(_) {
-                    begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .None)
-                } else if send_snapshot(mut logs, session) {
-                    .Continue
-                } else {
-                    .ExitOk
-                }
+                apply_continuation(mut logs, mut engine, session, mut pending, mut next_engine_id, decision)
             } else {
                 .Continue
             }
@@ -406,18 +406,7 @@ pub fn handle_audio_error_event(
                     prior_started,
                     "audio_error_continue",
                 )
-                if decision.planned_stop {
-                    if !send_snapshot(mut logs, session) {
-                        return .ExitOk
-                    }
-                    request_stop_engine(mut logs, mut engine, mut pending, mut next_engine_id)
-                } else if decision.start is .Some(_) {
-                    begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .None)
-                } else if send_snapshot(mut logs, session) {
-                    .Continue
-                } else {
-                    .ExitOk
-                }
+                apply_continuation(mut logs, mut engine, session, mut pending, mut next_engine_id, decision)
             } else if send_snapshot(mut logs, session) {
                 .Continue
             } else {

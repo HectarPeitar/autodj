@@ -18,7 +18,7 @@ pub fn handle_engine_response(
     match request.kind {
         .Import => handle_import_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
         .LibraryList => handle_library_list_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
-        .Analyse => handle_analyse_response(mut logs, mut session, move error),
+        .Analyse | .Disarm => handle_background_response(mut logs, mut session, move error),
         .Reanalyse => handle_reanalyse_response(mut logs, mut session, request, move ok, move error, line),
         .StartMixPlan => handle_start_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
         .StartPlay => handle_start_play_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
@@ -26,10 +26,8 @@ pub fn handle_engine_response(
         .Next => handle_next_response(mut logs, mut session, request, move ok, move error, line),
         .AdvanceMixPlan => handle_advance_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
         .AdvanceArm => handle_advance_arm_response(mut logs, mut session, move ok, move error, line),
-        .Pause => handle_pause_response(mut logs, mut session, request, move ok, move error, line),
-        .Resume => handle_resume_response(mut logs, mut session, request, move ok, move error, line),
+        .Pause | .Resume => handle_playback_response(mut logs, mut session, request, move ok, move error, line),
         .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
-        .Disarm => handle_disarm_response(mut logs, mut session, move error),
         .AddToQueue { track_id, position } => handle_add_to_queue_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, track_id, position, move ok, move error, line),
     }
 }
@@ -46,13 +44,7 @@ pub fn handle_import_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.ImportResponse> = decode_success_payload(move ok)
         match move decoded {
@@ -158,7 +150,7 @@ pub fn handle_library_list_response(
     }
 }
 
-pub fn handle_analyse_response(
+pub fn handle_background_response(
     mut logs: SessionLog,
     mut session: Session,
     move error: Option<protocol.ResponseError>,
@@ -180,13 +172,7 @@ pub fn handle_reanalyse_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.AnalyseResponse> = decode_success_payload(move ok)
         match move decoded {
@@ -280,13 +266,7 @@ pub fn handle_start_play_response(
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
         session.apply_stop()
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.PlayResponse> = decode_success_payload(move ok)
         match move decoded {
@@ -326,13 +306,7 @@ pub fn handle_start_arm_response(
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
         session.clear_start_pending()
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.ArmResponse> = decode_success_payload(move ok)
         match move decoded {
@@ -361,13 +335,7 @@ pub fn handle_next_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.ArmResponse> = decode_success_payload(move ok)
         match move decoded {
@@ -467,19 +435,6 @@ pub fn handle_advance_arm_response(
     }
 }
 
-pub fn handle_disarm_response(
-    mut logs: SessionLog,
-    mut session: Session,
-    move error: Option<protocol.ResponseError>,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
-    if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
-    } else {
-        .Continue
-    }
-}
-
 pub fn handle_add_to_queue_response(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
@@ -543,7 +498,7 @@ pub fn handle_add_to_queue_response(
     }
 }
 
-pub fn handle_pause_response(
+pub fn handle_playback_response(
     mut logs: SessionLog,
     mut session: Session,
     request: PendingRequest,
@@ -552,47 +507,7 @@ pub fn handle_pause_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
-    } else {
-        let decoded: Option<protocol.PlaybackStateEvent> = decode_success_payload(move ok)
-        match move decoded {
-            .Some(state) => {
-                let before_lock = session.preload_lock
-                session.apply_playback_state(state)
-                log_lock_change(mut logs, before_lock, session.preload_lock, "playback_state_response", session.playback_position)
-                let sent = match request.ui_id {
-                    .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
-                    .None => send_snapshot(mut logs, session),
-                }
-                if sent { .Continue } else { .ExitOk }
-            },
-            .None => malformed_payload(mut logs, line, "playback response payload"),
-        }
-    }
-}
-
-pub fn handle_resume_response(
-    mut logs: SessionLog,
-    mut session: Session,
-    request: PendingRequest,
-    move ok: std.FieldPatch<std.json.Value>,
-    move error: Option<protocol.ResponseError>,
-    line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
-    if error is .Some(err) {
-        session.record_error(err.code, err.message)
-        if request.ui_id is .Some(ui_id) {
-            if !reply_error(mut logs, ui_id, err.code, err.message) {
-                return .ExitOk
-            }
-        }
-        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        fail_ui_request(mut logs, mut session, request, err)
     } else {
         let decoded: Option<protocol.PlaybackStateEvent> = decode_success_payload(move ok)
         match move decoded {
@@ -648,6 +563,21 @@ pub fn handle_stop_response(
     } else {
         .ExitOk
     }
+}
+
+fn fail_ui_request(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    err: protocol.ResponseError,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    session.record_error(err.code, err.message)
+    if request.ui_id is .Some(ui_id) {
+        if !reply_error(mut logs, ui_id, err.code, err.message) {
+            return .ExitOk
+        }
+    }
+    if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
 }
 
 fn handle_features_error(

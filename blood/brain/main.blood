@@ -317,13 +317,13 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                 } else if method == protocol.START_METHOD {
                                     handle_start_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.PAUSE_METHOD {
-                                    handle_pause_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
+                                    handle_transport_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, protocol.PAUSE_METHOD, .Pause)
                                 } else if method == protocol.RESUME_METHOD {
-                                    handle_resume_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
+                                    handle_transport_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, protocol.RESUME_METHOD, .Resume)
                                 } else if method == protocol.NEXT_METHOD {
-                                    handle_next_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
+                                    handle_transport_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, protocol.NEXT_METHOD, .Next)
                                 } else if method == protocol.STOP_METHOD {
-                                    handle_stop_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
+                                    handle_transport_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, protocol.STOP_METHOD, .Stop)
                                 } else {
                                     let error = protocol.Message.Response {
                                         id: id,
