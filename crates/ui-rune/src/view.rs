@@ -9,7 +9,7 @@ use rune::{
     text, text_input,
 };
 
-use crate::model::{ConnectionState, LibrarySortColumn, State};
+use crate::model::{ConnectionState, LibrarySortColumn, NoticeKey, State};
 use crate::theme::Kit;
 
 const RAIL_WIDTH: f32 = 196.0;
@@ -940,7 +940,7 @@ fn song_list(k: &Kit, state: &State) -> El {
 fn diagnostics_list(k: Kit, state: &State) -> Option<El> {
     let diagnostics: Vec<DiagnosticEntry> = collect_diagnostics(&state.snapshot, state)
         .into_iter()
-        .filter(|entry| state.notice_visible(&entry.message))
+        .filter(|entry| state.notice_visible(&entry.key))
         .collect();
     if diagnostics.is_empty() {
         return None;
@@ -991,6 +991,7 @@ enum Severity {
 }
 
 struct DiagnosticEntry {
+    key: NoticeKey,
     severity: Severity,
     message: String,
 }
@@ -1000,6 +1001,7 @@ fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<Diagnos
         .warnings
         .iter()
         .map(|Diagnostic { message, .. }| DiagnosticEntry {
+            key: NoticeKey::Message(message.clone()),
             severity: Severity::Warning,
             message: message.clone(),
         })
@@ -1011,18 +1013,28 @@ fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<Diagnos
         && !out.iter().any(|entry| entry.message == *warning)
     {
         out.push(DiagnosticEntry {
+            key: NoticeKey::Message(warning.clone()),
             severity: Severity::Warning,
             message: warning.clone(),
         });
     }
     for Diagnostic { message, .. } in &snapshot.errors {
         out.push(DiagnosticEntry {
+            key: NoticeKey::Message(message.clone()),
             severity: Severity::Error,
             message: message.clone(),
         });
     }
     if let Some(message) = &state.action_error {
         out.push(DiagnosticEntry {
+            key: NoticeKey::Message(message.clone()),
+            severity: Severity::Error,
+            message: message.clone(),
+        });
+    }
+    for (id, message) in &state.response_errors {
+        out.push(DiagnosticEntry {
+            key: NoticeKey::Request(*id),
             severity: Severity::Error,
             message: message.clone(),
         });

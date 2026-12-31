@@ -9,7 +9,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, SESSION_SNAPSHOT_EVENT, SessionSnapshot,
+    LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, RequestId, ResponseError,
+    SESSION_SNAPSHOT_EVENT, SessionSnapshot,
 };
 
 pub const BRAIN_BINARY_NAME: &str = "autodj-brain";
@@ -20,8 +21,14 @@ pub enum BrainEvent {
     Connected,
     Snapshot(SessionSnapshot),
     LibrarySnapshot(LibrarySnapshot),
-    Response(Result<serde_json::Value, autodj_protocol::ResponseError>),
-    Failed { code: &'static str, message: String },
+    Response {
+        id: RequestId,
+        result: Result<serde_json::Value, ResponseError>,
+    },
+    Failed {
+        code: &'static str,
+        message: String,
+    },
 }
 
 pub type EventSink = Box<dyn Fn(BrainEvent) + Send + 'static>;
@@ -279,8 +286,14 @@ fn read_brain(stdout: std::process::ChildStdout, sink: EventSink, shutting_down:
                         break;
                     }
                     Message::Response(response) => match (response.ok, response.error) {
-                        (Some(ok), None) => sink(BrainEvent::Response(Ok(ok))),
-                        (_, Some(error)) => sink(BrainEvent::Response(Err(error))),
+                        (Some(ok), None) => sink(BrainEvent::Response {
+                            id: response.id,
+                            result: Ok(ok),
+                        }),
+                        (_, Some(error)) => sink(BrainEvent::Response {
+                            id: response.id,
+                            result: Err(error),
+                        }),
                         _ => {
                             failure = Some((
                                 "protocol_error",
