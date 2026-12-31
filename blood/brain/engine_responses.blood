@@ -585,11 +585,10 @@ pub fn handle_queue_crate_feature_response(
         .Some(state) => {
             let remaining = state.remaining - 1u64
             let next_position = state.next_position
-            let added = state.added
+            let next_changed = state.next_changed
             let skipped_unanalysed = state.skipped_unanalysed
             let skipped_duplicate = state.skipped_duplicate
             let before_next = session.next_track_id
-            let before_lock = session.preload_lock
             let failed_feature = false
             if error is .Some(_err) {
                 failed_feature = true
@@ -598,7 +597,6 @@ pub fn handle_queue_crate_feature_response(
                 match move decoded {
                     .Some(features) => {
                         if session.queue_crate_feature(move features, next_position) {
-                            added += 1u64
                             next_position += 1u64
                         } else {
                             skipped_duplicate += 1u64
@@ -607,7 +605,9 @@ pub fn handle_queue_crate_feature_response(
                     .None => return malformed_payload(mut logs, line, "track_features response payload"),
                 }
             }
-            let next_changed = before_next != session.next_track_id
+            if before_next != session.next_track_id {
+                next_changed = true
+            }
             if failed_feature {
                 skipped_unanalysed += 1u64
             }
@@ -620,21 +620,26 @@ pub fn handle_queue_crate_feature_response(
                     },
                     .None => session.clear_warning_code("queue_skipped"),
                 }
-                log_ordering(mut logs, session, "queue_crate")
-                log_next_track(mut logs, session, "queue_crate", .None)
-                log_lock_change(mut logs, before_lock, session.preload_lock, "queue_crate", session.playback_position)
-                let sent = reply_ok_and_snapshot(mut logs, state.ui_id, session)
-                if !sent {
-                    return .ExitOk
-                }
-                sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, next_changed)
+                finish_queue_edit(
+                    mut logs,
+                    mut engine,
+                    mut session,
+                    mut pending,
+                    mut next_engine_id,
+                    .Some(state.ui_id),
+                    "queue_crate",
+                    state.before_lock,
+                    .None,
+                    next_changed,
+                )
             } else {
                 session.pending_crate_queue = .Some(PendingCrateQueue {
                     ui_id: state.ui_id,
                     crate_name: state.crate_name,
                     next_position: next_position,
                     remaining: remaining,
-                    added: added,
+                    next_changed: next_changed,
+                    before_lock: state.before_lock,
                     skipped_unanalysed: skipped_unanalysed,
                     skipped_duplicate: skipped_duplicate,
                 })
@@ -737,7 +742,7 @@ fn handle_features_error(
     err: protocol.ResponseError,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if err.code == "not_analysed" {
-        let message = "Songs need to be analysed before they can be added to the queue"
+        let message = NOT_ANALYSED_QUEUE_MESSAGE
         session.record_warning("not_analysed", message, .Some(track_id))
         logs.warning("not_analysed", message, .Some(track_id))
         match request_analyse_track(mut logs, mut engine, mut pending, mut next_engine_id, track_id) {

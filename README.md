@@ -34,7 +34,8 @@ wait 2000
 reanalyse_tracks 1000000
 start
 next
-add_to_queue 3 1
+add_to_queue 3
+queue_crate 1
 set_planned_length 3600
 pause
 resume

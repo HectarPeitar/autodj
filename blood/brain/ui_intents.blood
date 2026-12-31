@@ -413,6 +413,7 @@ pub fn handle_queue_crate_intent(
                     },
                     .Some(selection) => {
                         session.clear_warning_code("queue_skipped")
+                        let before_lock = session.preload_lock
                         let start_position = session.next_queue_position()
                         let remaining = selection.tracks.len()
                         if remaining == 0u64 {
@@ -430,36 +431,25 @@ pub fn handle_queue_crate_intent(
                                 crate_name: selection.crate_name.clone(),
                                 next_position: start_position,
                                 remaining: remaining,
-                                added: 0u64,
+                                next_changed: false,
+                                before_lock: before_lock,
                                 skipped_unanalysed: selection.skipped_unanalysed,
                                 skipped_duplicate: selection.skipped_duplicate,
                             })
                             let outcome = Outcome.Continue
                             for track_id in selection.tracks {
-                                match encode_params(protocol.TrackFeaturesRequest { track_id: track_id }) {
-                                    .Some(engine_params) => {
-                                        let engine_id = next_engine_id
-                                        next_engine_id += 1u64
-                                        let request_message = protocol.Message.Request {
-                                            id: engine_id,
-                                            method: protocol.TRACK_FEATURES_METHOD,
-                                            params: engine_params,
-                                        }
-                                        if send_engine(mut logs, mut engine, request_message) {
-                                            pending.push(PendingRequest {
-                                                engine_id: engine_id,
-                                                ui_id: .None,
-                                                kind: .QueueCrateFeature,
-                                                total_paths: 0u64,
-                                            })
-                                        } else {
-                                            outcome = Outcome.ExitOk
-                                        }
-                                    },
-                                    .None => {
-                                        log("failed to encode track_features request params")
-                                        outcome = Outcome.ExitError
-                                    },
+                                match request_track_features(
+                                    mut logs,
+                                    mut engine,
+                                    mut pending,
+                                    mut next_engine_id,
+                                    .None,
+                                    .QueueCrateFeature,
+                                    track_id,
+                                ) {
+                                    .Continue => (),
+                                    .ExitOk => outcome = Outcome.ExitOk,
+                                    .ExitError => outcome = Outcome.ExitError,
                                 }
                             }
                             outcome

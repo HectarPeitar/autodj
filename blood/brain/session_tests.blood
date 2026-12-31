@@ -1083,7 +1083,7 @@ test "queue_crate selects analysed tracks in order and skips unanalysed and dupl
             assert selection.tracks == [10u64]
             assert selection.skipped_unanalysed == 2u64
             assert selection.skipped_duplicate == 2u64
-            assert queue_skip_message(selection.crate_name, selection.skipped_unanalysed, selection.skipped_duplicate) == .Some("Skipped 4 tracks from crate Warm-up: 2 unanalysed, 2 already in the Queue")
+            assert queue_skip_message(selection.crate_name, selection.skipped_unanalysed, selection.skipped_duplicate) == .Some("Skipped 4 tracks from crate Warm-up: 2 unanalysed, 2 duplicate")
         },
         .None => assert false,
     }

@@ -103,18 +103,11 @@ pub fn handle_analysis_finished_event(
             let library_changed = session.update_library_features(features)
             let before_next = session.next_track_id
             let before_lock = session.preload_lock
-            let rejection: Option<QueueEditRejected> = if session_track || !in_library {
-                session.finish_analysis(move features)
-            } else {
-                .None
-            }
             if session_track || !in_library {
+                session.finish_analysis(move features)
                 log_ordering(mut logs, session, "analysis_finished")
                 log_next_track(mut logs, session, "analysis_finished", .None)
                 log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_finished", session.playback_position)
-                if rejection is .Some(refused) {
-                    logs.warning(refused.code, refused.message, session.preload_lock.track_id)
-                }
             }
             let next_changed = before_next != session.next_track_id
             if library_changed {

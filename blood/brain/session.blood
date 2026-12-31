@@ -2,6 +2,7 @@
 namespace autodj.brain
 
 pub const PRELOAD_LOCK_SECONDS: f64 = 60.0
+pub const NOT_ANALYSED_QUEUE_MESSAGE: str = "Songs need to be analysed before they can be added to the queue"
 
 @derive(std.Eq)
 pub struct Session {
@@ -45,7 +46,8 @@ pub struct PendingCrateQueue {
     pub crate_name: str,
     pub next_position: u64,
     pub remaining: u64,
-    pub added: u64,
+    pub next_changed: bool,
+    pub before_lock: protocol.PreloadLock,
     pub skipped_unanalysed: u64,
     pub skipped_duplicate: u64,
 }
@@ -273,6 +275,7 @@ pub fn Session.update_library_features(
             }
             s.clear_analysis_progress(track_id)
             s.clear_track_warning("missing_analysis", track_id)
+            s.clear_track_warning("not_analysed", track_id)
             s.clear_track_warning("analysis_failed", track_id)
             true
         },
@@ -450,11 +453,11 @@ pub fn queue_skip_message(crate_name: str, unanalysed: u64, duplicate: u64) -> O
         return .None
     }
     if unanalysed > 0u64 && duplicate > 0u64 {
-        .Some("Skipped ${total} tracks from crate ${crate_name}: ${unanalysed} unanalysed, ${duplicate} already in the Queue")
+        .Some("Skipped ${total} tracks from crate ${crate_name}: ${unanalysed} unanalysed, ${duplicate} duplicate")
     } else if unanalysed > 0u64 {
         .Some("Skipped ${unanalysed} unanalysed tracks from crate ${crate_name}")
     } else {
-        .Some("Skipped ${duplicate} tracks already in the Queue from crate ${crate_name}")
+        .Some("Skipped ${duplicate} duplicate tracks from crate ${crate_name}")
     }
 }
 
@@ -661,13 +664,8 @@ pub fn Session.validate_add_to_queue(
     if s.has_library_track(track_id) && !s.track_is_analysed(track_id) {
         fail QueueEditRejected {
             code: "not_analysed",
-            message: "Songs need to be analysed before they can be added to the queue",
+            message: NOT_ANALYSED_QUEUE_MESSAGE,
         }
-    }
-    let position = s.next_queue_position()
-    if s.preload_lock.active && position == 0u64 {
-        let rejection = s.record_preload_lock_refusal()
-        fail rejection
     }
 }
 
@@ -677,6 +675,7 @@ pub fn Session.add_to_queue(
 ) -> QueueEditOutcome fails { QueueEditRejected } {
     s.validate_add_to_queue(track_id)?
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("not_analysed", track_id)
     s.ensure_pooled(track_id)
     let position = s.next_queue_position()
     let next_changed = s.insert_queue_track(track_id, position)
@@ -691,6 +690,7 @@ pub fn Session.add_analysed_to_queue(
     s.validate_add_to_queue(track_id)?
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("not_analysed", track_id)
     s.store_features(move features)
     s.ensure_pooled(track_id)
     let position = s.next_queue_position()
@@ -709,6 +709,7 @@ pub fn Session.queue_crate_feature(
     }
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("not_analysed", track_id)
     s.store_features(move features)
     s.ensure_pooled(track_id)
     let before_len = s.queue.len()
@@ -776,19 +777,20 @@ pub fn Session.remove_queue_entry(
     QueueEditOutcome { next_changed: next_changed }
 }
 
-pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> Option<QueueEditRejected> {
+pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("not_analysed", track_id)
     s.clear_track_warning("analysis_failed", track_id)
     s.store_features(move features)
-    .None
 }
 
 pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) -> () {
     let track_id = failure.track_id
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("not_analysed", track_id)
     s.remove_track(track_id)
     s.replan()
     let existing = s.warnings.find_index { item => item.track_id == .Some(track_id) && item.code == failure.code }
@@ -1257,7 +1259,6 @@ pub fn Session.apply_stop(mut s: Session) -> () {
     s.head_preserved = false
     s.started_at_seconds = .None
     s.last_audio_error = .None
-    s.pending_crate_queue = .None
 }
 
 pub fn Session.clear_start_pending(mut s: Session) -> () {

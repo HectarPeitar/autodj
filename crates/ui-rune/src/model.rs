@@ -20,6 +20,8 @@ use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
 use crate::brain::{BrainEvent, BrainLink};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
+const NOT_ANALYSED_QUEUE_REASON: &str =
+    "Songs need to be analysed before they can be added to the queue";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NoticeKey {
@@ -594,12 +596,13 @@ impl State {
     }
 
     pub(crate) fn queue_disabled_reason(&self, track_id: usize) -> Option<&'static str> {
-        let Some(track) = self.library.tracks.iter().find(|track| track.track_id == track_id)
-        else {
-            return Some("Songs need to be analysed before they can be added to the queue");
-        };
-        if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
-            return Some("Songs need to be analysed before they can be added to the queue");
+        let track = self
+            .library
+            .tracks
+            .iter()
+            .find(|track| track.track_id == track_id);
+        if track.is_none_or(|track| !matches!(track.analysis_status, AnalysisStatus::Analysed)) {
+            return Some(NOT_ANALYSED_QUEUE_REASON);
         }
         if self.snapshot.queue.contains(&track_id) {
             return Some("Already in the Queue");

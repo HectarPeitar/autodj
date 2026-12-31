@@ -545,7 +545,7 @@ pub struct Diagnostic {
     pub path: Option<str>,
 }
 
-@derive(std.Json, std.Eq, Copy)
+@derive(std.Json, std.Eq, std.Show, Copy)
 pub struct PreloadLock {
     pub active: bool,
     pub track_id: Option<u64>,

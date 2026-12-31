@@ -1427,6 +1427,7 @@ fn brain_queues_crate_analysed_tracks_reports_skips_and_removes_queue_rows() {
         r#"read handshake
 printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
 while read line; do
+  printf 'request %s\n' "$line" >&2
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
   case "$line" in
     *'"method":"library_list"'*)
@@ -1438,6 +1439,23 @@ while read line; do
     *'"method":"track_features"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       printf '{"type":"response","id":%s,"ok":{"track_id":%s,"title":"Track %s","bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}\n' "$id" "$tid" "$tid"
+      ;;
+    *'"method":"mix_plan"'*)
+      from=$(printf '%s' "$line" | sed -n 's/.*"from_track_id":\([0-9]*\).*/\1/p')
+      to=$(printf '%s' "$line" | sed -n 's/.*"to_track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":%s,"to_track_id":%s,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id" "$from" "$to"
+      ;;
+    *'"method":"play"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":%s}}\n' "$id" "$tid"
+      ;;
+    *'"method":"arm"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      ;;
+    *'"method":"disarm"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
       ;;
     *'"method":"add_to_crate"'*)
       printf '{"type":"response","id":%s,"ok":{"crate_id":7,"name":"Warm-up","track_ids":[103]}}\n' "$id"
@@ -1484,7 +1502,7 @@ done"#,
         crate_queued.warnings.iter().any(|warning| {
             warning.code == "queue_skipped"
                 && warning.message
-                    == "Skipped 3 tracks from crate Warm-up: 2 unanalysed, 1 already in the Queue"
+                    == "Skipped 3 tracks from crate Warm-up: 2 unanalysed, 1 duplicate"
         }),
         "skipped count warning missing: {:?}",
         crate_queued.warnings
@@ -1510,19 +1528,24 @@ done"#,
     assert_eq!(removed.queue, vec![103]);
     assert_eq!(removed.pool, vec![100, 103]);
 
-    brain.send(&Message::request(
-        3,
-        ADD_TO_CRATE_METHOD,
-        serde_json::json!({"crate_id": 7, "track_ids": [103]}),
-    ));
+    brain.send(&Message::request(3, START_METHOD, serde_json::json!({})));
     let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
-    assert!(response.error.is_none(), "crate edit error: {response:?}");
-    let updated_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
-    assert_eq!(updated_library.crates[0].track_ids, vec![103]);
-    assert!(
-        snapshots.iter().all(|snapshot| snapshot.queue == vec![103] || snapshot.queue.is_empty()),
-        "crate edits must not change the Queue: {snapshots:?}"
-    );
+    assert!(response.error.is_none(), "start error: {response:?}");
+    loop {
+        match brain.read_message() {
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.current_track_id == Some(100) && snapshot.next_track_id == Some(103) {
+                    assert_eq!(snapshot.queue, vec![103]);
+                    break;
+                }
+            }
+            Message::Event(_) => {}
+            Message::Response(_) => {}
+            other => panic!("unexpected message after start: {other:?}"),
+        }
+    }
 
     brain.send(&Message::request(
         4,
@@ -1534,26 +1557,93 @@ done"#,
     let empty = loop {
         match brain.read_message() {
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
-                break serde_json::from_value::<SessionSnapshot>(event.data)
-                    .expect("snapshot payload");
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.queue.is_empty() {
+                    assert!(snapshot.next_track_id.is_none());
+                    break snapshot;
+                }
             }
             Message::Event(_) => {}
             other => panic!("unexpected message after remove last: {other:?}"),
         }
     };
-    assert!(empty.queue.is_empty());
     assert_eq!(empty.pool, vec![100, 103]);
 
     brain.send(&Message::request(
         5,
-        DELETE_CRATE_METHOD,
+        QUEUE_CRATE_METHOD,
         serde_json::json!({"crate_id": 7}),
     ));
     let response = wait_for_response(&mut brain, 5, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "second queue_crate error: {response:?}");
+    let requeued = loop {
+        match brain.read_message() {
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.queue == vec![100, 103] && snapshot.transition.is_some() {
+                    break snapshot;
+                }
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message after second queue_crate: {other:?}"),
+        }
+    };
+    assert_eq!(requeued.next_track_id, Some(100));
+
+    brain.send(&Message::request(
+        6,
+        ADD_TO_CRATE_METHOD,
+        serde_json::json!({"crate_id": 7, "track_ids": [103]}),
+    ));
+    let response = wait_for_response(&mut brain, 6, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "crate edit error: {response:?}");
+    let updated_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert_eq!(updated_library.crates[0].track_ids, vec![103]);
+
+    brain.send(&Message::request(
+        7,
+        REMOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"position": 0}),
+    ));
+    let response = wait_for_response(&mut brain, 7, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "remove after crate edit error: {response:?}");
+    let after_edit = loop {
+        match brain.read_message() {
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.queue == vec![103] {
+                    break snapshot;
+                }
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message after crate edit remove: {other:?}"),
+        }
+    };
+    assert_eq!(after_edit.pool, vec![100, 103]);
+
+    brain.send(&Message::request(
+        8,
+        DELETE_CRATE_METHOD,
+        serde_json::json!({"crate_id": 7}),
+    ));
+    let response = wait_for_response(&mut brain, 8, &mut snapshots, &mut libraries);
     assert!(response.error.is_none(), "delete crate error: {response:?}");
-    stop_brain(&mut brain, 6);
+    stop_brain(&mut brain, 9);
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains(
+            "\"method\":\"mix_plan\",\"params\":{\"from_track_id\":100,\"to_track_id\":100}"
+        ) && stderr.matches("\"method\":\"arm\"").count() >= 2,
+        "requeueing a crate must re-arm the new next track: {stderr}"
+    );
+    assert!(
+        stderr.matches("\"method\":\"disarm\"").count() >= 2,
+        "clearing and replacing next must disarm: {stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -4147,6 +4237,13 @@ done"#,
                     && snapshot.pool.contains(&300)
                     && !snapshot.pool.contains(&301)
                 {
+                    assert!(
+                        !snapshot.warnings.iter().any(|warning| {
+                            warning.code == "not_analysed" && warning.track_id == Some(300)
+                        }),
+                        "stale not_analysed warning remained after queueing: {:?}",
+                        snapshot.warnings
+                    );
                     queued_later = true;
                 }
             }
