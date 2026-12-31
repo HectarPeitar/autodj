@@ -32,7 +32,7 @@ pub fn build() -> App<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ConnectionState, State};
+    use crate::model::{ConnectionState, NoticeKey, State};
     use autodj_protocol::{Message, SESSION_SNAPSHOT_EVENT};
     use rune::Env;
     use std::fs;
@@ -155,6 +155,83 @@ mod tests {
         assert!(rt.find("error-screen").is_some());
         assert!(rt.find("app-shell").is_none());
     }
+    #[cfg(unix)]
+    #[test]
+    fn out_of_order_brain_responses_keep_errors_keyed_by_request() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("responses");
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            "#!/bin/sh\n\
+             printf '%s\\n' '{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}'\n\
+             IFS= read -r line\n\
+             IFS= read -r line\n\
+             IFS= read -r line\n\
+             IFS= read -r line\n\
+             printf '%s\\n' '{\"type\":\"response\",\"id\":2,\"error\":{\"code\":\"invalid_request\",\"message\":\"second failed\"}}'\n\
+             printf '%s\\n' '{\"type\":\"response\",\"id\":1,\"error\":{\"code\":\"invalid_request\",\"message\":\"first failed\"}}'\n\
+             printf '%s\\n' '{\"type\":\"response\",\"id\":3,\"ok\":{}}'\n\
+             printf '%s\\n' '{\"type\":\"response\",\"id\":2,\"ok\":{}}'\n\
+             while IFS= read -r line; do :; done",
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected && rt.state.link.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(rt.state.link.is_some(), "Brain link not ready");
+
+        rt.update(|state, tx| {
+            state.request_reanalyse(1_000_002);
+            state.request_reanalyse(1_000_003);
+            state.request_reanalyse(1_000_004);
+            tx.instant();
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.response_errors.len() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            rt.state.response_errors.len(),
+            1,
+            "response errors: {:?}",
+            rt.state.response_errors
+        );
+        assert_eq!(
+            rt.state.response_errors.get(&1).map(String::as_str),
+            Some("invalid_request: first failed")
+        );
+        assert!(rt.state.notice_visible(&NoticeKey::Request(1)));
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            texts.contains("invalid_request: first failed"),
+            "texts: {texts}"
+        );
+        assert!(!texts.contains("second failed"), "texts: {texts}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn import_buttons_and_reanalyse_rows_send_library_intents_to_the_brain() {
