@@ -1637,14 +1637,45 @@ fn table_value(k: Kit, value: String, numeric: bool) -> El {
 fn queue_panel(k: &Kit, state: &State) -> El {
     let k = *k;
     let snapshot = &state.snapshot;
-    let order_button = button_placeholder(
-        k,
-        "order-queue",
-        "Order queue",
-        false,
-        false,
-        snapshot.queue.len() >= 2,
-    );
+    let can_order = snapshot.queue.len() >= 2;
+    let (order_bg, order_border, order_fg) = if !can_order {
+        (k.panel_deep, k.border_soft, k.muted)
+    } else if !snapshot.queue_ordered {
+        (k.button, k.accent_line, k.text)
+    } else {
+        (k.button, k.button_border, k.text)
+    };
+    let mut order_button = row()
+        .key("order-queue")
+        .role("button")
+        .label("Order queue")
+        .aria_disabled(!can_order)
+        .h(30.0)
+        .px(13.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(order_bg)
+        .border(1.0, order_border)
+        .child(
+            text("Order queue")
+                .font(TextStyle::new(11.5, 600.0))
+                .color(order_fg),
+        );
+    if can_order {
+        order_button = order_button.on_press(|state: &mut State| state.order_queue());
+    }
+    let ordered = snapshot.queue_ordered;
+    let (badge_text, badge_bg, badge_fg, badge_border) = if ordered {
+        ("Ordered", k.green.alpha(0.10), k.green, k.green.alpha(0.26))
+    } else {
+        (
+            "Unordered",
+            k.amber.alpha(0.10),
+            k.amber,
+            k.amber.alpha(0.28),
+        )
+    };
     let header = row()
         .w_full()
         .px(10.0)
@@ -1671,15 +1702,19 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         .child(
             row()
                 .key("queue-order-badge")
-                // Placeholder until the Phase 4 Session snapshot carries queue_ordered.
-                .label("Queue order state pending")
+                .label(if ordered { "Queue ordered" } else { "Queue unordered" })
                 .h(18.0)
                 .px(5.0)
                 .items_center()
                 .radius(2.0)
-                .fill(k.panel_3)
-                .border(1.0, k.border)
-                .child(text("—").font(TextStyle::new(8.5, 700.0)).color(k.muted)),
+                .fill(badge_bg)
+                .border(1.0, badge_border)
+                .child(
+                    text(badge_text)
+                        .font(TextStyle::new(8.5, 700.0))
+                        .color(badge_fg)
+                        .text_case(TextCase::Uppercase),
+                ),
         )
         .child(el().grow(1.0))
         .child(order_button);
@@ -2740,6 +2775,49 @@ mod tests {
     }
 
     #[test]
+    fn queue_badge_and_order_control_reflect_ordered_state() {
+        let idle = render(scene_state("idle"));
+        let badge = idle
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("queue-order-badge"))
+            .expect("idle badge");
+        assert_eq!(badge.label.as_deref(), Some("Queue unordered"));
+        assert!(all_text(&idle).contains("Unordered"));
+        let button = idle
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("order-queue"))
+            .expect("idle order button");
+        assert!(button.disabled, "Order queue needs at least two tracks");
+        assert_eq!(button.label.as_deref(), Some("Order queue"));
+
+        let unordered = render(scene_state("unordered"));
+        assert!(all_text(&unordered).contains("Unordered"));
+        let button = unordered
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("order-queue"))
+            .expect("unordered order button");
+        assert!(!button.disabled);
+
+        let ordered = render(scene_state("ordered"));
+        assert!(all_text(&ordered).contains("Ordered"));
+        let badge = ordered
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("queue-order-badge"))
+            .expect("ordered badge");
+        assert_eq!(badge.label.as_deref(), Some("Queue ordered"));
+        let button = ordered
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("order-queue"))
+            .expect("ordered order button");
+        assert!(!button.disabled);
+    }
+
+    #[test]
     fn crate_view_offers_queue_crate_action() {
         let mut state = scene_state("idle");
         state.library_view = LibraryView::Crate(7);
@@ -2868,6 +2946,7 @@ mod tests {
             "queue row should show the track title and artist: {texts}"
         );
         assert!(has_key(&rt, "queue-order-badge"));
+        assert!(texts.contains("Ordered"));
         assert!(
             texts.contains("Pin"),
             "pinned Queue row should show its Pin marker: {texts}"

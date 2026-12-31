@@ -68,6 +68,8 @@ pub fn library_snapshot() -> LibrarySnapshot {
 pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("idle", scene_idle),
     ("analysing", scene_analysing),
+    ("unordered", scene_unordered),
+    ("ordered", scene_ordered),
     ("playing", scene_playing),
     ("error", scene_error),
 ];
@@ -93,6 +95,7 @@ fn scene_analysing(state: &mut State) {
         track_id: None,
     };
     snapshot.planned_length_seconds = None;
+    snapshot.queue_ordered = false;
     snapshot.import_progress = Some(ImportProgress {
         completed_paths: 0,
         total_paths: 3,
@@ -100,6 +103,35 @@ fn scene_analysing(state: &mut State) {
     state.snapshot = snapshot;
     state.library = library_snapshot();
     state.shutdown();
+}
+
+fn stopped_queue_scene(state: &mut State, ordered: bool) {
+    state.fixture = true;
+    state.connection = ConnectionState::Connected;
+    let mut snapshot = active_snapshot();
+    snapshot.playback_state = TransportState::Stopped;
+    snapshot.transition = None;
+    snapshot.current_track_id = None;
+    snapshot.next_track_id = None;
+    snapshot.preload_lock = PreloadLock {
+        active: false,
+        track_id: None,
+    };
+    snapshot.planned_length_seconds = None;
+    snapshot.queue = vec![1_000_001, 1_000_000];
+    snapshot.pins = Vec::new();
+    snapshot.queue_ordered = ordered;
+    state.snapshot = snapshot;
+    state.library = library_snapshot();
+    state.shutdown();
+}
+
+fn scene_unordered(state: &mut State) {
+    stopped_queue_scene(state, false);
+}
+
+fn scene_ordered(state: &mut State) {
+    stopped_queue_scene(state, true);
 }
 
 fn scene_playing(state: &mut State) {

@@ -339,9 +339,12 @@ mod tests {
 
         let dir = temp_dir("queue-intents");
         let intents_file = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.queue = vec![1_000_001, 1_000_004];
+        session.queue_ordered = false;
         let snapshot = Message::event(
             SESSION_SNAPSHOT_EVENT,
-            serde_json::to_value(fixtures::active_snapshot()).expect("snapshot JSON"),
+            serde_json::to_value(session).expect("snapshot JSON"),
         )
         .to_json_line();
         let library = Message::event(
@@ -396,6 +399,7 @@ mod tests {
         click_at(&mut rt, "crate-row-7");
         rt.frame(1.0 / 60.0);
         click_at(&mut rt, "queue-crate");
+        click_at(&mut rt, "order-queue");
         let (from_x, from_y) = rt.find("crate-row-7").expect("crate row");
         let (to_x, to_y) = rt.find("queue-panel").expect("queue panel");
         rt.pointer_move(from_x, from_y);
@@ -412,7 +416,10 @@ mod tests {
         let mut captured = String::new();
         while Instant::now() < deadline {
             captured = fs::read_to_string(&intents_file).unwrap_or_default();
-            if captured.contains("queue_crate") && captured.contains("remove_queue_entry") {
+            if captured.contains("queue_crate")
+                && captured.contains("remove_queue_entry")
+                && captured.contains("order_queue")
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -436,6 +443,11 @@ mod tests {
         for request in by_method("queue_crate") {
             assert_eq!(request["params"], serde_json::json!({"crate_id": 7}));
         }
+        assert_eq!(by_method("order_queue").len(), 1, "captured: {captured}");
+        assert_eq!(
+            by_method("order_queue")[0]["params"],
+            serde_json::json!({})
+        );
         assert_eq!(by_method("remove_queue_entry").len(), 1, "captured: {captured}");
         assert_eq!(
             by_method("remove_queue_entry")[0]["params"],

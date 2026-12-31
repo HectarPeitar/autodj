@@ -128,6 +128,7 @@ test "ui_brain fixtures decode to every typed intent" {
             QUEUE_CRATE_METHOD,
             MOVE_QUEUE_ENTRY_METHOD,
             REMOVE_QUEUE_ENTRY_METHOD,
+            ORDER_QUEUE_METHOD,
             START_METHOD,
             PAUSE_METHOD,
             RESUME_METHOD,
@@ -172,6 +173,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.current_track_id is .None && idle.next_track_id is .None
         assert idle.playback_state == TransportState.Stopped
         assert idle.order_mode == OrderMode.SmoothFlow
+        assert !idle.queue_ordered
         assert idle.planned_length_seconds is .None
         assert idle.pass_number == 0u64
         assert !idle.fresh_pass_active
@@ -185,6 +187,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.pool == [1000000u64, 1000001u64]
         assert active.queue == [1000001u64]
         assert active.pins == [0u64]
+        assert active.queue_ordered
         assert active.track_features.len() == 2u64
         assert active.track_features[0u64].track_id == 1000000u64
         assert active.track_features[0u64].artist == .Some("artist-a")
@@ -229,6 +232,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert opener.current_track_id is .None
         assert opener.queue == [1000000u64, 1000001u64]
         assert opener.pins == [0u64]
+        assert !opener.queue_ordered
     }
 }
 

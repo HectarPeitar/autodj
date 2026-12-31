@@ -14,6 +14,7 @@ pub const ADD_TO_QUEUE_METHOD: &str = "add_to_queue";
 pub const QUEUE_CRATE_METHOD: &str = "queue_crate";
 pub const MOVE_QUEUE_ENTRY_METHOD: &str = "move_queue_entry";
 pub const REMOVE_QUEUE_ENTRY_METHOD: &str = "remove_queue_entry";
+pub const ORDER_QUEUE_METHOD: &str = "order_queue";
 pub const START_METHOD: &str = "start";
 pub const SET_ORDER_MODE_METHOD: &str = "set_order_mode";
 pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
@@ -138,6 +139,9 @@ pub struct SessionSnapshot {
     /// Pinned Queue entry positions.
     #[serde(default)]
     pub pins: Vec<usize>,
+    /// Whether the stopped Queue is ordered (an empty Queue is unordered).
+    #[serde(default)]
+    pub queue_ordered: bool,
     #[serde(default)]
     pub track_features: Vec<TrackFeatures>,
     pub current_track_id: Option<usize>,

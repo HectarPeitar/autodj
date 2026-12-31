@@ -10,8 +10,9 @@ use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
     CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
     DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
-    LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, OrderMode, PreloadLock,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, ORDER_QUEUE_METHOD, OrderMode,
+    PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
+    REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SessionSnapshot, TransportState,
 };
@@ -635,6 +636,13 @@ impl State {
         self.send_intent(ADD_TO_QUEUE_METHOD, params);
     }
 
+    pub fn order_queue(&mut self) {
+        if self.snapshot.queue.len() < 2 {
+            return;
+        }
+        self.send_intent(ORDER_QUEUE_METHOD, serde_json::json!({}));
+    }
+
     pub fn queue_crate(&mut self, crate_id: usize) {
         if !self
             .library
@@ -987,6 +995,7 @@ pub fn empty_snapshot() -> SessionSnapshot {
         pool: Vec::new(),
         queue: Vec::new(),
         pins: Vec::new(),
+        queue_ordered: false,
         track_features: Vec::new(),
         current_track_id: None,
         next_track_id: None,

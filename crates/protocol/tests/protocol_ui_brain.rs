@@ -6,7 +6,7 @@ use autodj_protocol::{
     CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, Diagnostic,
     IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress, ImportResponse,
     LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD,
-    OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
+    ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
     REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
     RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
@@ -72,6 +72,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         QUEUE_CRATE_METHOD,
         MOVE_QUEUE_ENTRY_METHOD,
         REMOVE_QUEUE_ENTRY_METHOD,
+        ORDER_QUEUE_METHOD,
         START_METHOD,
         PAUSE_METHOD,
         RESUME_METHOD,
@@ -173,6 +174,7 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
         }
     );
     for method in [
+        ORDER_QUEUE_METHOD,
         START_METHOD,
         PAUSE_METHOD,
         RESUME_METHOD,
@@ -209,6 +211,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(idle.next_track_id, None);
     assert_eq!(idle.playback_state, TransportState::Stopped);
     assert_eq!(idle.order_mode, OrderMode::SmoothFlow);
+    assert!(!idle.queue_ordered);
     assert_eq!(idle.planned_length_seconds, None);
     assert_eq!(idle.pass_number, 0);
     assert!(!idle.fresh_pass_active);
@@ -240,6 +243,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.next_track_id, Some(1_000_001));
     assert_eq!(active.playback_state, TransportState::Playing);
     assert_eq!(active.order_mode, OrderMode::SmoothFlow);
+    assert!(active.queue_ordered);
     assert_eq!(active.planned_length_seconds, Some(5_400.0));
     assert_eq!(active.pass_number, 1);
     assert!(!active.fresh_pass_active);
@@ -299,6 +303,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(opener.current_track_id, None);
     assert_eq!(opener.queue, [1_000_000, 1_000_001]);
     assert_eq!(opener.pins, [0]);
+    assert!(!opener.queue_ordered);
 
     let library_event = ui_fixture()
         .into_iter()

@@ -33,6 +33,7 @@ pub const ADD_TO_QUEUE_METHOD: str = "add_to_queue"
 pub const QUEUE_CRATE_METHOD: str = "queue_crate"
 pub const MOVE_QUEUE_ENTRY_METHOD: str = "move_queue_entry"
 pub const REMOVE_QUEUE_ENTRY_METHOD: str = "remove_queue_entry"
+pub const ORDER_QUEUE_METHOD: str = "order_queue"
 pub const START_METHOD: str = "start"
 pub const SET_ORDER_MODE_METHOD: str = "set_order_mode"
 pub const SET_PLANNED_LENGTH_METHOD: str = "set_planned_length"
@@ -582,6 +583,7 @@ pub struct SessionSnapshot {
     pub pool: Vec<u64> = [],
     pub queue: Vec<u64> = [],
     pub pins: Vec<u64> = [],
+    pub queue_ordered: bool = false,
     pub track_features: Vec<TrackFeatures> = [],
     pub current_track_id: Option<u64>,
     pub next_track_id: Option<u64>,

@@ -371,7 +371,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    const SNAPSHOT: &str = r#"{"type":"event","event":"session_snapshot","data":{"pool":[],"queue":[],"pins":[],"track_features":[],"current_track_id":null,"next_track_id":null,"playback_state":"stopped","order_mode":"energy_aware","planned_length_seconds":null,"pass_number":0,"fresh_pass_active":false,"preload_lock":{"active":false,"track_id":null},"transition":null,"import_progress":null,"analysis_progress":[],"warnings":[],"errors":[]}}"#;
+    const SNAPSHOT: &str = r#"{"type":"event","event":"session_snapshot","data":{"pool":[],"queue":[],"pins":[],"queue_ordered":false,"track_features":[],"current_track_id":null,"next_track_id":null,"playback_state":"stopped","order_mode":"energy_aware","planned_length_seconds":null,"pass_number":0,"fresh_pass_active":false,"preload_lock":{"active":false,"track_id":null},"transition":null,"import_progress":null,"analysis_progress":[],"warnings":[],"errors":[]}}"#;
 
     #[cfg(unix)]
     #[test]

@@ -10,6 +10,7 @@ pub struct Session {
     pub pool: Vec<u64>,
     pub queue: Vec<u64>,
     pub pins: Vec<u64>,
+    pub queue_ordered: bool,
     pub track_features: Vec<protocol.TrackFeatures>,
     pub library_tracks: Vec<protocol.LibraryTrack>,
     pub crates: Vec<protocol.Crate>,
@@ -98,6 +99,7 @@ pub fn Session.new() -> Session {
         pool: [],
         queue: [],
         pins: [],
+        queue_ordered: false,
         track_features: [],
         library_tracks: [],
         crates: [],
@@ -134,6 +136,7 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         pool: s.pool.clone(),
         queue: s.queue.clone(),
         pins: s.pins.clone(),
+        queue_ordered: s.queue_ordered,
         track_features: s.track_features.clone(),
         current_track_id: s.current_track_id,
         next_track_id: s.next_track_id,
@@ -564,6 +567,43 @@ fn Session.queue_input(s: Session, candidates: Vec<u64>) -> ordering.OrderInput 
     }
 }
 
+fn Session.is_stopped(s: Session) -> bool {
+    s.current_track_id.is_none() && s.playback_state == protocol.TransportState.Stopped
+}
+
+pub fn Session.order_queue(mut s: Session) -> () fails { QueueEditRejected } {
+    let analysed = 0u64
+    for track_id in s.queue.clone() {
+        if s.track_is_analysed(track_id) {
+            analysed += 1u64
+        }
+    }
+    if analysed < 2u64 {
+        let message = "Order queue needs at least two analysed queued tracks; ${analysed} analysed"
+        s.record_warning("not_enough_tracks", message, .None)
+        fail QueueEditRejected { code: "not_enough_tracks", message: message }
+    }
+    s.clear_warning_code("not_enough_tracks")
+    let input = ordering.OrderInput {
+        order_mode: .EnergyAware,
+        planned_length_seconds: s.planned_length_seconds,
+        tracks: s.queue.clone(),
+        history: s.artist_history(.None),
+        previous_track_id: s.current_track_id,
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        mixing: ordering.Mixing.Harmonic,
+    }
+    let plan = ordering.order_after_latest_pin(s.track_features, input)
+    s.last_ordering = plan.placements
+    s.last_ordering_notes = plan.notes
+    s.pins = plan.pins
+    s.queue = plan.queue
+    s.queue_ordered = s.queue.len() > 0u64
+    s.head_preserved = false
+    let _ = s.sync_next_and_clear_pair()
+}
+
 pub fn Session.replan(mut s: Session) -> () {
     if !s.order_mode.is_supported() {
         return
@@ -585,6 +625,7 @@ pub fn Session.replan(mut s: Session) -> () {
     s.last_ordering_notes = plan.notes
     s.pins = plan.pins
     s.queue = plan.queue
+    s.queue_ordered = s.queue.len() > 0u64
     s.head_preserved = plan.preserved_head
     let _ = s.sync_next_and_clear_pair()
 }
@@ -607,6 +648,9 @@ fn Session.insert_queue_track(mut s: Session, track_id: u64, position: u64) -> b
     }
     if inserted {
         s.pins = pins_after_insert(std.mem.take(mut s.pins), position)
+        if s.is_stopped() {
+            s.queue_ordered = false
+        }
         s.head_preserved = false
         let changed = s.sync_next_and_clear_pair()
         changed
@@ -757,6 +801,9 @@ pub fn Session.move_queue_entry(
     } else {
         s.pins = []
     }
+    if s.is_stopped() {
+        s.queue_ordered = false
+    }
     s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
@@ -781,6 +828,12 @@ pub fn Session.remove_queue_entry(
         fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
     }
     s.pins = pins_after_removal(std.mem.take(mut s.pins), position)
+    if s.is_stopped() {
+        s.queue_ordered = false
+    }
+    if s.queue.len() == 0u64 {
+        s.queue_ordered = false
+    }
     s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
@@ -801,7 +854,11 @@ pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) 
     s.clear_track_warning("missing_analysis", track_id)
     s.clear_track_warning("not_analysed", track_id)
     s.remove_track(track_id)
-    s.replan()
+    if s.current_track_id.is_none() {
+        s.queue_ordered = false
+    } else {
+        s.replan()
+    }
     let existing = s.warnings.find_index { item => item.track_id == .Some(track_id) && item.code == failure.code }
     let warning = protocol.Diagnostic {
         code: failure.code.clone(),
@@ -869,7 +926,11 @@ pub fn Session.set_planned_length(
         .None => (),
     }
     s.planned_length_seconds = planned_length_seconds
-    s.replan()
+    if s.current_track_id.is_some() {
+        s.replan()
+    } else {
+        s.queue_ordered = false
+    }
 }
 
 pub fn Session.mark_started(mut s: Session, now_seconds: f64) -> () {
@@ -949,6 +1010,9 @@ pub fn Session.prepare_playback_from_queue(mut s: Session) -> Option<PlaybackSta
         s.next_track_id = .Some(s.queue[0u64])
     } else {
         s.next_track_id = .None
+    }
+    if s.queue.len() == 0u64 {
+        s.queue_ordered = false
     }
     s.head_preserved = false
     s.playback_state = protocol.TransportState.Stopped
@@ -1230,6 +1294,9 @@ pub fn Session.apply_transition_finished(
         s.next_track_id = .Some(s.queue[0u64])
     } else {
         s.next_track_id = .None
+    }
+    if s.queue.len() == 0u64 {
+        s.queue_ordered = false
     }
     s.head_preserved = false
     s.playback_state = protocol.TransportState.Playing

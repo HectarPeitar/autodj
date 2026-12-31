@@ -5,6 +5,7 @@ test "initial Session snapshot is stopped with Energy aware defaults" {
     assert snapshot.pool.len() == 0u64
     assert snapshot.queue.len() == 0u64
     assert snapshot.pins.len() == 0u64
+    assert !snapshot.queue_ordered
     assert snapshot.track_features.len() == 0u64
     assert snapshot.current_track_id is .None
     assert snapshot.next_track_id is .None
@@ -28,6 +29,7 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"pool\":[]")
     assert encoded.contains("\"playback_state\":\"stopped\"")
     assert encoded.contains("\"order_mode\":\"energy_aware\"")
+    assert encoded.contains("\"queue_ordered\":false")
     assert encoded.contains("\"pass_number\":0")
     assert encoded.contains("\"fresh_pass_active\":false")
     assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
@@ -798,6 +800,125 @@ priv fn arm_locked_default_fade(mut session: Session, to_track_id: u64) -> () {
         warning: .None,
         fallback_reason: .None,
     })
+}
+
+test "stopped Queue edits mark it unordered while Order queue marks it ordered" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    let _ = session.add_to_queue(10u64)?
+    session.finish_analysis(sample_features_with(11u64, 140.0, "8A"))
+    let _ = session.add_to_queue(11u64)?
+    session.finish_analysis(sample_features_with(12u64, 121.0, "8A"))
+    let _ = session.add_to_queue(12u64)?
+    session.finish_analysis(sample_features_with(13u64, 139.0, "8A"))
+    let _ = session.add_to_queue(13u64)?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
+    let ordered = Session.snapshot(session)
+    assert ordered.queue_ordered
+    assert ordered.queue == [10u64, 12u64, 13u64, 11u64]
+
+    session.finish_analysis(sample_features_with(14u64, 125.0, "8A"))
+    let _ = session.add_to_queue(14u64)?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+
+    let _ = session.remove_queue_entry(1u64)?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+
+    let _ = session.move_queue_entry(3u64, 1u64)?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+
+    let ordered_before_plan = Session.snapshot(session).queue.clone()
+    let _ = session.set_planned_length(.Some(3600.0))?
+    let planned = Session.snapshot(session)
+    assert !planned.queue_ordered
+    assert planned.queue == ordered_before_plan
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+
+    let position = session.next_queue_position()
+    assert session.queue_crate_feature(sample_features_with(20u64, 124.0, "8A"), position)
+    assert !Session.snapshot(session).queue_ordered
+}
+
+test "Order queue reorders only rows after the latest Pin around a pinned opener" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(5u8), .Some("artist-a")))
+    let _ = session.add_to_queue(10u64)?
+    session.finish_analysis(sample_features_with_energy_artist(20u64, .Some(5u8), .Some("artist-a")))
+    let _ = session.add_to_queue(20u64)?
+    session.finish_analysis(sample_features_with_energy_artist(21u64, .Some(5u8), .Some("artist-b")))
+    let _ = session.add_to_queue(21u64)?
+    session.pins = [0u64]
+    let _ = session.order_queue()?
+    let opener = Session.snapshot(session)
+    assert opener.queue_ordered
+    assert opener.pins == [0u64]
+    assert opener.queue == [10u64, 21u64, 20u64]
+
+    let boundary = Session.new()
+    boundary.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(7u8)))
+    let _ = boundary.add_to_queue(10u64)?
+    boundary.finish_analysis(sample_features_with_energy(11u64, 120.0, .Some(3u8)))
+    let _ = boundary.add_to_queue(11u64)?
+    boundary.finish_analysis(sample_features_with_energy(12u64, 120.0, .Some(1u8)))
+    let _ = boundary.add_to_queue(12u64)?
+    boundary.finish_analysis(sample_features_with_energy(13u64, 120.0, .Some(9u8)))
+    let _ = boundary.add_to_queue(13u64)?
+    boundary.queue = [10u64, 11u64, 13u64, 12u64]
+    boundary.pins = [1u64]
+    let _ = boundary.order_queue()?
+    let protected = Session.snapshot(boundary)
+    assert protected.queue_ordered
+    assert protected.pins == [1u64]
+    assert protected.queue == [10u64, 11u64, 12u64, 13u64]
+}
+
+test "Order queue refuses below two analysed queued tracks with a clear reason" {
+    let session = Session.new()
+    let empty = try {
+        let _ = session.order_queue()?
+        false
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "not_enough_tracks"
+            assert message.contains("two")
+            assert message.contains("0 analysed")
+            true
+        },
+    }
+    assert empty
+    let refused = Session.snapshot(session)
+    assert !refused.queue_ordered
+    assert refused.warnings.find_index { item => item.code == "not_enough_tracks" } is .Some(_)
+
+    session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
+    let _ = session.add_to_queue(10u64)?
+    let one = try {
+        let _ = session.order_queue()?
+        false
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "not_enough_tracks"
+            assert message.contains("1 analysed")
+            true
+        },
+    }
+    assert one
+    assert !Session.snapshot(session).queue_ordered
+
+    session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.add_to_queue(11u64)?
+    let _ = session.order_queue()?
+    let ordered = Session.snapshot(session)
+    assert ordered.queue_ordered
+    assert ordered.warnings.find_index { item => item.code == "not_enough_tracks" } is .None
 }
 
 test "add_to_queue appends unpinned and inserts below the latest Pin" {
@@ -1609,14 +1730,19 @@ test "planned set length reshapes the upcoming Queue while preserving Pins and l
     assert Session.snapshot(session).order_mode == protocol.OrderMode.EnergyAware
     let initial = Session.snapshot(session).queue.clone()
     let _ = session.set_planned_length(.Some(3600.0))?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
     let medium = Session.snapshot(session).queue.clone()
     assert medium != initial
     assert session.last_ordering.len() == 10u64
     assert session.last_ordering_notes.find_index { note => note.contains("planned length") } is .Some(_)
     let _ = session.set_planned_length(.Some(7200.0))?
+    assert !Session.snapshot(session).queue_ordered
+    let _ = session.order_queue()?
     let long = Session.snapshot(session).queue.clone()
     assert long != medium
     let _ = session.set_planned_length(.None)?
+    let _ = session.order_queue()?
     assert Session.snapshot(session).queue == initial
 
     let _ = session.set_planned_length(.Some(3600.0))?
@@ -1665,13 +1791,16 @@ test "planned set length reshapes a long Pool Queue while preserving Pins and th
     session.replan()
     let initial = Session.snapshot(session).queue.clone()
     let _ = session.set_planned_length(.Some(3600.0))?
+    let _ = session.order_queue()?
     let medium = Session.snapshot(session).queue.clone()
     assert medium != initial
     assert session.last_ordering_notes.find_index { note => note.contains("planned length") } is .Some(_)
     let _ = session.set_planned_length(.Some(7200.0))?
+    let _ = session.order_queue()?
     let long = Session.snapshot(session).queue.clone()
     assert long != medium
     let _ = session.set_planned_length(.None)?
+    let _ = session.order_queue()?
     assert Session.snapshot(session).queue == initial
 
     let _ = session.set_planned_length(.Some(3600.0))?

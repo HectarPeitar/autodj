@@ -332,6 +332,28 @@ pub fn handle_set_order_mode_intent(
     }
 }
 
+pub fn handle_order_queue_intent(
+    mut logs: SessionLog,
+    mut session: Session,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let result: Result<(), QueueEditRejected> = try { session.order_queue()? }
+    match result {
+        .Ok(()) => {
+            log_ordering(mut logs, session, "order_queue")
+            log_next_track(mut logs, session, "order_queue", .None)
+            if reply_ok_and_snapshot(mut logs, id, session) { .Continue } else { .ExitOk }
+        },
+        .Err(rejection) => {
+            logs.warning(rejection.code, rejection.message, .None)
+            if !reply_error(mut logs, id, rejection.code, rejection.message) {
+                return .ExitOk
+            }
+            if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        },
+    }
+}
+
 pub fn handle_add_to_queue_intent(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
