@@ -1832,6 +1832,52 @@ mod tests {
         assert!(rt.window_closed());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn normal_session_end_closes_window_instead_of_showing_link_error() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("normal-end");
+        let active = snapshot_line(&fixtures::active_snapshot());
+        let stopped = snapshot_line(&stopped_session(false, vec![1_000_001, 1_000_000]));
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n",
+                active.trim_end(),
+                stopped.trim_end()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut shell = None;
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if let Some(request) = rt.take_shell_request() {
+                shell = Some(request);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(shell, Some(rune::Shell::Close));
+        assert!(!matches!(rt.state.connection, ConnectionState::Failed { .. }));
+        assert!(rt.find("error-screen").is_none());
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Stopped);
+        assert!(rt.state.link.is_none(), "the dead Brain link is retired");
+    }
+
     #[test]
     fn ordering_progress_bar_advances_while_the_dialog_is_open() {
         let state = fixtures::scene_state("ordering");

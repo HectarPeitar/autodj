@@ -2757,23 +2757,29 @@ fn format_bpm(bpm: f64) -> String {
 }
 
 fn format_planned_length(seconds: Option<f64>) -> String {
-    match seconds {
-        None => "Off".to_string(),
-        Some(seconds) if !seconds.is_finite() => "Off".to_string(),
-        Some(seconds) if seconds <= 0.0 => "Off".to_string(),
-        Some(seconds) => {
-            let minutes = (seconds / 60.0).round() as u64;
-            if minutes < 60 {
-                format!("{minutes} min")
-            } else if minutes % 60 == 0 {
-                format!("{} h", minutes / 60)
-            } else if minutes % 30 == 0 {
-                format!("{:.1} h", minutes as f64 / 60.0)
-            } else {
-                format!("{minutes} min")
-            }
-        }
+    let Some(seconds) = seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0) else {
+        return "Off".to_string();
+    };
+    if seconds < 60.0 {
+        return format!("{} s", format_trimmed(seconds, 2));
     }
+    let minutes = seconds / 60.0;
+    if minutes < 60.0 {
+        return format!("{} min", format_trimmed(minutes, 2));
+    }
+    let rounded = minutes.round() as u64;
+    if rounded % 60 == 0 {
+        format!("{} h", rounded / 60)
+    } else if rounded % 30 == 0 {
+        format!("{:.1} h", rounded as f64 / 60.0)
+    } else {
+        format!("{rounded} min")
+    }
+}
+
+fn format_trimmed(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn format_runout_placeholder() -> String {
@@ -3905,6 +3911,9 @@ mod tests {
             (Some(5400.0), "1.5 h"),
             (Some(7200.0), "2 h"),
             (Some(2700.0), "45 min"),
+            (Some(12.0), "12 s"),
+            (Some(75.0), "1.25 min"),
+            (Some(90.0), "1.5 min"),
         ] {
             let mut state = scene_state("playing");
             state.snapshot.planned_length_seconds = seconds;
