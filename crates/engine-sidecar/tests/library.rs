@@ -176,6 +176,41 @@ fn failed_analysis_is_surfaced_and_reanalyse_forces_a_fresh_run() {
     assert!(kinds.contains(&ANALYSIS_FAILED_EVENT), "kinds: {kinds:?}");
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
+
+    let mut restarted = EngineProcess::spawn(root);
+    let listed = library_list(&mut restarted, 1);
+    let bad_track = listed.tracks.iter().find(|track| track.track_id == bad_id).unwrap();
+    assert_eq!(
+        bad_track.analysis_status,
+        AnalysisStatus::Failed {
+            message: failure.message.clone()
+        },
+        "failed status survives a relaunch"
+    );
+    write_fixture_wav(&bad, 2);
+    let accepted = restarted.reanalyse_request(2, &[bad_id]);
+    assert_eq!(accepted.queued, [bad_id]);
+    let events = restarted.wait_for_analysis(&[bad_id]);
+    assert!(events.iter().any(|message| matches!(
+        message,
+        Message::Event(event) if event.event == ANALYSIS_FINISHED_EVENT
+    )));
+    let listed = library_list(&mut restarted, 3);
+    let bad_track = listed.tracks.iter().find(|track| track.track_id == bad_id).unwrap();
+    assert_eq!(bad_track.analysis_status, AnalysisStatus::Analysed);
+    let output = restarted.finish_clean();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+
+    let mut restarted = EngineProcess::spawn(root);
+    let listed = library_list(&mut restarted, 1);
+    let bad_track = listed.tracks.iter().find(|track| track.track_id == bad_id).unwrap();
+    assert_eq!(
+        bad_track.analysis_status,
+        AnalysisStatus::Analysed,
+        "successful reanalysis clears the persisted failure"
+    );
+    let output = restarted.finish_clean();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
 }
 
 #[test]

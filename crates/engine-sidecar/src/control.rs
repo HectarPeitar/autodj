@@ -1,7 +1,7 @@
 //! The single control-loop thread: owns the Library, playback state and
 //! protocol writer while a stdin reader feeds it lines over a channel.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -118,6 +118,10 @@ pub fn run<W: Write>(
     features: FeatureStore,
 ) -> Result<(), String> {
     let (worker, worker_events) = AnalysisWorker::spawn()?;
+    let failed = features.load_failures().unwrap_or_else(|error| {
+        eprintln!("autodj-engine-sidecar: {error}");
+        HashMap::new()
+    });
     let mut server = Server {
         writer,
         library,
@@ -125,7 +129,7 @@ pub fn run<W: Write>(
         worker,
         worker_events,
         in_progress: HashMap::new(),
-        failed: HashMap::new(),
+        failed,
         playback: None,
         pending: None,
         queued: VecDeque::new(),
@@ -352,11 +356,15 @@ impl<W: Write> Server<W> {
         self.library
             .save_phrases(track.id, phrase_markers)
             .map_err(|error| format!("failed to save phrases for track {}: {error}", track.id))?;
-        self.features.save(features)
+        self.features.save(features)?;
+        self.features.clear_failure(features.track_id)
     }
 
     fn emit_analysis_failure(&mut self, track_id: usize, code: &str, message: String) {
         self.in_progress.remove(&track_id);
+        if let Err(error) = self.features.save_failure(track_id, &message) {
+            eprintln!("autodj-engine-sidecar: {error}");
+        }
         self.failed.insert(track_id, message.clone());
         let data = serde_json::to_value(AnalysisFailure {
             track_id,
@@ -681,7 +689,7 @@ impl<W: Write> Server<W> {
                             queue.push((track_id, track));
                         }
                         let mut cached_events = Vec::new();
-                        let mut submitted = std::collections::HashSet::new();
+                        let mut submitted = HashSet::new();
                         for (track_id, track) in queue {
                             if !reanalyse && !self.failed.contains_key(&track_id) {
                                 match self.features.load(track_id) {

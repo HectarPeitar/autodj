@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -23,6 +24,10 @@ impl FeatureStore {
             "CREATE TABLE IF NOT EXISTS autodj_track_features (
                 track_id INTEGER PRIMARY KEY,
                 features TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autodj_track_failures (
+                track_id INTEGER PRIMARY KEY,
+                message TEXT NOT NULL
             )",
         )
         .map_err(|error| format!("failed to create feature store table: {error}"))?;
@@ -40,6 +45,46 @@ impl FeatureStore {
             )
             .map_err(|error| format!("failed to save feature record: {error}"))?;
         Ok(())
+    }
+
+    pub fn save_failure(&self, track_id: usize, message: &str) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO autodj_track_failures (track_id, message) VALUES (?1, ?2)
+                 ON CONFLICT(track_id) DO UPDATE SET message = excluded.message",
+                params![track_id as i64, message],
+            )
+            .map_err(|error| format!("failed to save analysis failure: {error}"))?;
+        Ok(())
+    }
+
+    pub fn clear_failure(&self, track_id: usize) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM autodj_track_failures WHERE track_id = ?1",
+                [track_id as i64],
+            )
+            .map_err(|error| format!("failed to clear analysis failure: {error}"))?;
+        Ok(())
+    }
+
+    pub fn load_failures(&self) -> Result<HashMap<usize, String>, String> {
+        let mut statement = self
+            .db
+            .prepare("SELECT track_id, message FROM autodj_track_failures")
+            .map_err(|error| format!("failed to read analysis failures: {error}"))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)? as usize, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| format!("failed to read analysis failures: {error}"))?;
+        let mut failures = HashMap::new();
+        for row in rows {
+            let (track_id, message) =
+                row.map_err(|error| format!("failed to read analysis failures: {error}"))?;
+            failures.insert(track_id, message);
+        }
+        Ok(failures)
     }
 
     pub fn load(&self, track_id: usize) -> Result<Option<TrackFeatures>, String> {

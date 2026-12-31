@@ -1,7 +1,8 @@
 # Phase 4: Rune UI — settled design
 
-Status: settled by the product grill, not implemented yet. This document is the
-reference for Phase 4 work; `GLOSSARY.md` holds the domain terms and
+Status: settled by the product grill; Phase 4 implementation is in progress
+(the persistent Library slice landed in #26). This document is the reference
+for Phase 4 work; `GLOSSARY.md` holds the domain terms and
 `docs/adr/0004-crates-and-explicit-queue.md` records the main shift.
 
 ## 1. Model

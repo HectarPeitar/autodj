@@ -67,3 +67,15 @@ pub fn library_track(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::metadata_identity;
+
+    #[test]
+    fn metadata_identity_trims_and_maps_blank_to_unknown() {
+        assert_eq!(metadata_identity("  token-a  "), Some("token-a".into()));
+        assert_eq!(metadata_identity(""), None);
+        assert_eq!(metadata_identity("   \t"), None);
+    }
+}

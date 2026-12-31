@@ -106,7 +106,7 @@ impl State {
         self.fixture
     }
 
-    #[allow(dead_code)] // Used by headless tests and kept as the UI search entry point.
+    #[allow(dead_code)] // Test helper for exercising the search filter headlessly.
     pub fn set_search(&mut self, query: &str) {
         self.search = TextEdit::new(query);
     }

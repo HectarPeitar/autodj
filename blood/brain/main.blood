@@ -118,20 +118,9 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
 
     let pending: Vec<PendingRequest> = []
     let next_engine_id = 1u64
-    let library_id = next_engine_id
-    next_engine_id += 1u64
-    let library_request = protocol.Message.Request {
-        id: library_id,
-        method: protocol.LIBRARY_LIST_METHOD,
-        params: std.json.object().finish(),
-    }
-    if send_engine(mut logs, mut engine, library_request) {
-        pending.push(PendingRequest {
-            engine_id: library_id,
-            ui_id: .None,
-            kind: .LibraryList,
-            total_paths: 0u64,
-        })
+    match send_library_list_request(mut logs, mut engine, mut pending, mut next_engine_id) {
+        .Continue => (),
+        _ => (),
     }
     let running = true
     let exit_code = 0u8
@@ -778,24 +767,7 @@ fn handle_engine_response(
                         if !send_snapshot(mut logs, session) {
                             return .ExitOk
                         }
-                        let engine_id = next_engine_id
-                        next_engine_id += 1u64
-                        let library_request = protocol.Message.Request {
-                            id: engine_id,
-                            method: protocol.LIBRARY_LIST_METHOD,
-                            params: std.json.object().finish(),
-                        }
-                        if send_engine(mut logs, mut engine, library_request) {
-                            pending.push(PendingRequest {
-                                engine_id: engine_id,
-                                ui_id: .None,
-                                kind: .LibraryList,
-                                total_paths: 0u64,
-                            })
-                            .Continue
-                        } else {
-                            .ExitOk
-                        }
+                        send_library_list_request(mut logs, mut engine, mut pending, mut next_engine_id)
                     },
                     .None => malformed_payload(mut logs, line, "import response payload"),
                 }
@@ -1580,6 +1552,32 @@ fn malformed_payload(mut logs: SessionLog, line: str, label: str) -> Outcome nee
     .ExitError
 }
 
+fn send_library_list_request(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: protocol.LIBRARY_LIST_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .None,
+            kind: .LibraryList,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
 fn send_disarm(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
@@ -2190,6 +2188,22 @@ fn encode_params<T: std.Json>(value: T) -> Option<std.json.Value> {
     encoded
 }
 
+fn send_ui_event(
+    mut logs: SessionLog,
+    event_name: str,
+    value: std.json.Value,
+) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let event = protocol.Message.Event {
+        event: event_name.clone(),
+        data: value.clone(),
+    }
+    let sent = send_ui(event)
+    if !sent {
+        logs.ui_link_failure("write_failed", "failed to write to the UI link", .None)
+    }
+    sent
+}
+
 fn send_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
     let snapshot = Session.snapshot(s)
     let encoded = std.json.encode(snapshot)
@@ -2201,15 +2215,7 @@ fn send_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio
             return false
         },
     }
-    let event = protocol.Message.Event {
-        event: protocol.SESSION_SNAPSHOT_EVENT,
-        data: value,
-    }
-    let sent = send_ui(event)
-    if !sent {
-        logs.ui_link_failure("write_failed", "failed to write to the UI link", .None)
-    }
-    sent
+    send_ui_event(mut logs, protocol.SESSION_SNAPSHOT_EVENT, value)
 }
 
 fn send_library_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
@@ -2223,13 +2229,5 @@ fn send_library_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.s
             return false
         },
     }
-    let event = protocol.Message.Event {
-        event: protocol.LIBRARY_SNAPSHOT_EVENT,
-        data: value,
-    }
-    let sent = send_ui(event)
-    if !sent {
-        logs.ui_link_failure("write_failed", "failed to write to the UI link", .None)
-    }
-    sent
+    send_ui_event(mut logs, protocol.LIBRARY_SNAPSHOT_EVENT, value)
 }

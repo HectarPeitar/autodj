@@ -843,7 +843,7 @@ done"#,
     let mut saw_import_errors = false;
     let mut saw_library_progress = false;
     let mut saw_library_final = false;
-    let mut saw_open_pool_ok = false;
+    let mut saw_import_library_ok = false;
     let final_snapshot: SessionSnapshot = loop {
         match brain.read_message() {
             Message::Response(response) => {
@@ -865,7 +865,7 @@ done"#,
                 );
                 assert_eq!(payload.errors.len(), 1);
                 assert_eq!(payload.errors[0].path, "/music/missing.wav");
-                saw_open_pool_ok = true;
+                saw_import_library_ok = true;
             }
             Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
                 let library: LibrarySnapshot =
@@ -915,7 +915,7 @@ done"#,
                     assert_eq!(snapshot.warnings[0].code, "analysis_failed");
                     assert_eq!(snapshot.warnings[0].message, "could not decode audio");
                     assert_eq!(snapshot.warnings[0].track_id, Some(101));
-                    if saw_library_final && saw_open_pool_ok {
+                    if saw_library_final && saw_import_library_ok {
                         break snapshot;
                     }
                 }
@@ -950,7 +950,7 @@ done"#,
         "missing Library analysis progress snapshot"
     );
     assert!(saw_library_final, "missing final Library snapshot statuses");
-    assert!(saw_open_pool_ok, "missing import_library response");
+    assert!(saw_import_library_ok, "missing import_library response");
     assert_eq!(
         final_snapshot.import_progress,
         Some(autodj_protocol::ImportProgress {
@@ -1069,13 +1069,13 @@ done"#,
         IMPORT_LIBRARY_METHOD,
         serde_json::json!({"paths": ["/music/good.wav"]}),
     ));
-    let mut open_pool_ok_again = false;
+    let mut import_library_ok_again = false;
     loop {
         match brain.read_message() {
             Message::Response(response) => {
                 assert_eq!(response.id, 2);
                 assert!(response.error.is_none());
-                open_pool_ok_again = true;
+                import_library_ok_again = true;
             }
             Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {}
             Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
@@ -1090,7 +1090,7 @@ done"#,
             other => panic!("unexpected message: {other:?}"),
         }
     }
-    assert!(open_pool_ok_again, "second open_pool response");
+    assert!(import_library_ok_again, "second import_library response");
     brain.send(&Message::request(3, STOP_METHOD, serde_json::json!({})));
     match brain.read_message() {
         Message::Response(response) => assert_eq!(response.id, 3),
@@ -2697,8 +2697,9 @@ fn terminal_brain_client_edits_queue_and_observes_preload_lock_refusal() {
         ),
         "stdout: {stdout}"
     );
-    assert!(
-        stdout.contains("Response add_to_queue ok {}"),
+    assert_eq!(
+        stdout.matches("Response add_to_queue ok {}").count(),
+        2,
         "stdout: {stdout}"
     );
     assert!(
@@ -2707,10 +2708,6 @@ fn terminal_brain_client_edits_queue_and_observes_preload_lock_refusal() {
     );
     assert!(
         stdout.contains("Response remove_queue_entry ok {}"),
-        "stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("Response add_to_queue ok {}"),
         "stdout: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
@@ -3745,7 +3742,7 @@ done"#,
                 assert!(response.error.is_none(), "import error: {response:?}");
                 let payload: autodj_protocol::ImportResponse =
                     serde_json::from_value(response.ok.clone().expect("import ok payload"))
-                        .expect("open_pool response is an ImportResponse");
+                        .expect("import_library response is an ImportResponse");
                 let ids: Vec<usize> = payload.tracks.iter().map(|track| track.track_id).collect();
                 assert_eq!(ids, vec![300, 301]);
                 break ids;

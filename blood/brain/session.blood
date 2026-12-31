@@ -558,26 +558,6 @@ fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures)
     }
 }
 
-pub fn Session.try_add_to_pool(mut s: Session, track_id: u64) -> bool {
-    let index = s.track_features.find_index { item => item.track_id == track_id }
-    match index {
-        .Some(_) => {
-            s.clear_track_warning("missing_analysis", track_id)
-            let pooled = s.pool.find_index { item => item == track_id }.is_some()
-            let is_current = s.current_track_id == .Some(track_id)
-            let in_queue = s.queue.find_index { item => item == track_id }.is_some()
-            if !pooled {
-                s.pool.push(track_id)
-                s.replan()
-            } else if !is_current && !in_queue {
-                s.replan()
-            }
-            true
-        },
-        .None => false,
-    }
-}
-
 pub fn Session.validate_add_to_queue(
     mut s: Session,
     track_id: u64,

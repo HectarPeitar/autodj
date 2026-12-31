@@ -779,16 +779,11 @@ priv fn arm_locked_default_fade(mut session: Session, to_track_id: u64) -> () {
     })
 }
 
-test "add_to_pool and add_to_queue intents update the snapshot and create Pins" {
+test "add_to_queue inserts into the snapshot and creates Pins" {
     let session = Session.new()
     session.finish_analysis(sample_features_with(10u64, 120.0, "8A"))
     session.finish_analysis(sample_features_with(11u64, 121.0, "8A"))
-    session.track_features.push(sample_features_with(12u64, 122.0, "8A"))
-
-    assert !session.try_add_to_pool(99u64)
-    assert Session.snapshot(session).pool == [10u64, 11u64]
-
-    assert session.try_add_to_pool(12u64)
+    session.finish_analysis(sample_features_with(12u64, 122.0, "8A"))
     let pooled = Session.snapshot(session)
     assert pooled.pool == [10u64, 11u64, 12u64]
     assert pooled.queue == [10u64, 11u64, 12u64]
@@ -1532,19 +1527,6 @@ test "multi-Pin re-planning keeps every pinned track at its position" {
     assert snapshot.queue[1u64] == 11u64
     assert snapshot.queue[3u64] == 13u64
     assert snapshot.pins == [1u64, 3u64]
-}
-
-test "add_to_pool restores a Pool track removed from the Queue" {
-    let session = start_session_with_tracks([10u64, 11u64, 12u64])
-    let removed = session.remove_queue_entry(1u64)?
-    assert !removed.next_changed
-    assert Session.snapshot(session).queue == [11u64]
-    assert Session.snapshot(session).pool == [10u64, 11u64, 12u64]
-
-    assert session.try_add_to_pool(12u64)
-    let restored = Session.snapshot(session)
-    assert restored.queue == [11u64, 12u64]
-    assert restored.next_track_id == .Some(11u64)
 }
 
 test "changing Order mode during the Preload lock preserves next and its plan and clears Pins" {

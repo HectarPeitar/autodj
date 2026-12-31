@@ -257,8 +257,8 @@ pub struct TrackFeatures {
     pub mix_points: Vec<MixPoint> = [],
 }
 
-/// Trims an artist tag and maps missing or blank metadata to unknown (`None`).
-/// Kept aligned with the Engine's `pipeline::artist_identity` rule.
+/// Trims a metadata tag (artist, title or album) and maps missing or blank tags to unknown (`None`).
+/// Kept aligned with the Engine's `library::metadata_identity` rule.
 pub fn normalize_artist(value: Option<str>) -> Option<str> {
     match value {
         .Some(artist) => {

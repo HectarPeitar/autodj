@@ -47,13 +47,6 @@ pub struct LibraryListResponse {
     pub tracks: Vec<LibraryTrack>,
 }
 
-impl From<LibraryListResponse> for LibrarySnapshot {
-    fn from(response: LibraryListResponse) -> Self {
-        Self {
-            tracks: response.tracks,
-        }
-    }
-}
 
 /// Parameters of a [`REANALYSE_METHOD`] request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
