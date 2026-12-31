@@ -7,12 +7,15 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use autodj_protocol::{
-    ANALYSE_METHOD, ARM_METHOD, AnalyseRequest, AnalyseResponse, ArmRequest, ArmResponse,
-    DISARM_METHOD, Event, Handshake, IMPORT_METHOD, ImportRequest, ImportResponse,
-    LIBRARY_LIST_METHOD, LibraryListResponse, MIX_PLAN_METHOD, Message, MixPlan, MixPlanRequest,
-    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD, PlayRequest,
-    PlayResponse, PlaybackStateEvent, PreloadResponse, REANALYSE_METHOD, RESUME_METHOD,
-    ReanalyseRequest, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
+    ADD_TO_CRATE_METHOD, ANALYSE_METHOD, ARM_METHOD, AnalyseRequest, AnalyseResponse, ArmRequest,
+    ArmResponse, CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest,
+    DELETE_CRATE_METHOD, DISARM_METHOD, DeleteCrateRequest, Event, Handshake, IMPORT_METHOD,
+    ImportRequest, ImportResponse, LIBRARY_LIST_METHOD, LibraryListResponse, MIX_PLAN_METHOD,
+    Message, MixPlan, MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
+    PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse,
+    REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
+    ReanalyseRequest, RenameCrateRequest, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
+    SeekResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -175,6 +178,68 @@ impl EngineClient {
 
     pub fn library_list(&mut self) -> Result<LibraryListResponse, EngineError> {
         self.request_payload(LIBRARY_LIST_METHOD, no_params())
+    }
+
+    pub fn create_crate(&mut self, name: &str, track_ids: &[usize]) -> Result<Crate, EngineError> {
+        let params = serde_json::to_value(CreateCrateRequest {
+            name: name.to_string(),
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode create_crate request: {error}"))
+        })?;
+        self.request_payload(CREATE_CRATE_METHOD, params)
+    }
+
+    pub fn rename_crate(&mut self, crate_id: usize, name: &str) -> Result<Crate, EngineError> {
+        let params = serde_json::to_value(RenameCrateRequest {
+            crate_id,
+            name: name.to_string(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode rename_crate request: {error}"))
+        })?;
+        self.request_payload(RENAME_CRATE_METHOD, params)
+    }
+
+    pub fn delete_crate(&mut self, crate_id: usize) -> Result<(), EngineError> {
+        let params = serde_json::to_value(DeleteCrateRequest { crate_id }).map_err(|error| {
+            EngineError::Protocol(format!("failed to encode delete_crate request: {error}"))
+        })?;
+        let _: Value = self.request_payload(DELETE_CRATE_METHOD, params)?;
+        Ok(())
+    }
+
+    pub fn add_to_crate(
+        &mut self,
+        crate_id: usize,
+        track_ids: &[usize],
+    ) -> Result<Crate, EngineError> {
+        let params = serde_json::to_value(CrateTracksRequest {
+            crate_id,
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode add_to_crate request: {error}"))
+        })?;
+        self.request_payload(ADD_TO_CRATE_METHOD, params)
+    }
+
+    pub fn remove_from_crate(
+        &mut self,
+        crate_id: usize,
+        track_ids: &[usize],
+    ) -> Result<Crate, EngineError> {
+        let params = serde_json::to_value(CrateTracksRequest {
+            crate_id,
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!(
+                "failed to encode remove_from_crate request: {error}"
+            ))
+        })?;
+        self.request_payload(REMOVE_FROM_CRATE_METHOD, params)
     }
 
     pub fn reanalyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {

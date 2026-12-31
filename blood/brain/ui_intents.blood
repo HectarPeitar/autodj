@@ -111,6 +111,193 @@ pub fn handle_reanalyse_tracks_intent(
     }
 }
 
+fn send_crate_request(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    method: str,
+    move engine_params: std.json.Value,
+    kind: PendingKind,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: method.clone(),
+        params: engine_params,
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .Some(id),
+            kind: kind,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
+pub fn handle_create_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.CreateCrateRequest>(params) {
+        .Some(request) => match encode_params(request) {
+            .Some(engine_params) => send_crate_request(
+                mut logs, mut engine, mut pending, mut next_engine_id, id,
+                protocol.CREATE_CRATE_METHOD, move engine_params, .CrateCreate,
+            ),
+            .None => {
+                log("failed to encode create_crate request params")
+                .ExitError
+            },
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid create_crate params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_rename_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.RenameCrateRequest>(params) {
+        .Some(request) => {
+            let crate_id = request.crate_id
+            match encode_params(request) {
+                .Some(engine_params) => send_crate_request(
+                    mut logs, mut engine, mut pending, mut next_engine_id, id,
+                    protocol.RENAME_CRATE_METHOD, move engine_params, .CrateRename { crate_id: crate_id },
+                ),
+                .None => {
+                    log("failed to encode rename_crate request params")
+                    .ExitError
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid rename_crate params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_delete_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.DeleteCrateRequest>(params) {
+        .Some(request) => {
+            let crate_id = request.crate_id
+            match encode_params(request) {
+                .Some(engine_params) => send_crate_request(
+                    mut logs, mut engine, mut pending, mut next_engine_id, id,
+                    protocol.DELETE_CRATE_METHOD, move engine_params, .CrateDelete { crate_id: crate_id },
+                ),
+                .None => {
+                    log("failed to encode delete_crate request params")
+                    .ExitError
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid delete_crate params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_add_to_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.CrateTracksRequest>(params) {
+        .Some(request) => {
+            let crate_id = request.crate_id
+            match encode_params(request) {
+                .Some(engine_params) => send_crate_request(
+                    mut logs, mut engine, mut pending, mut next_engine_id, id,
+                    protocol.ADD_TO_CRATE_METHOD, move engine_params, .CrateAdd { crate_id: crate_id },
+                ),
+                .None => {
+                    log("failed to encode add_to_crate request params")
+                    .ExitError
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid add_to_crate params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_remove_from_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.CrateTracksRequest>(params) {
+        .Some(request) => {
+            let crate_id = request.crate_id
+            match encode_params(request) {
+                .Some(engine_params) => send_crate_request(
+                    mut logs, mut engine, mut pending, mut next_engine_id, id,
+                    protocol.REMOVE_FROM_CRATE_METHOD, move engine_params, .CrateRemove { crate_id: crate_id },
+                ),
+                .None => {
+                    log("failed to encode remove_from_crate request params")
+                    .ExitError
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid remove_from_crate params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
 pub fn handle_set_order_mode_intent(
     mut logs: SessionLog,
     mut session: Session,

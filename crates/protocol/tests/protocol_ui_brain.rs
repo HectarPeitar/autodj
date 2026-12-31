@@ -2,11 +2,13 @@ mod common;
 use common::fixture_lines;
 
 use autodj_protocol::{
-    ADD_TO_QUEUE_METHOD, AddToQueueRequest, ArmMode, Diagnostic, IMPORT_LIBRARY_METHOD,
-    ImportLibraryRequest, ImportProgress, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
-    MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD,
-    PreloadLock, REANALYSE_TRACKS_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
-    ReanalyseTracksRequest, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, ArmMode, CREATE_CRATE_METHOD,
+    CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, Diagnostic,
+    IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress, ImportResponse,
+    LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD,
+    OrderMode, PAUSE_METHOD, PreloadLock, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
+    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
     SetPlannedLengthRequest, TransitionState, TransitionStatus, TransportState,
 };
@@ -75,6 +77,11 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         STOP_METHOD,
         SET_ORDER_MODE_METHOD,
         SET_PLANNED_LENGTH_METHOD,
+        CREATE_CRATE_METHOD,
+        RENAME_CRATE_METHOD,
+        DELETE_CRATE_METHOD,
+        ADD_TO_CRATE_METHOD,
+        REMOVE_FROM_CRATE_METHOD,
     ] {
         assert!(methods.contains(&method), "missing intent fixture {method}");
     }
@@ -126,6 +133,38 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
         request_params::<SetPlannedLengthRequest>(SET_PLANNED_LENGTH_METHOD, 1),
         SetPlannedLengthRequest {
             planned_length_seconds: None
+        }
+    );
+    assert_eq!(
+        request_params::<CreateCrateRequest>(CREATE_CRATE_METHOD, 0),
+        CreateCrateRequest {
+            name: "Warm-up".into(),
+            track_ids: vec![1_000_000],
+        }
+    );
+    assert_eq!(
+        request_params::<RenameCrateRequest>(RENAME_CRATE_METHOD, 0),
+        RenameCrateRequest {
+            crate_id: 7,
+            name: "Warm up".into(),
+        }
+    );
+    assert_eq!(
+        request_params::<DeleteCrateRequest>(DELETE_CRATE_METHOD, 0),
+        DeleteCrateRequest { crate_id: 7 }
+    );
+    assert_eq!(
+        request_params::<CrateTracksRequest>(ADD_TO_CRATE_METHOD, 0),
+        CrateTracksRequest {
+            crate_id: 7,
+            track_ids: vec![1_000_000, 1_000_001],
+        }
+    );
+    assert_eq!(
+        request_params::<CrateTracksRequest>(REMOVE_FROM_CRATE_METHOD, 0),
+        CrateTracksRequest {
+            crate_id: 7,
+            track_ids: vec![1_000_000],
         }
     );
     for method in [
@@ -261,6 +300,11 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
         serde_json::from_value(library_event.data).expect("library snapshot payload");
     assert_eq!(library.tracks.len(), 5);
     assert_eq!(library.tracks[0].title, "Title 1000000");
+    assert_eq!(library.crates.len(), 2);
+    assert_eq!(library.crates[0].crate_id, 7);
+    assert_eq!(library.crates[0].name, "Warm-up");
+    assert_eq!(library.crates[0].track_ids, [1_000_000, 1_000_001]);
+    assert!(library.crates[1].track_ids.is_empty());
 }
 
 #[test]

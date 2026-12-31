@@ -1,4 +1,14 @@
 {"type":"request","id":40,"method":"library_list","params":{}}
-{"type":"response","id":40,"ok":{"tracks":[{"track_id":1000000,"title":"Title 1000000","artist":"artist-a","album":"album-a","duration":40.0,"bpm":120.0,"key":"8B","energy_rating":6,"analysis_status":{"status":"analysed"}},{"track_id":1000002,"title":"Title 1000002","artist":"artist-b","album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"failed","message":"could not decode audio"}},{"track_id":1000003,"title":"Title 1000003","artist":null,"album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"analysing","progress":0.75}},{"track_id":1000004,"title":"Title 1000004","artist":null,"album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"unanalysed"}}]}}
+{"type":"response","id":40,"ok":{"tracks":[{"track_id":1000000,"title":"Title 1000000","artist":"artist-a","album":"album-a","duration":40.0,"bpm":120.0,"key":"8B","energy_rating":6,"analysis_status":{"status":"analysed"}},{"track_id":1000002,"title":"Title 1000002","artist":"artist-b","album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"failed","message":"could not decode audio"}},{"track_id":1000003,"title":"Title 1000003","artist":null,"album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"analysing","progress":0.75}},{"track_id":1000004,"title":"Title 1000004","artist":null,"album":null,"duration":0.0,"bpm":0.0,"key":"","energy_rating":null,"analysis_status":{"status":"unanalysed"}}],"crates":[{"crate_id":7,"name":"Warm-up","track_ids":[1000000]},{"crate_id":8,"name":"Peak","track_ids":[]}]}}
 {"type":"request","id":41,"method":"reanalyse","params":{"track_ids":[1000002]}}
 {"type":"response","id":41,"ok":{"queued":[1000002]}}
+{"type":"request","id":42,"method":"create_crate","params":{"name":"Closing","track_ids":[1000002]}}
+{"type":"response","id":42,"ok":{"crate_id":9,"name":"Closing","track_ids":[1000002]}}
+{"type":"request","id":43,"method":"rename_crate","params":{"crate_id":7,"name":"Warm up"}}
+{"type":"response","id":43,"ok":{"crate_id":7,"name":"Warm up","track_ids":[1000000]}}
+{"type":"request","id":44,"method":"add_to_crate","params":{"crate_id":7,"track_ids":[1000002,1000000]}}
+{"type":"response","id":44,"ok":{"crate_id":7,"name":"Warm up","track_ids":[1000000,1000002]}}
+{"type":"request","id":45,"method":"remove_from_crate","params":{"crate_id":7,"track_ids":[1000000]}}
+{"type":"response","id":45,"ok":{"crate_id":7,"name":"Warm up","track_ids":[1000002]}}
+{"type":"request","id":46,"method":"delete_crate","params":{"crate_id":9}}
+{"type":"response","id":46,"ok":{}}

@@ -7,11 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    AnalysisStatus, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
-    OrderMode, PreloadLock, REANALYSE_TRACKS_METHOD, ReanalyseTracksRequest, RequestId,
-    SessionSnapshot, TransportState,
+    ADD_TO_CRATE_METHOD, AnalysisStatus, CREATE_CRATE_METHOD, Crate, CrateTracksRequest,
+    CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD,
+    ImportLibraryRequest, LibrarySnapshot, LibraryTrack, OrderMode, PreloadLock,
+    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
+    RenameCrateRequest, RequestId, SessionSnapshot, TransportState,
 };
-use rune::{AppHandle, FileDialogOptions, TextEdit, Tx};
+use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
 
@@ -83,6 +85,24 @@ impl LibrarySortColumn {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LibraryView {
+    All,
+    Crate(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CrateDialog {
+    Create { track_ids: Vec<usize> },
+    Rename { crate_id: usize },
+    Delete { crate_id: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LibraryDrag {
+    pub ids: Vec<usize>,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -90,6 +110,13 @@ pub struct State {
     pub(crate) search: TextEdit,
     pub(crate) sort_column: LibrarySortColumn,
     pub(crate) sort_ascending: bool,
+    pub(crate) selected_tracks: Vec<usize>,
+    pub(crate) selection_anchor: Option<usize>,
+    pub(crate) library_view: LibraryView,
+    pub(crate) crate_menu_open: bool,
+    pub(crate) crate_drop_hover: Option<usize>,
+    pub(crate) crate_dialog: Option<CrateDialog>,
+    pub(crate) dialog_name: TextEdit,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
     pub(crate) next_request_id: u64,
@@ -111,6 +138,13 @@ impl Default for State {
             search: TextEdit::new(""),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
+            selected_tracks: Vec::new(),
+            selection_anchor: None,
+            library_view: LibraryView::All,
+            crate_menu_open: false,
+            crate_drop_hover: None,
+            crate_dialog: None,
+            dialog_name: TextEdit::new(""),
             action_error: None,
             response_errors: BTreeMap::new(),
             next_request_id: 1,
@@ -257,7 +291,39 @@ impl State {
         }
     }
 
-    /// Library tracks after the title/artist search filter, in header sort order.
+    pub(crate) fn current_crate(&self) -> Option<&Crate> {
+        match self.library_view {
+            LibraryView::All => None,
+            LibraryView::Crate(crate_id) => self
+                .library
+                .crates
+                .iter()
+                .find(|crate_record| crate_record.crate_id == crate_id),
+        }
+    }
+
+    fn track_in_view(&self, track_id: usize) -> bool {
+        match self.library_view {
+            LibraryView::All => self
+                .library
+                .tracks
+                .iter()
+                .any(|track| track.track_id == track_id),
+            LibraryView::Crate(_) => self
+                .current_crate()
+                .is_some_and(|crate_record| crate_record.track_ids.contains(&track_id)),
+        }
+    }
+
+    pub(crate) fn view_track_count(&self) -> usize {
+        self.library
+            .tracks
+            .iter()
+            .filter(|track| self.track_in_view(track.track_id))
+            .count()
+    }
+
+    /// Library tracks in the active view after the title/artist search filter, in header sort order.
     pub fn visible_library_tracks(&self) -> Vec<&LibraryTrack> {
         let query = self.search.text.trim().to_lowercase();
         let mut tracks: Vec<&LibraryTrack> = self
@@ -265,12 +331,13 @@ impl State {
             .tracks
             .iter()
             .filter(|track| {
-                query.is_empty()
-                    || track.title.to_lowercase().contains(&query)
-                    || track
-                        .artist
-                        .as_deref()
-                        .is_some_and(|artist| artist.to_lowercase().contains(&query))
+                self.track_in_view(track.track_id)
+                    && (query.is_empty()
+                        || track.title.to_lowercase().contains(&query)
+                        || track
+                            .artist
+                            .as_deref()
+                            .is_some_and(|artist| artist.to_lowercase().contains(&query)))
             })
             .collect();
         let ascending = self.sort_ascending;
@@ -300,6 +367,271 @@ impl State {
             }
         });
         tracks
+    }
+
+    pub(crate) fn visible_track_ids(&self) -> Vec<usize> {
+        self.visible_library_tracks()
+            .into_iter()
+            .map(|track| track.track_id)
+            .collect()
+    }
+
+    pub(crate) fn select_track(&mut self, track_id: usize, mods: Mods) {
+        let visible = self.visible_track_ids();
+        let Some(position) = visible.iter().position(|id| *id == track_id) else {
+            return;
+        };
+        if mods.shift {
+            if let Some(anchor_id) = self.selection_anchor
+                && let Some(anchor_position) = visible.iter().position(|id| *id == anchor_id)
+            {
+                let (lo, hi) = if anchor_position <= position {
+                    (anchor_position, position)
+                } else {
+                    (position, anchor_position)
+                };
+                self.selected_tracks = visible[lo..=hi].to_vec();
+            } else {
+                self.selected_tracks = vec![track_id];
+                self.selection_anchor = Some(track_id);
+            }
+        } else if mods.cmd || mods.ctrl {
+            if let Some(index) = self.selected_tracks.iter().position(|id| *id == track_id) {
+                self.selected_tracks.remove(index);
+            } else {
+                let insert = self
+                    .selected_tracks
+                    .iter()
+                    .position(|id| {
+                        visible
+                            .iter()
+                            .position(|visible_id| visible_id == id)
+                            .is_some_and(|other| other > position)
+                    })
+                    .unwrap_or(self.selected_tracks.len());
+                self.selected_tracks.insert(insert, track_id);
+            }
+            self.selection_anchor = Some(track_id);
+        } else {
+            self.selected_tracks = vec![track_id];
+            self.selection_anchor = Some(track_id);
+        }
+        self.crate_menu_open = false;
+    }
+
+    pub(crate) fn set_library_view(&mut self, view: LibraryView) {
+        if self.library_view != view {
+            self.library_view = view;
+            self.selected_tracks.clear();
+            self.selection_anchor = None;
+        }
+        self.crate_menu_open = false;
+        self.crate_drop_hover = None;
+    }
+
+    pub(crate) fn drag_track_ids(&self, track_id: usize) -> Vec<usize> {
+        if self.selected_tracks.contains(&track_id) {
+            self.selected_tracks.clone()
+        } else {
+            vec![track_id]
+        }
+    }
+
+    pub(crate) fn toggle_crate_menu(&mut self) {
+        if self.selected_tracks.is_empty() {
+            self.crate_menu_open = false;
+        } else {
+            self.crate_menu_open = !self.crate_menu_open;
+        }
+    }
+
+    pub(crate) fn set_crate_hover(&mut self, crate_id: Option<usize>) {
+        self.crate_drop_hover = crate_id;
+    }
+
+    pub(crate) fn drop_selection_on_crate(&mut self, crate_id: usize, track_ids: &[usize]) {
+        self.crate_drop_hover = None;
+        if !track_ids.is_empty() {
+            self.add_tracks_to_crate(crate_id, track_ids);
+        }
+    }
+
+    pub(crate) fn add_selected_to_crate(&mut self, crate_id: usize) {
+        let track_ids = self.selected_tracks.clone();
+        self.crate_menu_open = false;
+        if !track_ids.is_empty() {
+            self.add_tracks_to_crate(crate_id, &track_ids);
+        }
+    }
+
+    pub(crate) fn remove_selected_from_current_crate(&mut self) {
+        let LibraryView::Crate(crate_id) = self.library_view else {
+            return;
+        };
+        let track_ids = self.selected_tracks.clone();
+        if !track_ids.is_empty() {
+            self.remove_tracks_from_crate(crate_id, &track_ids);
+        }
+    }
+
+    pub(crate) fn remove_track_from_current_crate(&mut self, track_id: usize) {
+        let LibraryView::Crate(crate_id) = self.library_view else {
+            return;
+        };
+        self.remove_tracks_from_crate(crate_id, &[track_id]);
+    }
+
+    pub(crate) fn open_new_crate_dialog(&mut self) {
+        self.crate_dialog = Some(CrateDialog::Create {
+            track_ids: Vec::new(),
+        });
+        self.dialog_name = TextEdit::new("");
+        self.crate_menu_open = false;
+    }
+
+    pub(crate) fn open_new_crate_from_selection(&mut self) {
+        if self.selected_tracks.is_empty() {
+            return;
+        }
+        self.crate_dialog = Some(CrateDialog::Create {
+            track_ids: self.selected_tracks.clone(),
+        });
+        self.dialog_name = TextEdit::new("");
+        self.crate_menu_open = false;
+    }
+
+    pub(crate) fn open_rename_crate_dialog(&mut self, crate_id: usize) {
+        let Some(crate_record) = self
+            .library
+            .crates
+            .iter()
+            .find(|crate_record| crate_record.crate_id == crate_id)
+        else {
+            return;
+        };
+        let name = crate_record.name.clone();
+        self.crate_dialog = Some(CrateDialog::Rename { crate_id });
+        self.dialog_name = TextEdit::new(name);
+        self.crate_menu_open = false;
+    }
+
+    pub(crate) fn open_delete_crate_dialog(&mut self, crate_id: usize) {
+        if !self
+            .library
+            .crates
+            .iter()
+            .any(|crate_record| crate_record.crate_id == crate_id)
+        {
+            return;
+        }
+        self.crate_dialog = Some(CrateDialog::Delete { crate_id });
+        self.crate_menu_open = false;
+    }
+
+    pub(crate) fn cancel_crate_dialog(&mut self) {
+        self.crate_dialog = None;
+        self.dialog_name = TextEdit::new("");
+    }
+
+    pub(crate) fn confirm_crate_dialog(&mut self) {
+        let Some(dialog) = self.crate_dialog.clone() else {
+            return;
+        };
+        let name = self.dialog_name.text.trim().to_string();
+        match dialog {
+            CrateDialog::Create { track_ids } => {
+                if name.is_empty() {
+                    return;
+                }
+                self.create_crate(&name, track_ids);
+            }
+            CrateDialog::Rename { crate_id } => {
+                if name.is_empty() {
+                    return;
+                }
+                self.rename_crate(crate_id, &name);
+            }
+            CrateDialog::Delete { crate_id } => self.delete_crate(crate_id),
+        }
+        self.cancel_crate_dialog();
+    }
+
+    pub fn create_crate(&mut self, name: &str, track_ids: Vec<usize>) {
+        let params = serde_json::to_value(CreateCrateRequest {
+            name: name.to_string(),
+            track_ids,
+        })
+        .expect("create_crate params serialize");
+        self.send_intent(CREATE_CRATE_METHOD, params);
+    }
+
+    pub fn rename_crate(&mut self, crate_id: usize, name: &str) {
+        let params = serde_json::to_value(RenameCrateRequest {
+            crate_id,
+            name: name.to_string(),
+        })
+        .expect("rename_crate params serialize");
+        self.send_intent(RENAME_CRATE_METHOD, params);
+    }
+
+    pub fn delete_crate(&mut self, crate_id: usize) {
+        let params = serde_json::to_value(DeleteCrateRequest { crate_id })
+            .expect("delete_crate params serialize");
+        self.send_intent(DELETE_CRATE_METHOD, params);
+    }
+
+    pub fn add_tracks_to_crate(&mut self, crate_id: usize, track_ids: &[usize]) {
+        let params = serde_json::to_value(CrateTracksRequest {
+            crate_id,
+            track_ids: track_ids.to_vec(),
+        })
+        .expect("add_to_crate params serialize");
+        self.send_intent(ADD_TO_CRATE_METHOD, params);
+    }
+
+    pub fn remove_tracks_from_crate(&mut self, crate_id: usize, track_ids: &[usize]) {
+        let params = serde_json::to_value(CrateTracksRequest {
+            crate_id,
+            track_ids: track_ids.to_vec(),
+        })
+        .expect("remove_from_crate params serialize");
+        self.send_intent(REMOVE_FROM_CRATE_METHOD, params);
+    }
+
+    fn sanitize_library_view(&mut self) {
+        if let LibraryView::Crate(crate_id) = self.library_view
+            && !self
+                .library
+                .crates
+                .iter()
+                .any(|crate_record| crate_record.crate_id == crate_id)
+        {
+            self.library_view = LibraryView::All;
+        }
+        let kept: Vec<usize> = self
+            .selected_tracks
+            .iter()
+            .copied()
+            .filter(|track_id| self.track_in_view(*track_id))
+            .collect();
+        self.selected_tracks = kept;
+        if self.selected_tracks.is_empty() {
+            self.crate_menu_open = false;
+        }
+        if let Some(anchor) = self.selection_anchor
+            && !self.track_in_view(anchor)
+        {
+            self.selection_anchor = None;
+        }
+        if let Some(crate_id) = self.crate_drop_hover
+            && !self
+                .library
+                .crates
+                .iter()
+                .any(|crate_record| crate_record.crate_id == crate_id)
+        {
+            self.crate_drop_hover = None;
+        }
     }
 
     pub(crate) fn send_intent(&mut self, method: &str, params: serde_json::Value) {
@@ -464,6 +796,7 @@ impl State {
                     return false;
                 }
                 self.library = library;
+                self.sanitize_library_view();
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }

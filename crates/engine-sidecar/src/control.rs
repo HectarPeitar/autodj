@@ -7,13 +7,15 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
-    ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseResponse, AnalysisFailure, AnalysisProgress,
-    AnalysisStatus, ArmRequest, DISARM_METHOD, IMPORT_METHOD, ImportRequest, LIBRARY_LIST_METHOD,
-    LibraryListResponse, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
-    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
-    PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
-    PreloadResponse, REANALYSE_METHOD, RESUME_METHOD, ReanalyseRequest, Request, RequestId,
+    ADD_TO_CRATE_METHOD, ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT,
+    ANALYSIS_PROGRESS_EVENT, ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseResponse, AnalysisFailure,
+    AnalysisProgress, AnalysisStatus, ArmRequest, CREATE_CRATE_METHOD, CrateTracksRequest,
+    CreateCrateRequest, DELETE_CRATE_METHOD, DISARM_METHOD, DeleteCrateRequest, IMPORT_METHOD,
+    ImportRequest, LIBRARY_LIST_METHOD, LibraryListResponse, MIX_PLAN_METHOD, Message,
+    MixPlanFallbackReason, MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
+    PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse,
+    PlaybackStateEvent, PreloadResponse, REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseRequest, RenameCrateRequest, Request, RequestId,
     SEEK_METHOD, STOP_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT,
     TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest,
     TransportState,
@@ -637,7 +639,11 @@ impl<W: Write> Server<W> {
                 analysis_status,
             ));
         }
-        Ok(LibraryListResponse { tracks: out })
+        let crates = crate::crates::list(&self.library).map_err(|(_, message)| message)?;
+        Ok(LibraryListResponse {
+            tracks: out,
+            crates,
+        })
     }
 
     fn handle_request(&mut self, request: Request) -> RequestResult {
@@ -821,6 +827,73 @@ impl<W: Write> Server<W> {
                         id,
                         "invalid_request",
                         format!("invalid track_features params: {error}"),
+                    )),
+                }
+            }
+            CREATE_CRATE_METHOD => match decode_params::<CreateCrateRequest>(&request.params) {
+                Ok(params) => match crate::crates::create(&mut self.library, &params) {
+                    Ok(created) => RequestResult::Respond(response_ok(id, created)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid create_crate params: {message}"),
+                )),
+            },
+            RENAME_CRATE_METHOD => match decode_params::<RenameCrateRequest>(&request.params) {
+                Ok(params) => match crate::crates::rename(&mut self.library, &params) {
+                    Ok(renamed) => RequestResult::Respond(response_ok(id, renamed)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid rename_crate params: {message}"),
+                )),
+            },
+            DELETE_CRATE_METHOD => match decode_params::<DeleteCrateRequest>(&request.params) {
+                Ok(params) => match crate::crates::delete(&mut self.library, params.crate_id) {
+                    Ok(()) => RequestResult::Respond(response_ok(id, serde_json::json!({}))),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid delete_crate params: {message}"),
+                )),
+            },
+            ADD_TO_CRATE_METHOD => match decode_params::<CrateTracksRequest>(&request.params) {
+                Ok(params) => match crate::crates::add_tracks(&mut self.library, &params) {
+                    Ok(updated) => RequestResult::Respond(response_ok(id, updated)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid add_to_crate params: {message}"),
+                )),
+            },
+            REMOVE_FROM_CRATE_METHOD => {
+                match decode_params::<CrateTracksRequest>(&request.params) {
+                    Ok(params) => match crate::crates::remove_tracks(&mut self.library, &params) {
+                        Ok(updated) => RequestResult::Respond(response_ok(id, updated)),
+                        Err((code, message)) => {
+                            RequestResult::Respond(Message::response_error(id, code, message))
+                        }
+                    },
+                    Err(message) => RequestResult::Respond(Message::response_error(
+                        id,
+                        "invalid_request",
+                        format!("invalid remove_from_crate params: {message}"),
                     )),
                 }
             }

@@ -5,11 +5,13 @@ use autodj_protocol::{
     PreloadLock, SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
 };
 use rune::{
-    Align, Color, Cx, El, FontWidth, GridTrack, ScrollSpec, TextCase, TextStyle, Tx, col, el, row,
-    text, text_input,
+    Align, Color, Cx, DragPayload, El, FontWidth, GridTrack, PayloadHover, PayloadHoverPhase,
+    PointerEvent, ScrollSpec, TextCase, TextStyle, Tx, col, el, row, text, text_input,
 };
 
-use crate::model::{ConnectionState, LibrarySortColumn, NoticeKey, State};
+use crate::model::{
+    ConnectionState, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey, State,
+};
 use crate::theme::Kit;
 
 const RAIL_WIDTH: f32 = 196.0;
@@ -21,7 +23,7 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
     if let ConnectionState::Failed { code, message } = &state.connection {
         return error_screen(&k, code, message, state.snapshot.log_directory.as_deref());
     }
-    col()
+    let mut root = col()
         .key("app-shell")
         .w_full()
         .h_full()
@@ -30,7 +32,14 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(waveform_area(&k, &state.snapshot))
         .child(deck_cards(&k, &state.snapshot))
         .child(transport_row(&k, &state.snapshot))
-        .child(bottom_columns(&k, state))
+        .child(bottom_columns(&k, state));
+    if state.crate_menu_open && !state.selected_tracks.is_empty() {
+        root = root.child(crate_menu_overlay(&k, state));
+    }
+    if let Some(dialog) = crate_dialog_overlay(&k, state) {
+        root = root.child(dialog);
+    }
+    root
 }
 
 fn top_bar(k: &Kit, state: &State) -> El {
@@ -615,6 +624,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
     let k = *k;
     let snapshot = &state.snapshot;
     let track_count = state.library.tracks.len();
+    let all_active = state.library_view == LibraryView::All;
     let all_tracks = row()
         .key("rail-all-tracks")
         .role("button")
@@ -624,14 +634,31 @@ fn library_rail(k: &Kit, state: &State) -> El {
         .gap(7.0)
         .items_center()
         .radius(3.0)
-        .fill(k.accent_soft)
-        .border(1.0, k.accent_line)
-        .child(library_mark(k.accent))
-        .child(text("All tracks").font(k.body()).color(k.text).grow(1.0))
+        .fill(if all_active {
+            k.accent_soft
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if all_active {
+                k.accent_line
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .on_press(|state: &mut State| state.set_library_view(LibraryView::All))
+        .child(library_mark(if all_active { k.accent } else { k.muted }))
+        .child(
+            text("All tracks")
+                .font(k.body())
+                .color(if all_active { k.text } else { k.text_soft })
+                .grow(1.0),
+        )
         .child(
             text(track_count.to_string())
                 .font(k.numeric_small())
-                .color(k.accent),
+                .color(if all_active { k.accent } else { k.muted }),
         );
 
     let imports = row().mt(6.0).gap(5.0).children([
@@ -648,27 +675,33 @@ fn library_rail(k: &Kit, state: &State) -> El {
         rail_children.push(analysis_card(k, progress));
     }
     rail_children.push(row().w_full().px(2.0).pt(12.0).child(section(k, "Crates")));
-    rail_children.push(
-        col().key("crate-list").w_full().gap(1.0).child(
+    let mut crate_list = col().key("crate-list").w_full().gap(1.0);
+    if state.library.crates.is_empty() {
+        crate_list = crate_list.child(
             text("No crates yet")
                 .font(TextStyle::new(10.5, 400.0))
                 .color(k.dim)
                 .px(2.0),
-        ),
-    );
+        );
+    } else {
+        for crate_record in &state.library.crates {
+            crate_list = crate_list.child(crate_row(&k, state, crate_record));
+        }
+    }
+    rail_children.push(crate_list);
     rail_children.push(
         row()
             .key("new-crate")
             .role("button")
             .label("New crate")
-            .aria_disabled(true)
             .h(26.0)
             .px(7.0)
             .gap(5.0)
             .items_center()
             .radius(3.0)
             .border(1.0, k.border)
-            .child(text("+ New crate").font(k.small()).color(k.muted)),
+            .on_press(|state: &mut State| state.open_new_crate_dialog())
+            .child(text("+ New crate").font(k.small()).color(k.text_soft)),
     );
     rail_children.push(el().grow(1.0).min_h(0.0));
 
@@ -737,6 +770,100 @@ fn library_rail(k: &Kit, state: &State) -> El {
         .px(RAIL_PADDING)
         .py(RAIL_PADDING)
         .children(rail_children)
+}
+
+fn crate_row(k: &Kit, state: &State, crate_record: &autodj_protocol::Crate) -> El {
+    let k = *k;
+    let crate_id = crate_record.crate_id;
+    let name = crate_record.name.clone();
+    let active = state.library_view == LibraryView::Crate(crate_id);
+    let hovered = state.crate_drop_hover == Some(crate_id);
+    let fill = if hovered {
+        k.panel_3
+    } else if active {
+        k.accent_soft
+    } else {
+        Color::TRANSPARENT
+    };
+    let border = if hovered {
+        k.accent
+    } else if active {
+        k.accent_line
+    } else {
+        Color::TRANSPARENT
+    };
+    row()
+        .key(format!("crate-row-{crate_id}"))
+        .role("button")
+        .label(format!("Open crate {name}"))
+        .a11y_selected(active)
+        .h(26.0)
+        .px(7.0)
+        .gap(5.0)
+        .items_center()
+        .radius(3.0)
+        .fill(fill)
+        .border(1.0, border)
+        .on_press(move |state: &mut State| {
+            state.set_library_view(LibraryView::Crate(crate_id));
+        })
+        .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<LibraryDrag>())
+        .on_payload_hover(
+            move |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| match hover.phase() {
+                PayloadHoverPhase::Enter | PayloadHoverPhase::Over => {
+                    state.set_crate_hover(Some(crate_id));
+                }
+                PayloadHoverPhase::Leave => {
+                    if state.crate_drop_hover == Some(crate_id) {
+                        state.set_crate_hover(None);
+                    }
+                }
+            },
+        )
+        .on_payload_drop(
+            move |state: &mut State, payload: &DragPayload, _point: PointerEvent, _tx: &mut Tx| {
+                if let Some(drag) = payload.downcast_ref::<LibraryDrag>() {
+                    state.drop_selection_on_crate(crate_id, &drag.ids);
+                }
+            },
+        )
+        .child(folder_mark(k))
+        .child(
+            text(name.clone())
+                .font(k.small())
+                .color(if active { k.text } else { k.text_soft })
+                .grow(1.0)
+                .truncate(),
+        )
+        .child(
+            text(crate_record.track_ids.len().to_string())
+                .font(k.numeric_small())
+                .color(if active { k.accent } else { k.muted }),
+        )
+        .child(
+            el().key(format!("crate-rename-{crate_id}"))
+                .role("button")
+                .label(format!("Rename crate {name}"))
+                .size(18.0, 18.0)
+                .radius(3.0)
+                .center()
+                .on_press(move |state: &mut State| {
+                    state.open_rename_crate_dialog(crate_id);
+                })
+                .child(text("✎").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+        )
+        .child(
+            el().key(format!("crate-delete-{crate_id}"))
+                .role("button")
+                .label(format!("Delete crate {name}"))
+                .size(18.0, 18.0)
+                .radius(3.0)
+                .center()
+                .on_press(move |state: &mut State| {
+                    state.open_delete_crate_dialog(crate_id);
+                })
+                .child(text("×").font(TextStyle::new(12.0, 500.0)).color(k.muted)),
+        )
 }
 
 struct ProgressEntry {
@@ -844,9 +971,18 @@ fn analysis_card(k: Kit, entry: ProgressEntry) -> El {
 
 fn song_list(k: &Kit, state: &State) -> El {
     let k = *k;
-    let snapshot = &state.snapshot;
     let visible = state.visible_library_tracks();
-    let track_count = state.library.tracks.len();
+    let track_count = state.view_track_count();
+    let view_name = match state.library_view {
+        LibraryView::All => "All tracks".to_string(),
+        LibraryView::Crate(crate_id) => state
+            .library
+            .crates
+            .iter()
+            .find(|crate_record| crate_record.crate_id == crate_id)
+            .map(|crate_record| crate_record.name.clone())
+            .unwrap_or_else(|| "Crate".to_string()),
+    };
     let search = text_input(&state.search, TextStyle::new(11.0, 400.0))
         .key("library-search")
         .role("searchbox")
@@ -876,7 +1012,8 @@ fn song_list(k: &Kit, state: &State) -> El {
                 .gap(7.0)
                 .grow(1.0)
                 .child(
-                    text("All tracks")
+                    text(view_name)
+                        .key("song-list-title")
                         .font(TextStyle::new(12.5, 600.0))
                         .color(k.text),
                 )
@@ -893,6 +1030,7 @@ fn song_list(k: &Kit, state: &State) -> El {
         .child(search);
 
     let diagnostics = diagnostics_list(k, state);
+    let selection = selection_bar(&k, state);
     let col_head = row()
         .w_full()
         .px(10.0)
@@ -906,7 +1044,8 @@ fn song_list(k: &Kit, state: &State) -> El {
         .child(column_title(k, state, LibrarySortColumn::Bpm, true))
         .child(column_title(k, state, LibrarySortColumn::Key, true))
         .child(column_title(k, state, LibrarySortColumn::Energy, false))
-        .child(column_title(k, state, LibrarySortColumn::Status, false));
+        .child(column_title(k, state, LibrarySortColumn::Status, false))
+        .child(el());
 
     let mut rows = col()
         .key("song-rows")
@@ -915,20 +1054,27 @@ fn song_list(k: &Kit, state: &State) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec::default());
     if visible.is_empty() {
+        let empty_message = if state.library.tracks.is_empty() {
+            "No tracks in the Library yet"
+        } else if track_count == 0 && matches!(state.library_view, LibraryView::Crate(_)) {
+            "This crate is empty"
+        } else {
+            "No tracks match the search"
+        };
         rows = rows.child(
-            col().w_full().py(24.0).center().child(
-                text(if state.library.tracks.is_empty() {
-                    "No tracks in the Library yet"
-                } else {
-                    "No tracks match the search"
-                })
-                .font(k.small())
-                .color(k.dim),
-            ),
+            col()
+                .w_full()
+                .py(24.0)
+                .center()
+                .child(text(empty_message).font(k.small()).color(k.dim)),
         );
     } else {
+        let crate_id = match state.library_view {
+            LibraryView::All => None,
+            LibraryView::Crate(crate_id) => Some(crate_id),
+        };
         for (index, track) in visible.iter().enumerate() {
-            rows = rows.child(track_row(k, snapshot, track, index));
+            rows = rows.child(track_row(k, state, track, index, crate_id));
         }
     }
 
@@ -938,8 +1084,120 @@ fn song_list(k: &Kit, state: &State) -> El {
         .label("Song list")
         .child(header)
         .children(diagnostics)
+        .children(selection)
         .child(col_head)
         .child(rows)
+}
+
+fn selection_bar(k: &Kit, state: &State) -> Option<El> {
+    if state.selected_tracks.is_empty() {
+        return None;
+    }
+    let k = *k;
+    let count = state.selected_tracks.len();
+    let in_crate = matches!(state.library_view, LibraryView::Crate(_));
+    let mut buttons = row().items_center().gap(4.0).flex_wrap().child(
+        text(format!("{count} selected"))
+            .key("selection-count")
+            .font(k.small())
+            .color(k.muted),
+    );
+    buttons = buttons.child(small_bar_button(
+        k,
+        "add-to-crate-menu",
+        "Add to crate ▾",
+        |state: &mut State| state.toggle_crate_menu(),
+    ));
+    buttons = buttons.child(small_bar_button(
+        k,
+        "add-selected-new-crate",
+        "Add selected to new crate…",
+        |state: &mut State| state.open_new_crate_from_selection(),
+    ));
+    if in_crate {
+        buttons = buttons.child(small_bar_button(
+            k,
+            "remove-selected-from-crate",
+            "Remove selected from crate",
+            |state: &mut State| state.remove_selected_from_current_crate(),
+        ));
+    }
+    Some(
+        col()
+            .key("selection-bar")
+            .w_full()
+            .px(10.0)
+            .py(5.0)
+            .gap(4.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], k.border_soft)
+            .child(buttons),
+    )
+}
+
+fn crate_menu_overlay(k: &Kit, state: &State) -> El {
+    let k = *k;
+    let mut menu = col()
+        .key("crate-menu")
+        .anchored("add-to-crate-menu", rune::Side::Bottom, Align::Start, 4.0)
+        .w(220.0)
+        .gap(1.0)
+        .px(6.0)
+        .py(4.0)
+        .radius(3.0)
+        .fill(k.panel_deep)
+        .border(1.0, k.border);
+    if state.library.crates.is_empty() {
+        menu = menu.child(
+            text("No crates yet")
+                .font(TextStyle::new(10.0, 400.0))
+                .color(k.dim),
+        );
+    } else {
+        for crate_record in &state.library.crates {
+            let crate_id = crate_record.crate_id;
+            let name = crate_record.name.clone();
+            menu = menu.child(
+                row()
+                    .key(format!("crate-menu-item-{crate_id}"))
+                    .role("button")
+                    .label(format!("Add selection to crate {name}"))
+                    .h(22.0)
+                    .px(6.0)
+                    .items_center()
+                    .radius(2.0)
+                    .on_press(move |state: &mut State| {
+                        state.add_selected_to_crate(crate_id);
+                    })
+                    .child(text(name).font(k.small()).color(k.text_soft)),
+            );
+        }
+    }
+    menu
+}
+
+fn small_bar_button(
+    k: Kit,
+    key: &'static str,
+    label: &str,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(22.0)
+        .px(8.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(on_press)
+        .child(
+            text(label)
+                .font(TextStyle::new(10.0, 500.0))
+                .color(k.text_soft),
+        )
 }
 
 fn diagnostics_list(k: Kit, state: &State) -> Option<El> {
@@ -1047,9 +1305,24 @@ fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<Diagnos
     out
 }
 
-fn track_row(k: Kit, snapshot: &SessionSnapshot, track: &LibraryTrack, index: usize) -> El {
-    let queued = snapshot.queue.contains(&track.track_id);
-    let row_bg = if index % 2 == 1 { k.row_alt } else { k.panel };
+fn track_row(
+    k: Kit,
+    state: &State,
+    track: &LibraryTrack,
+    index: usize,
+    crate_id: Option<usize>,
+) -> El {
+    let snapshot = &state.snapshot;
+    let track_id = track.track_id;
+    let queued = snapshot.queue.contains(&track_id);
+    let selected = state.selected_tracks.contains(&track_id);
+    let row_bg = if selected {
+        k.accent_soft
+    } else if index % 2 == 1 {
+        k.row_alt
+    } else {
+        k.panel
+    };
     let (status_text, status_color, can_reanalyse) = match &track.analysis_status {
         AnalysisStatus::Unanalysed => ("Unanalysed".to_string(), k.dim, true),
         AnalysisStatus::Analysing { progress } => (
@@ -1091,16 +1364,43 @@ fn track_row(k: Kit, snapshot: &SessionSnapshot, track: &LibraryTrack, index: us
                 ),
         );
     }
+    let remove_from_crate = match crate_id {
+        Some(_) => el()
+            .key(format!("crate-remove-track-{track_id}"))
+            .role("button")
+            .label(format!("Remove track {track_id} from crate"))
+            .size(20.0, 20.0)
+            .radius(3.0)
+            .center()
+            .on_press(move |state: &mut State| {
+                state.remove_track_from_current_crate(track_id);
+            })
+            .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+        None => el().size(20.0, 20.0),
+    };
     row()
-        .key(format!("track-row-{}", track.track_id))
+        .key(format!("track-row-{track_id}"))
+        .role("option")
+        .a11y_selected(selected)
         .w_full()
         .px(10.0)
         .h(30.0)
         .gaps(0.0, 4.0)
         .items_center()
         .fill(row_bg)
+        .border_sides([0.0, 0.0, 0.0, if selected { 2.0 } else { 0.0 }], k.accent)
         .grid_columns(&song_columns())
         .opacity(if queued { 0.55 } else { 1.0 })
+        .on_press(move |state: &mut State, tx: &mut Tx| {
+            state.select_track(track_id, tx.mods());
+        })
+        .on_drag_payload(move |state: &State| {
+            let ids = state.drag_track_ids(track_id);
+            Some(DragPayload::new(LibraryDrag { ids }))
+        })
+        .drag_preview_label("tracks")
+        .on_payload_drag_start(|state: &mut State, _, _| state.set_crate_hover(None))
+        .on_payload_drag_end(|state: &mut State, _, _| state.set_crate_hover(None))
         .child(
             text(track.title.clone())
                 .font(TextStyle::new(11.5, 500.0))
@@ -1132,17 +1432,19 @@ fn track_row(k: Kit, snapshot: &SessionSnapshot, track: &LibraryTrack, index: us
             false,
         ))
         .child(status_cell)
+        .child(remove_from_crate)
 }
 
-fn song_columns() -> [GridTrack; 7] {
+fn song_columns() -> [GridTrack; 8] {
     [
         GridTrack::new(0.0, 1.3),
         GridTrack::new(0.0, 1.0),
         GridTrack::fixed(58.0),
         GridTrack::fixed(48.0),
-        GridTrack::fixed(50.0),
-        GridTrack::fixed(64.0),
-        GridTrack::fixed(154.0),
+        GridTrack::fixed(48.0),
+        GridTrack::fixed(60.0),
+        GridTrack::fixed(144.0),
+        GridTrack::fixed(22.0),
     ]
 }
 
@@ -1358,6 +1660,161 @@ fn queue_row(k: Kit, snapshot: &SessionSnapshot, index: usize, track_id: usize) 
         )
         .child(info)
         .child(text(duration).font(k.numeric_small()).color(k.muted))
+}
+
+fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
+    let dialog = state.crate_dialog.as_ref()?;
+    let k = *k;
+    let crate_name = |crate_id: usize| {
+        state
+            .library
+            .crates
+            .iter()
+            .find(|crate_record| crate_record.crate_id == crate_id)
+            .map(|crate_record| crate_record.name.clone())
+            .unwrap_or_else(|| format!("Crate {crate_id}"))
+    };
+    let (title, body, confirm_label, danger, needs_name, can_confirm) = match dialog {
+        CrateDialog::Create { track_ids } => {
+            let body = if track_ids.is_empty() {
+                "Create an empty crate.".to_string()
+            } else {
+                format!(
+                    "Create a crate from {} selected track{}.",
+                    track_ids.len(),
+                    if track_ids.len() == 1 { "" } else { "s" }
+                )
+            };
+            (
+                "New crate".to_string(),
+                body,
+                "Create",
+                false,
+                true,
+                !state.dialog_name.text.trim().is_empty(),
+            )
+        }
+        CrateDialog::Rename { crate_id } => (
+            "Rename crate".to_string(),
+            format!("Rename “{}”.", crate_name(*crate_id)),
+            "Rename",
+            false,
+            true,
+            !state.dialog_name.text.trim().is_empty(),
+        ),
+        CrateDialog::Delete { crate_id } => (
+            "Delete crate".to_string(),
+            format!(
+                "Delete “{}”? Tracks stay in the Library.",
+                crate_name(*crate_id)
+            ),
+            "Delete",
+            true,
+            false,
+            true,
+        ),
+    };
+    let mut panel = col()
+        .key("crate-dialog")
+        .role("dialog")
+        .label(title.clone())
+        .modal(true, |state: &mut State| state.cancel_crate_dialog())
+        .w(320.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text(title)
+                .key("crate-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text(body)
+                .key("crate-dialog-body")
+                .font(k.small())
+                .color(k.muted)
+                .wrap(),
+        );
+    if needs_name {
+        panel = panel.child(
+            text_input(&state.dialog_name, TextStyle::new(12.0, 400.0))
+                .key("crate-name-input")
+                .role("textbox")
+                .label("Crate name")
+                .single_line()
+                .h(30.0)
+                .w_full()
+                .px(8.0)
+                .align_y(Align::Center)
+                .radius(3.0)
+                .fill(k.panel_deep)
+                .border(1.0, k.border)
+                .color(k.text)
+                .placeholder("Crate name", k.dim)
+                .autofocus()
+                .on_edit(|state: &mut State| &mut state.dialog_name)
+                .on_submit(|state: &mut State, _| state.confirm_crate_dialog()),
+        );
+    }
+    let cancel = row()
+        .key("crate-dialog-cancel")
+        .role("button")
+        .label("Cancel")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(|state: &mut State| state.cancel_crate_dialog())
+        .child(text("Cancel").font(k.small()).color(k.text));
+    let confirm_style = if !can_confirm {
+        (k.panel_deep, k.border_soft, k.muted)
+    } else if danger {
+        (Color::srgb(0xd94c4f), Color::srgb(0xe26669), Color::WHITE)
+    } else {
+        (k.accent, k.accent_strong, k.current_badge_fg)
+    };
+    let mut confirm = row()
+        .key("crate-dialog-confirm")
+        .role("button")
+        .label(confirm_label)
+        .aria_disabled(!can_confirm)
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(confirm_style.0)
+        .border(1.0, confirm_style.1)
+        .child(
+            text(confirm_label)
+                .font(TextStyle::new(11.0, 600.0))
+                .color(confirm_style.2),
+        );
+    if can_confirm {
+        confirm = confirm.on_press(|state: &mut State| state.confirm_crate_dialog());
+    }
+    panel = panel.child(
+        row()
+            .w_full()
+            .justify_end()
+            .gap(6.0)
+            .child(cancel)
+            .child(confirm),
+    );
+    Some(
+        el().key("crate-dialog-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(0.45))
+            .center()
+            .child(panel),
+    )
 }
 
 fn error_screen(k: &Kit, code: &str, message: &str, log_directory: Option<&str>) -> El {
@@ -1728,7 +2185,7 @@ mod tests {
     use super::*;
     use crate::brain::BrainEvent;
     use crate::fixtures::scene_state;
-    use rune::Env;
+    use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
 
     fn render(state: State) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), Env::new(true, 1.0));
@@ -1748,6 +2205,22 @@ mod tests {
         rt.elements()
             .into_iter()
             .any(|element| element.key.as_deref() == Some(key) && !element.exiting)
+    }
+
+    fn click_at(rt: &mut rune::Runtime<State>, at: (f32, f32), mods: Mods) {
+        rt.physical_input(PhysicalInput::Modifiers(mods));
+        rt.pointer_move(at.0, at.1);
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        rt.frame(1.0 / 60.0);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    }
+
+    fn click_key(rt: &mut rune::Runtime<State>, key: &str, mods: Mods) {
+        let (x, y) = rt
+            .find(key)
+            .unwrap_or_else(|| panic!("missing element {key}"));
+        click_at(rt, (x, y), mods);
     }
 
     fn assert_shell_regions(rt: &rune::Runtime<State>) {
@@ -2055,5 +2528,139 @@ mod tests {
                 "Title 1000000"
             ]
         );
+    }
+
+    #[test]
+    fn crates_render_in_the_rail_and_switch_the_song_list_including_empty_views() {
+        let mut rt = render(scene_state("playing"));
+        assert!(has_key(&rt, "crate-row-7"));
+        assert!(has_key(&rt, "crate-row-8"));
+        assert!(has_key(&rt, "crate-rename-7"));
+        assert!(has_key(&rt, "crate-delete-7"));
+        let texts = all_text(&rt);
+        assert!(texts.contains("Warm-up"), "texts: {texts}");
+        assert!(texts.contains("Peak"), "texts: {texts}");
+        for id in 1_000_000..=1_000_004 {
+            assert!(has_key(&rt, &format!("track-row-{id}")));
+        }
+
+        click_key(&mut rt, "crate-row-8", Mods::NONE);
+        assert_eq!(rt.state.library_view, LibraryView::Crate(8));
+        let texts = all_text(&rt);
+        assert!(texts.contains("This crate is empty"), "texts: {texts}");
+        for id in 1_000_000..=1_000_004 {
+            assert!(!has_key(&rt, &format!("track-row-{id}")));
+        }
+
+        click_key(&mut rt, "crate-row-7", Mods::NONE);
+        assert_eq!(rt.state.library_view, LibraryView::Crate(7));
+        let texts = all_text(&rt);
+        assert!(texts.contains("Warm-up"), "texts: {texts}");
+        assert!(has_key(&rt, "track-row-1000000"));
+        assert!(has_key(&rt, "track-row-1000001"));
+        assert!(!has_key(&rt, "track-row-1000002"));
+        assert!(has_key(&rt, "crate-remove-track-1000000"));
+        assert!(!has_key(&rt, "crate-remove-track-1000002"));
+
+        click_key(&mut rt, "rail-all-tracks", Mods::NONE);
+        assert_eq!(rt.state.library_view, LibraryView::All);
+        assert!(has_key(&rt, "track-row-1000004"));
+    }
+
+    #[test]
+    fn row_highlight_selection_supports_single_toggle_and_shift_range() {
+        let mut rt = render(scene_state("playing"));
+        click_key(&mut rt, "track-row-1000000", Mods::NONE);
+        assert_eq!(rt.state.selected_tracks, vec![1_000_000]);
+        assert!(has_key(&rt, "selection-bar"));
+        let texts = all_text(&rt);
+        assert!(texts.contains("1 selected"), "texts: {texts}");
+
+        click_key(&mut rt, "track-row-1000002", Mods::CMD);
+        assert_eq!(rt.state.selected_tracks, vec![1_000_000, 1_000_002]);
+        click_key(&mut rt, "track-row-1000003", Mods::CTRL);
+        assert_eq!(
+            rt.state.selected_tracks,
+            vec![1_000_000, 1_000_002, 1_000_003]
+        );
+        click_key(&mut rt, "track-row-1000002", Mods::CMD);
+        assert_eq!(rt.state.selected_tracks, vec![1_000_000, 1_000_003]);
+
+        click_key(&mut rt, "track-row-1000001", Mods::NONE);
+        assert_eq!(rt.state.selected_tracks, vec![1_000_001]);
+        click_key(&mut rt, "track-row-1000004", Mods::SHIFT);
+        assert_eq!(
+            rt.state.selected_tracks,
+            vec![1_000_001, 1_000_002, 1_000_003, 1_000_004]
+        );
+        click_key(&mut rt, "track-row-1000002", Mods::SHIFT);
+        assert_eq!(rt.state.selected_tracks, vec![1_000_001, 1_000_002]);
+    }
+
+    #[test]
+    fn crate_dialogs_create_rename_and_confirm_delete() {
+        let mut rt = render(scene_state("playing"));
+        click_key(&mut rt, "new-crate", Mods::NONE);
+        assert!(has_key(&rt, "crate-dialog"));
+        assert_eq!(
+            rt.state.crate_dialog,
+            Some(CrateDialog::Create { track_ids: vec![] })
+        );
+        let texts = all_text(&rt);
+        assert!(texts.contains("New crate"), "texts: {texts}");
+        assert!(texts.contains("Create an empty crate."), "texts: {texts}");
+
+        click_key(&mut rt, "crate-name-input", Mods::NONE);
+        for ch in "Night".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::NONE,
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.dialog_name.text, "Night");
+        click_key(&mut rt, "crate-dialog-confirm", Mods::NONE);
+        assert!(rt.state.crate_dialog.is_none());
+        assert!(!has_key(&rt, "crate-dialog"));
+
+        click_key(&mut rt, "crate-rename-7", Mods::NONE);
+        assert_eq!(
+            rt.state.crate_dialog,
+            Some(CrateDialog::Rename { crate_id: 7 })
+        );
+        assert_eq!(rt.state.dialog_name.text, "Warm-up");
+        assert_eq!(rt.state.library_view, LibraryView::All);
+        click_key(&mut rt, "crate-dialog-cancel", Mods::NONE);
+        assert!(rt.state.crate_dialog.is_none());
+
+        click_key(&mut rt, "crate-delete-7", Mods::NONE);
+        assert_eq!(
+            rt.state.crate_dialog,
+            Some(CrateDialog::Delete { crate_id: 7 })
+        );
+        let texts = all_text(&rt);
+        assert!(texts.contains("Delete crate"), "texts: {texts}");
+        assert!(
+            texts.contains("Delete “Warm-up”? Tracks stay in the Library."),
+            "texts: {texts}"
+        );
+        click_key(&mut rt, "crate-dialog-confirm", Mods::NONE);
+        assert!(rt.state.crate_dialog.is_none());
+    }
+
+    #[test]
+    fn crate_view_selection_shows_crate_actions_and_menu() {
+        let mut rt = render(scene_state("playing"));
+        click_key(&mut rt, "crate-row-7", Mods::NONE);
+        click_key(&mut rt, "track-row-1000000", Mods::NONE);
+        assert!(has_key(&rt, "remove-selected-from-crate"));
+        assert!(has_key(&rt, "crate-remove-track-1000000"));
+        click_key(&mut rt, "add-to-crate-menu", Mods::NONE);
+        assert!(rt.state.crate_menu_open);
+        assert!(has_key(&rt, "crate-menu"));
+        assert!(has_key(&rt, "crate-menu-item-7"));
+        assert!(has_key(&rt, "crate-menu-item-8"));
+        click_key(&mut rt, "crate-menu-item-8", Mods::NONE);
+        assert!(!rt.state.crate_menu_open);
     }
 }

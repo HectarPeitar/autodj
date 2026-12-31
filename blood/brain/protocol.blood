@@ -9,6 +9,11 @@ pub const PROTOCOL_VERSION: u32 = 1u32
 pub const IMPORT_METHOD: str = "import"
 pub const ANALYSE_METHOD: str = "analyse"
 pub const REANALYSE_METHOD: str = "reanalyse"
+pub const CREATE_CRATE_METHOD: str = "create_crate"
+pub const RENAME_CRATE_METHOD: str = "rename_crate"
+pub const DELETE_CRATE_METHOD: str = "delete_crate"
+pub const ADD_TO_CRATE_METHOD: str = "add_to_crate"
+pub const REMOVE_FROM_CRATE_METHOD: str = "remove_from_crate"
 pub const LIBRARY_LIST_METHOD: str = "library_list"
 pub const TRACK_FEATURES_METHOD: str = "track_features"
 pub const MIX_PLAN_METHOD: str = "mix_plan"
@@ -433,13 +438,45 @@ pub struct LibraryTrack {
 }
 
 @derive(std.Json, std.Eq)
+pub struct Crate {
+    pub crate_id: u64,
+    pub name: str,
+    pub track_ids: Vec<u64> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct CreateCrateRequest {
+    pub name: str,
+    pub track_ids: Vec<u64> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct RenameCrateRequest {
+    pub crate_id: u64,
+    pub name: str,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct DeleteCrateRequest {
+    pub crate_id: u64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct CrateTracksRequest {
+    pub crate_id: u64,
+    pub track_ids: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq)
 pub struct LibrarySnapshot {
     pub tracks: Vec<LibraryTrack> = [],
+    pub crates: Vec<Crate> = [],
 }
 
 @derive(std.Json, std.Eq)
 pub struct LibraryListResponse {
     pub tracks: Vec<LibraryTrack> = [],
+    pub crates: Vec<Crate> = [],
 }
 
 @derive(std.Json, std.Eq, Copy)

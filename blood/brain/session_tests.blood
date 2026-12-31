@@ -2073,6 +2073,53 @@ test "Library snapshot updates statuses and metadata without joining the Session
     assert Session.unanalysed_library_ids(session).len() == 0u64
 }
 
+test "Crate updates live in the Library snapshot without touching the Queue" {
+    let session = Session.new()
+    session.pool = [10u64, 11u64, 12u64]
+    session.queue = [10u64, 11u64]
+    session.pins = [0u64]
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    let before = std.json.encode(Session.snapshot(session))
+
+    session.set_library_tracks([
+        sample_library_track(10u64, "Title 10", protocol.AnalysisStatus.Analysed),
+        sample_library_track(11u64, "Title 11", protocol.AnalysisStatus.Unanalysed),
+    ])
+    session.set_library_crates([
+        protocol.Crate { crate_id: 7u64, name: "Warm-up", track_ids: [10u64] },
+        protocol.Crate { crate_id: 8u64, name: "Peak", track_ids: [] },
+    ])
+    let library = Session.library_snapshot(session)
+    assert library.tracks.len() == 2u64
+    assert library.crates.len() == 2u64
+    assert library.crates[0u64].name == "Warm-up"
+    assert library.crates[0u64].track_ids == [10u64]
+    assert library.crates[1u64].track_ids.len() == 0u64
+    assert std.json.encode(Session.snapshot(session)) == before
+
+    session.upsert_crate(protocol.Crate { crate_id: 7u64, name: "Warm up", track_ids: [10u64, 11u64] })
+    let library = Session.library_snapshot(session)
+    assert library.crates.len() == 2u64
+    assert library.crates[0u64].name == "Warm up"
+    assert library.crates[0u64].track_ids == [10u64, 11u64]
+    assert std.json.encode(Session.snapshot(session)) == before
+
+    session.upsert_crate(protocol.Crate { crate_id: 9u64, name: "Closing", track_ids: [12u64] })
+    assert Session.library_snapshot(session).crates.len() == 3u64
+    assert Session.library_snapshot(session).crates[2u64].crate_id == 9u64
+
+    session.remove_crate(7u64)
+    let library = Session.library_snapshot(session)
+    assert library.crates.len() == 2u64
+    assert library.crates[0u64].crate_id == 8u64
+    assert library.crates[1u64].crate_id == 9u64
+    assert std.json.encode(Session.snapshot(session)) == before
+    assert Session.snapshot(session).queue == [10u64, 11u64]
+    assert Session.snapshot(session).pins == [0u64]
+    assert Session.snapshot(session).pool == [10u64, 11u64, 12u64]
+}
+
 test "updating unknown Library tracks is a no-op" {
     let session = Session.new()
     assert !session.update_library_progress(protocol.AnalysisProgress {

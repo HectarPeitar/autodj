@@ -71,6 +71,24 @@ test "ui_brain fixtures decode to every typed intent" {
                     } else if method == SET_PLANNED_LENGTH_METHOD {
                         let request = params_of<SetPlannedLengthRequest>(params)?
                         planned_lengths.push(request.planned_length_seconds)
+                    } else if method == CREATE_CRATE_METHOD {
+                        let request = params_of<CreateCrateRequest>(params)?
+                        assert request.name == "Warm-up"
+                        assert request.track_ids == [1000000u64]
+                    } else if method == RENAME_CRATE_METHOD {
+                        let request = params_of<RenameCrateRequest>(params)?
+                        assert request.crate_id == 7u64 && request.name == "Warm up"
+                    } else if method == DELETE_CRATE_METHOD {
+                        let request = params_of<DeleteCrateRequest>(params)?
+                        assert request.crate_id == 7u64
+                    } else if method == ADD_TO_CRATE_METHOD {
+                        let request = params_of<CrateTracksRequest>(params)?
+                        assert request.crate_id == 7u64
+                        assert request.track_ids == [1000000u64, 1000001u64]
+                    } else if method == REMOVE_FROM_CRATE_METHOD {
+                        let request = params_of<CrateTracksRequest>(params)?
+                        assert request.crate_id == 7u64
+                        assert request.track_ids == [1000000u64]
                     } else {
                         assert std.json.encode(params) == "{}"
                     }
@@ -83,6 +101,15 @@ test "ui_brain fixtures decode to every typed intent" {
                                 assert response.tracks.len() == 2u64
                                 assert response.tracks[0u64].track_id == 1000000u64
                                 assert response.errors.len() == 0u64
+                            },
+                            _ => assert false,
+                        }
+                    } else if id == 43u64 {
+                        match ok {
+                            .Set { value } => {
+                                let record = params_of<Crate>(value)?
+                                assert record.crate_id == 7u64 && record.name == "Warm-up"
+                                assert record.track_ids == [1000000u64]
                             },
                             _ => assert false,
                         }
@@ -104,6 +131,11 @@ test "ui_brain fixtures decode to every typed intent" {
             STOP_METHOD,
             SET_ORDER_MODE_METHOD,
             SET_PLANNED_LENGTH_METHOD,
+            CREATE_CRATE_METHOD,
+            RENAME_CRATE_METHOD,
+            DELETE_CRATE_METHOD,
+            ADD_TO_CRATE_METHOD,
+            REMOVE_FROM_CRATE_METHOD,
         ] {
             assert methods.contains(method)
         }
@@ -303,7 +335,7 @@ test "library fixtures decode to typed Library snapshots and statuses" {
         for line in lines {
             messages.push(Message.from_json_line(line)?)
         }
-        assert messages.len() == 4u64
+        assert messages.len() == 14u64
         match messages[1u64] {
             .Response { ok, .. } => match ok {
                 .Set { value } => {
@@ -314,6 +346,11 @@ test "library fixtures decode to typed Library snapshots and statuses" {
                     assert response.tracks[1u64].analysis_status == AnalysisStatus.Failed { message: "could not decode audio" }
                     assert response.tracks[2u64].analysis_status == AnalysisStatus.Analysing { progress: 0.75 }
                     assert response.tracks[3u64].analysis_status == AnalysisStatus.Unanalysed
+                    assert response.crates.len() == 2u64
+                    assert response.crates[0u64].crate_id == 7u64
+                    assert response.crates[0u64].name == "Warm-up"
+                    assert response.crates[0u64].track_ids == [1000000u64]
+                    assert response.crates[1u64].track_ids.len() == 0u64
                 },
                 _ => assert false,
             },
@@ -324,6 +361,34 @@ test "library fixtures decode to typed Library snapshots and statuses" {
                 assert method == REANALYSE_METHOD
                 let request = params_of<ReanalyseRequest>(params)?
                 assert request.track_ids == [1000002u64]
+            },
+            _ => assert false,
+        }
+        match messages[4u64] {
+            .Request { method, params, .. } => {
+                assert method == CREATE_CRATE_METHOD
+                let request = params_of<CreateCrateRequest>(params)?
+                assert request.name == "Closing"
+                assert request.track_ids == [1000002u64]
+            },
+            _ => assert false,
+        }
+        match messages[5u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let record = params_of<Crate>(value)?
+                    assert record.crate_id == 9u64 && record.name == "Closing"
+                    assert record.track_ids == [1000002u64]
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[12u64] {
+            .Request { method, params, .. } => {
+                assert method == DELETE_CRATE_METHOD
+                let request = params_of<DeleteCrateRequest>(params)?
+                assert request.crate_id == 9u64
             },
             _ => assert false,
         }
@@ -348,5 +413,10 @@ test "ui library snapshot fixture decodes track metadata and statuses" {
         assert snapshots[0u64].tracks.len() == 5u64
         assert snapshots[0u64].tracks[0u64].title == "Title 1000000"
         assert snapshots[0u64].tracks[4u64].analysis_status == AnalysisStatus.Unanalysed
+        assert snapshots[0u64].crates.len() == 2u64
+        assert snapshots[0u64].crates[0u64].crate_id == 7u64
+        assert snapshots[0u64].crates[0u64].name == "Warm-up"
+        assert snapshots[0u64].crates[0u64].track_ids == [1000000u64, 1000001u64]
+        assert snapshots[0u64].crates[1u64].track_ids.len() == 0u64
     }
 }

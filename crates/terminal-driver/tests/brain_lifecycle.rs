@@ -11,14 +11,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_QUEUE_METHOD, ArmMode, Handshake, IMPORT_LIBRARY_METHOD, LIBRARY_SNAPSHOT_EVENT,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CREATE_CRATE_METHOD, Crate,
+    DELETE_CRATE_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
     LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, Message, MixPlanFallbackReason, NEXT_METHOD,
-    PAUSE_METHOD, PROTOCOL_VERSION, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
-    SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
-    STOP_METHOD, SessionSnapshot, TransitionState, TransportState,
+    PAUSE_METHOD, PROTOCOL_VERSION, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, TransitionState,
+    TransportState,
 };
 
-use common::{TempDir, driver_command, write_fixture_wav};
+use common::{TempDir, driver_command, write_fixture_wav, write_wav};
 
 fn brain_binary() -> &'static PathBuf {
     static BRAIN: OnceLock<PathBuf> = OnceLock::new();
@@ -176,6 +178,56 @@ impl BrainProcess {
         }
         (status, stderr)
     }
+}
+
+fn wait_for_response(
+    brain: &mut BrainProcess,
+    id: u64,
+    snapshots: &mut Vec<SessionSnapshot>,
+    libraries: &mut Vec<LibrarySnapshot>,
+) -> autodj_protocol::Response {
+    loop {
+        match brain.read_message() {
+            Message::Response(response) if response.id == id => return response,
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                snapshots
+                    .push(serde_json::from_value(event.data).expect("session snapshot payload"));
+            }
+            Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
+                libraries
+                    .push(serde_json::from_value(event.data).expect("library snapshot payload"));
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message while waiting for response {id}: {other:?}"),
+        }
+    }
+}
+
+fn wait_for_library_snapshot(
+    brain: &mut BrainProcess,
+    snapshots: &mut Vec<SessionSnapshot>,
+) -> LibrarySnapshot {
+    loop {
+        match brain.read_message() {
+            Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
+                return serde_json::from_value(event.data).expect("library snapshot payload");
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                snapshots
+                    .push(serde_json::from_value(event.data).expect("session snapshot payload"));
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message while waiting for library snapshot: {other:?}"),
+        }
+    }
+}
+
+fn stop_brain(brain: &mut BrainProcess, id: u64) {
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    brain.send(&Message::request(id, STOP_METHOD, serde_json::json!({})));
+    let response = wait_for_response(brain, id, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "stop error: {:?}", response.error);
 }
 
 fn assert_snapshot_event(message: &Message) -> SessionSnapshot {
@@ -1184,6 +1236,157 @@ fn terminal_brain_client_imports_paths_and_shows_progress_features_and_errors() 
         "expected the missing path error in a snapshot: {stdout}"
     );
     assert!(stdout.contains("Response stop ok"), "stdout: {stdout}");
+}
+
+#[test]
+fn brain_crate_crud_updates_library_snapshots_and_persists_across_restarts() {
+    let temp = TempDir::new("brain-crates");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let first = root.join("first.wav");
+    let second = root.join("second.wav");
+    write_wav(&first, 0.1);
+    write_wav(&second, 0.1);
+
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    let mut brain = BrainProcess::spawn(root, &library, None);
+    handshake_and_snapshot(&mut brain);
+    brain.send(&Message::request(
+        1,
+        IMPORT_LIBRARY_METHOD,
+        serde_json::json!({"paths": [first.to_string_lossy(), second.to_string_lossy()]}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    let imported: ImportResponse =
+        serde_json::from_value(response.ok.expect("import ok payload")).expect("import payload");
+    assert_eq!(imported.tracks.len(), 2);
+    let first_id = imported.tracks[0].track_id;
+    let second_id = imported.tracks[1].track_id;
+
+    brain.send(&Message::request(
+        2,
+        CREATE_CRATE_METHOD,
+        serde_json::json!({"name": "Warm-up", "track_ids": [first_id]}),
+    ));
+    let response = wait_for_response(&mut brain, 2, &mut snapshots, &mut libraries);
+    let warm: Crate =
+        serde_json::from_value(response.ok.expect("create crate payload")).expect("crate payload");
+    assert_eq!(warm.name, "Warm-up");
+    assert_eq!(warm.track_ids, [first_id]);
+    let warm_id = warm.crate_id;
+
+    brain.send(&Message::request(
+        3,
+        ADD_TO_CRATE_METHOD,
+        serde_json::json!({"crate_id": warm_id, "track_ids": [second_id, first_id]}),
+    ));
+    let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
+    let warm: Crate =
+        serde_json::from_value(response.ok.expect("add crate payload")).expect("crate payload");
+    assert_eq!(warm.track_ids, [first_id, second_id]);
+
+    brain.send(&Message::request(
+        4,
+        REMOVE_FROM_CRATE_METHOD,
+        serde_json::json!({"crate_id": warm_id, "track_ids": [first_id]}),
+    ));
+    let response = wait_for_response(&mut brain, 4, &mut snapshots, &mut libraries);
+    let warm: Crate =
+        serde_json::from_value(response.ok.expect("remove crate payload")).expect("crate payload");
+    assert_eq!(warm.track_ids, [second_id]);
+
+    brain.send(&Message::request(
+        5,
+        RENAME_CRATE_METHOD,
+        serde_json::json!({"crate_id": warm_id, "name": "Warm up"}),
+    ));
+    let response = wait_for_response(&mut brain, 5, &mut snapshots, &mut libraries);
+    let warm: Crate =
+        serde_json::from_value(response.ok.expect("rename crate payload")).expect("crate payload");
+    assert_eq!(warm.name, "Warm up");
+    assert_eq!(warm.track_ids, [second_id]);
+
+    brain.send(&Message::request(
+        6,
+        CREATE_CRATE_METHOD,
+        serde_json::json!({"name": "Empty", "track_ids": []}),
+    ));
+    let response = wait_for_response(&mut brain, 6, &mut snapshots, &mut libraries);
+    let empty: Crate =
+        serde_json::from_value(response.ok.expect("empty crate payload")).expect("crate payload");
+    assert!(empty.track_ids.is_empty());
+
+    let library_snapshot = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert_eq!(library_snapshot.crates.len(), 2);
+    assert!(library_snapshot.crates.iter().any(
+        |crate_record| crate_record.name == "Warm up" && crate_record.track_ids == [second_id]
+    ));
+    assert!(
+        library_snapshot
+            .crates
+            .iter()
+            .any(|crate_record| crate_record.name == "Empty" && crate_record.track_ids.is_empty())
+    );
+    assert!(
+        snapshots.iter().all(|snapshot| {
+            snapshot.queue.is_empty()
+                && snapshot.pool.is_empty()
+                && snapshot.track_features.is_empty()
+        }),
+        "crate edits must never change the Queue or Pool"
+    );
+    stop_brain(&mut brain, 7);
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+
+    let mut snapshots = Vec::new();
+    let mut brain = BrainProcess::spawn(root, &library, None);
+    handshake_and_snapshot(&mut brain);
+    let persisted = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert_eq!(persisted.crates.len(), 2);
+    let persisted_warm = persisted
+        .crates
+        .iter()
+        .find(|crate_record| crate_record.name == "Warm up")
+        .expect("renamed crate persisted");
+    assert_eq!(persisted_warm.crate_id, warm_id);
+    assert_eq!(persisted_warm.track_ids, [second_id]);
+    let persisted_empty = persisted
+        .crates
+        .iter()
+        .find(|crate_record| crate_record.name == "Empty")
+        .expect("empty crate persisted");
+    brain.send(&Message::request(
+        1,
+        DELETE_CRATE_METHOD,
+        serde_json::json!({"crate_id": persisted_empty.crate_id}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    assert!(
+        response.error.is_none(),
+        "delete error: {:?}",
+        response.error
+    );
+    assert_eq!(response.ok, Some(serde_json::json!({})));
+    let after_delete = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert_eq!(after_delete.crates.len(), 1);
+    assert_eq!(after_delete.crates[0].name, "Warm up");
+    assert!(snapshots.iter().all(|snapshot| snapshot.queue.is_empty()));
+    stop_brain(&mut brain, 2);
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+
+    let mut snapshots = Vec::new();
+    let mut brain = BrainProcess::spawn(root, &library, None);
+    handshake_and_snapshot(&mut brain);
+    let final_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert_eq!(final_library.crates.len(), 1);
+    assert_eq!(final_library.crates[0].name, "Warm up");
+    assert_eq!(final_library.crates[0].track_ids, [second_id]);
+    stop_brain(&mut brain, 1);
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
 }
 
 #[cfg(unix)]
@@ -4339,9 +4542,11 @@ done"#,
     ));
     loop {
         let snapshot = assert_snapshot_event(&brain.read_message());
-        if snapshot.import_progress.as_ref().is_some_and(|progress| {
-            progress.total_paths == 1 && progress.completed_paths == 0
-        }) {
+        if snapshot
+            .import_progress
+            .as_ref()
+            .is_some_and(|progress| progress.total_paths == 1 && progress.completed_paths == 0)
+        {
             break;
         }
     }
@@ -4389,8 +4594,7 @@ done"#,
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
     assert!(
-        stderr.contains("\"method\":\"import\"")
-            && stderr.contains("received-unanswered-import"),
+        stderr.contains("\"method\":\"import\"") && stderr.contains("received-unanswered-import"),
         "import request must remain unanswered in flight: {stderr}"
     );
     assert!(

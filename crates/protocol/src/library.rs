@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 pub const LIBRARY_LIST_METHOD: &str = "library_list";
 /// Request method that forces fresh analysis of tracks, ignoring stored features.
 pub const REANALYSE_METHOD: &str = "reanalyse";
+/// Request methods for persistent Crates in the Library.
+pub const CREATE_CRATE_METHOD: &str = "create_crate";
+pub const RENAME_CRATE_METHOD: &str = "rename_crate";
+pub const DELETE_CRATE_METHOD: &str = "delete_crate";
+pub const ADD_TO_CRATE_METHOD: &str = "add_to_crate";
+pub const REMOVE_FROM_CRATE_METHOD: &str = "remove_from_crate";
 
 /// Analysis status of one Library track, as shown in the Library list.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,11 +39,22 @@ pub struct LibraryTrack {
     pub analysis_status: AnalysisStatus,
 }
 
+/// One persistent, named, flat Crate in the Library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crate {
+    pub crate_id: usize,
+    pub name: String,
+    #[serde(default)]
+    pub track_ids: Vec<usize>,
+}
+
 /// Library snapshot sent to the UI on startup and after Library changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct LibrarySnapshot {
     #[serde(default)]
     pub tracks: Vec<LibraryTrack>,
+    #[serde(default)]
+    pub crates: Vec<Crate>,
 }
 
 /// Payload of a [`LIBRARY_LIST_METHOD`] response.
@@ -45,8 +62,37 @@ pub struct LibrarySnapshot {
 pub struct LibraryListResponse {
     #[serde(default)]
     pub tracks: Vec<LibraryTrack>,
+    #[serde(default)]
+    pub crates: Vec<Crate>,
 }
 
+/// Parameters of a [`CREATE_CRATE_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCrateRequest {
+    pub name: String,
+    #[serde(default)]
+    pub track_ids: Vec<usize>,
+}
+
+/// Parameters of a [`RENAME_CRATE_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameCrateRequest {
+    pub crate_id: usize,
+    pub name: String,
+}
+
+/// Parameters of a [`DELETE_CRATE_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteCrateRequest {
+    pub crate_id: usize,
+}
+
+/// Parameters of an [`ADD_TO_CRATE_METHOD`] or [`REMOVE_FROM_CRATE_METHOD`] request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrateTracksRequest {
+    pub crate_id: usize,
+    pub track_ids: Vec<usize>,
+}
 
 /// Parameters of a [`REANALYSE_METHOD`] request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

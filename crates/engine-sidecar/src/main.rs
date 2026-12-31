@@ -7,6 +7,7 @@ use opendj_engine as _;
 use opendj_library::Library;
 
 mod control;
+mod crates;
 mod features;
 mod import;
 mod library;

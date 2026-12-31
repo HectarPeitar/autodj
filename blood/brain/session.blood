@@ -11,6 +11,7 @@ pub struct Session {
     pub pins: Vec<u64>,
     pub track_features: Vec<protocol.TrackFeatures>,
     pub library_tracks: Vec<protocol.LibraryTrack>,
+    pub crates: Vec<protocol.Crate>,
     pub import_progress: Option<protocol.ImportProgress>,
     pub analysis_progress: Vec<protocol.AnalysisProgress>,
     pub warnings: Vec<protocol.Diagnostic>,
@@ -84,6 +85,7 @@ pub fn Session.new() -> Session {
         pins: [],
         track_features: [],
         library_tracks: [],
+        crates: [],
         import_progress: .None,
         analysis_progress: [],
         warnings: [],
@@ -136,11 +138,38 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
 }
 
 pub fn Session.library_snapshot(s: Session) -> protocol.LibrarySnapshot {
-    protocol.LibrarySnapshot { tracks: s.library_tracks.clone() }
+    protocol.LibrarySnapshot {
+        tracks: s.library_tracks.clone(),
+        crates: s.crates.clone(),
+    }
 }
 
 pub fn Session.set_library_tracks(mut s: Session, move tracks: Vec<protocol.LibraryTrack>) -> () {
     s.library_tracks = move tracks
+}
+
+pub fn Session.set_library_crates(mut s: Session, move crates: Vec<protocol.Crate>) -> () {
+    s.crates = move crates
+}
+
+pub fn Session.upsert_crate(mut s: Session, move record: protocol.Crate) -> () {
+    let crate_id = record.crate_id
+    let existing = s.crates.find_index { item => item.crate_id == crate_id }
+    if existing is .Some(index) {
+        s.crates[index] = move record
+    } else {
+        s.crates.push(move record)
+    }
+}
+
+pub fn Session.remove_crate(mut s: Session, crate_id: u64) -> () {
+    let kept = std.Vec.new<protocol.Crate>()
+    for item in move std.mem.take(mut s.crates) {
+        if item.crate_id != crate_id {
+            kept.push(move item)
+        }
+    }
+    s.crates = kept
 }
 
 pub fn Session.has_library_track(s: Session, track_id: u64) -> bool {

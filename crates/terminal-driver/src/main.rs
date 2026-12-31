@@ -4,13 +4,16 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus, ArmMode, ArmResponse, Event,
-    IMPORT_LIBRARY_METHOD, ImportLibraryRequest, MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason,
-    MixPlanResponse, MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD,
-    PhraseFeatures, REANALYSE_TRACKS_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
-    ReanalyseTracksRequest, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
-    SetPlannedLengthRequest, TransportState,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus, ArmMode,
+    ArmResponse, CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest,
+    DELETE_CRATE_METHOD, DeleteCrateRequest, Event, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
+    MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
+    MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD, PhraseFeatures,
+    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest, RemoveQueueEntryRequest,
+    RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD,
+    START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
+    TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
 use serde_json::{Value, json};
@@ -19,6 +22,11 @@ use serde_json::{Value, json};
 enum Command {
     Import(Vec<String>),
     LibraryList,
+    CrateCreate(String, Vec<usize>),
+    CrateRename(usize, String),
+    CrateDelete(usize),
+    CrateAdd(usize, Vec<usize>),
+    CrateRemove(usize, Vec<usize>),
     Analyse(Vec<usize>),
     Reanalyse(Vec<usize>),
     MixPlan(usize, usize),
@@ -73,6 +81,42 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                 return Err(usage("library_list"));
             }
             Ok(Command::LibraryList)
+        }
+        "crate_create" => {
+            if args.len() < 2 {
+                return Err(usage("crate_create <name> [track-id...]"));
+            }
+            let track_ids = parse_ids("track id", &args[2..])?;
+            Ok(Command::CrateCreate(args[1].clone(), track_ids))
+        }
+        "crate_rename" => {
+            if args.len() != 3 {
+                return Err(usage("crate_rename <crate-id> <name>"));
+            }
+            let crate_id = parse_id_arg("crate id", &args[1])?;
+            Ok(Command::CrateRename(crate_id, args[2].clone()))
+        }
+        "crate_delete" => {
+            if args.len() != 2 {
+                return Err(usage("crate_delete <crate-id>"));
+            }
+            Ok(Command::CrateDelete(parse_id_arg("crate id", &args[1])?))
+        }
+        "crate_add" | "crate_remove" => {
+            if args.len() < 3 {
+                return Err(usage(if name == "crate_add" {
+                    "crate_add <crate-id> <track-id>..."
+                } else {
+                    "crate_remove <crate-id> <track-id>..."
+                }));
+            }
+            let crate_id = parse_id_arg("crate id", &args[1])?;
+            let track_ids = parse_ids("track id", &args[2..])?;
+            Ok(if name == "crate_add" {
+                Command::CrateAdd(crate_id, track_ids)
+            } else {
+                Command::CrateRemove(crate_id, track_ids)
+            })
         }
         "analyse" | "reanalyse" => {
             if args.len() < 2 {
@@ -318,6 +362,44 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
                         .map_or_else(|| "unknown".to_string(), |rating| format!("{rating}/10"))
                 );
             }
+            for record in &listed.crates {
+                print_crate("Library", record);
+            }
+            Ok(false)
+        }
+        Command::CrateCreate(name, track_ids) => {
+            let record = client
+                .create_crate(name, track_ids)
+                .map_err(|error| error.to_string())?;
+            print_crate("Created", &record);
+            Ok(false)
+        }
+        Command::CrateRename(crate_id, name) => {
+            let record = client
+                .rename_crate(*crate_id, name)
+                .map_err(|error| error.to_string())?;
+            print_crate("Renamed", &record);
+            Ok(false)
+        }
+        Command::CrateDelete(crate_id) => {
+            client
+                .delete_crate(*crate_id)
+                .map_err(|error| error.to_string())?;
+            println!("Deleted crate {crate_id}");
+            Ok(false)
+        }
+        Command::CrateAdd(crate_id, track_ids) => {
+            let record = client
+                .add_to_crate(*crate_id, track_ids)
+                .map_err(|error| error.to_string())?;
+            print_crate("Updated", &record);
+            Ok(false)
+        }
+        Command::CrateRemove(crate_id, track_ids) => {
+            let record = client
+                .remove_from_crate(*crate_id, track_ids)
+                .map_err(|error| error.to_string())?;
+            print_crate("Updated", &record);
             Ok(false)
         }
         Command::Analyse(track_ids) | Command::Reanalyse(track_ids) => {
@@ -458,6 +540,22 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
         Command::Quit => Ok(true),
         Command::Wait(_) => Ok(false),
     }
+}
+
+fn print_crate(label: &str, record: &Crate) {
+    println!(
+        "{label} crate {}: {} ({} track{}: {})",
+        record.crate_id,
+        record.name,
+        record.track_ids.len(),
+        if record.track_ids.len() == 1 { "" } else { "s" },
+        record
+            .track_ids
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
 }
 
 fn print_mix_plan(response: MixPlanResponse) {
@@ -754,6 +852,41 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
                 .map_err(|error| format!("invalid reanalyse_tracks params: {error}"))?;
             Ok(to_params(REANALYSE_TRACKS_METHOD, params))
         }
+        "create_crate" if args.len() >= 2 => {
+            let name = args[1].clone();
+            let track_ids = parse_ids("track id", &args[2..])?;
+            let params = serde_json::to_value(CreateCrateRequest { name, track_ids })
+                .map_err(|error| format!("invalid create_crate params: {error}"))?;
+            Ok(to_params(CREATE_CRATE_METHOD, params))
+        }
+        "rename_crate" if args.len() == 3 => {
+            let crate_id = parse_id("crate id", &args[1])?;
+            let name = args[2].clone();
+            let params = serde_json::to_value(RenameCrateRequest { crate_id, name })
+                .map_err(|error| format!("invalid rename_crate params: {error}"))?;
+            Ok(to_params(RENAME_CRATE_METHOD, params))
+        }
+        "delete_crate" if args.len() == 2 => {
+            let crate_id = parse_id("crate id", &args[1])?;
+            let params = serde_json::to_value(DeleteCrateRequest { crate_id })
+                .map_err(|error| format!("invalid delete_crate params: {error}"))?;
+            Ok(to_params(DELETE_CRATE_METHOD, params))
+        }
+        "add_to_crate" | "remove_from_crate" if args.len() >= 3 => {
+            let crate_id = parse_id("crate id", &args[1])?;
+            let track_ids = parse_ids("track id", &args[2..])?;
+            let method = if name == "add_to_crate" {
+                ADD_TO_CRATE_METHOD
+            } else {
+                REMOVE_FROM_CRATE_METHOD
+            };
+            let params = serde_json::to_value(CrateTracksRequest {
+                crate_id,
+                track_ids,
+            })
+            .map_err(|error| format!("invalid {name} params: {error}"))?;
+            Ok(to_params(method, params))
+        }
         "add_to_queue" if args.len() == 3 => {
             let track_id = parse_id("track id", &args[1])?;
             let position = parse_id("queue position", &args[2])?;
@@ -811,6 +944,11 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         }
         "import_library" => Err(usage("import_library <path>...")),
         "reanalyse_tracks" => Err(usage("reanalyse_tracks <track-id>...")),
+        "create_crate" => Err(usage("create_crate <name> [track-id...]")),
+        "rename_crate" => Err(usage("rename_crate <crate-id> <name>")),
+        "delete_crate" => Err(usage("delete_crate <crate-id>")),
+        "add_to_crate" => Err(usage("add_to_crate <crate-id> <track-id>...")),
+        "remove_from_crate" => Err(usage("remove_from_crate <crate-id> <track-id>...")),
         "add_to_queue" => Err(usage("add_to_queue <track-id> <position>")),
         "move_queue_entry" => Err(usage("move_queue_entry <from-position> <to-position>")),
         "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),
@@ -824,4 +962,12 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
 fn parse_id(label: &str, raw: &str) -> Result<usize, String> {
     raw.parse::<usize>()
         .map_err(|error| format!("invalid {label} {raw:?}: {error}"))
+}
+
+fn parse_id_arg(label: &str, raw: &str) -> Result<usize, String> {
+    parse_id(label, raw)
+}
+
+fn parse_ids(label: &str, raw: &[String]) -> Result<Vec<usize>, String> {
+    raw.iter().map(|id| parse_id(label, id)).collect()
 }

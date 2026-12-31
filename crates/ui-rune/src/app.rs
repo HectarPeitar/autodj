@@ -34,7 +34,7 @@ mod tests {
     use super::*;
     use crate::model::{ConnectionState, NoticeKey, State};
     use autodj_protocol::{Message, SESSION_SNAPSHOT_EVENT};
-    use rune::Env;
+    use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
     use std::fs;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -327,6 +327,204 @@ mod tests {
             captured.contains("\"method\":\"reanalyse_tracks\"") && captured.contains("1000002"),
             "captured intents: {captured}"
         );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crate_management_controls_send_create_rename_delete_and_membership_intents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use autodj_protocol::LIBRARY_SNAPSHOT_EVENT;
+
+        fn click_at(rt: &mut rune::Runtime<State>, key: &str, mods: Mods) {
+            let (x, y) = rt
+                .find(key)
+                .unwrap_or_else(|| panic!("missing element {key}"));
+            rt.physical_input(PhysicalInput::Modifiers(mods));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+            rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+        }
+
+        fn type_text(rt: &mut rune::Runtime<State>, text: &str) {
+            for ch in text.chars() {
+                rt.key(KeyEvent {
+                    key: Key::Text(ch.to_string()),
+                    mods: Mods::NONE,
+                });
+            }
+            rt.frame(1.0 / 60.0);
+        }
+
+        let dir = temp_dir("crate-intents");
+        let intents_file = dir.join("intents.jsonl");
+        let snapshot = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::idle_snapshot()).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.library.tracks.len(), 5);
+
+        click_at(&mut rt, "new-crate", Mods::NONE);
+        click_at(&mut rt, "crate-name-input", Mods::NONE);
+        type_text(&mut rt, "Night");
+        click_at(&mut rt, "crate-dialog-confirm", Mods::NONE);
+
+        click_at(&mut rt, "track-row-1000000", Mods::NONE);
+        click_at(&mut rt, "track-row-1000001", Mods::CMD);
+        click_at(&mut rt, "add-selected-new-crate", Mods::NONE);
+        click_at(&mut rt, "crate-name-input", Mods::NONE);
+        type_text(&mut rt, "Peak");
+        click_at(&mut rt, "crate-dialog-confirm", Mods::NONE);
+
+        let (from_x, from_y) = rt.find("track-row-1000000").expect("selected track row");
+        let (to_x, to_y) = rt.find("crate-row-7").expect("crate rail row");
+        rt.pointer_move(from_x, from_y);
+        rt.pointer_down(from_x, from_y);
+        rt.pointer_move(from_x + 12.0, from_y + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "drag should start from selected rows");
+        rt.pointer_move(to_x, to_y);
+        rt.frame(2.0 / 60.0);
+        rt.pointer_up(to_x, to_y);
+        rt.frame(3.0 / 60.0);
+
+        click_at(&mut rt, "add-to-crate-menu", Mods::NONE);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.state.crate_menu_open, "menu should open after clicking");
+        assert!(
+            rt.find("crate-menu-item-8").is_some(),
+            "menu item should render"
+        );
+        let before_menu_click = rt.state.selected_tracks.clone();
+        click_at(&mut rt, "crate-menu-item-8", Mods::NONE);
+        assert!(!rt.state.crate_menu_open, "menu should close after picking");
+        assert_eq!(
+            rt.state.selected_tracks, before_menu_click,
+            "menu click must not change selection"
+        );
+
+        click_at(&mut rt, "crate-row-7", Mods::NONE);
+        click_at(&mut rt, "track-row-1000000", Mods::NONE);
+        click_at(&mut rt, "remove-selected-from-crate", Mods::NONE);
+        click_at(&mut rt, "crate-remove-track-1000001", Mods::NONE);
+
+        click_at(&mut rt, "crate-rename-7", Mods::NONE);
+        rt.update(|state, tx| {
+            state.dialog_name = rune::TextEdit::new("Warm up");
+            tx.instant();
+        });
+        rt.frame(4.0 / 60.0);
+        click_at(&mut rt, "crate-dialog-confirm", Mods::NONE);
+
+        click_at(&mut rt, "crate-delete-7", Mods::NONE);
+        click_at(&mut rt, "crate-dialog-confirm", Mods::NONE);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.lines().count() >= 8
+                && captured.contains("delete_crate")
+                && captured.contains("rename_crate")
+                && captured.contains("remove_from_crate")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let by_method = |method: &str| -> Vec<&serde_json::Value> {
+            requests
+                .iter()
+                .filter(|request| request["method"] == method)
+                .collect()
+        };
+        assert_eq!(by_method("create_crate").len(), 2, "captured: {captured}");
+        assert_eq!(by_method("create_crate")[0]["params"]["name"], "Night");
+        assert_eq!(
+            by_method("create_crate")[0]["params"]["track_ids"],
+            serde_json::json!([])
+        );
+        assert_eq!(by_method("create_crate")[1]["params"]["name"], "Peak");
+        assert_eq!(
+            by_method("create_crate")[1]["params"]["track_ids"],
+            serde_json::json!([1_000_000, 1_000_001])
+        );
+        let adds = by_method("add_to_crate");
+        assert_eq!(adds.len(), 2, "captured: {captured}");
+        assert_eq!(adds[0]["params"]["crate_id"], 7);
+        assert_eq!(
+            adds[0]["params"]["track_ids"],
+            serde_json::json!([1_000_000, 1_000_001])
+        );
+        assert_eq!(adds[1]["params"]["crate_id"], 8);
+        assert_eq!(
+            adds[1]["params"]["track_ids"],
+            serde_json::json!([1_000_000, 1_000_001])
+        );
+        let removes = by_method("remove_from_crate");
+        assert_eq!(removes.len(), 2, "captured: {captured}");
+        assert_eq!(removes[0]["params"]["crate_id"], 7);
+        assert_eq!(
+            removes[0]["params"]["track_ids"],
+            serde_json::json!([1_000_000])
+        );
+        assert_eq!(
+            removes[1]["params"]["track_ids"],
+            serde_json::json!([1_000_001])
+        );
+        let renames = by_method("rename_crate");
+        assert_eq!(renames.len(), 1, "captured: {captured}");
+        assert_eq!(renames[0]["params"]["crate_id"], 7);
+        assert_eq!(renames[0]["params"]["name"], "Warm up");
+        let deletes = by_method("delete_crate");
+        assert_eq!(deletes.len(), 1, "captured: {captured}");
+        assert_eq!(deletes[0]["params"]["crate_id"], 7);
         assert_eq!(rt.request_close(), CloseResponse::Close);
     }
 }

@@ -29,6 +29,75 @@ pub fn handle_engine_response(
         .Pause | .Resume => handle_playback_response(mut logs, mut session, request, move ok, move error, line),
         .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
         .AddToQueue { track_id, position } => handle_add_to_queue_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, track_id, position, move ok, move error, line),
+        .CrateCreate | .CrateRename { .. } | .CrateAdd { .. } | .CrateRemove { .. } => handle_crate_update_response(mut logs, mut session, request, move ok, move error, line),
+        .CrateDelete { crate_id } => handle_crate_delete_response(mut logs, mut session, request, crate_id, move ok, move error),
+    }
+}
+
+fn handle_crate_update_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        return fail_ui_request(mut logs, mut session, request, err)
+    }
+    let decoded: Option<protocol.Crate> = decode_success_payload(move ok)
+    match move decoded {
+        .Some(record) => {
+            let payload = match encode_params(record.clone()) {
+                .Some(value) => value,
+                .None => {
+                    log("failed to encode crate response payload")
+                    return .ExitError
+                },
+            }
+            session.upsert_crate(move record)
+            let sent = match request.ui_id {
+                .Some(ui_id) => reply_ok_payload(mut logs, ui_id, move payload),
+                .None => true,
+            }
+            if !sent {
+                return .ExitOk
+            }
+            if send_library_snapshot(mut logs, session) {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+        .None => malformed_payload(mut logs, line, "crate response payload"),
+    }
+}
+
+fn handle_crate_delete_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    crate_id: u64,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let _ = move ok
+    if error is .Some(err) {
+        return fail_ui_request(mut logs, mut session, request, err)
+    }
+    session.remove_crate(crate_id)
+    let payload: std.json.Value = std.json.object().finish()
+    let sent = match request.ui_id {
+        .Some(ui_id) => reply_ok_payload(mut logs, ui_id, move payload),
+        .None => true,
+    }
+    if !sent {
+        return .ExitOk
+    }
+    if send_library_snapshot(mut logs, session) {
+        .Continue
+    } else {
+        .ExitOk
     }
 }
 
@@ -104,6 +173,7 @@ pub fn handle_library_list_response(
         match move decoded {
             .Some(response) => {
                 session.set_library_tracks(response.tracks)
+                session.set_library_crates(response.crates)
                 let unanalysed = session.unanalysed_library_ids()
                 for track_id in unanalysed {
                     let _ = session.update_library_progress(protocol.AnalysisProgress {
