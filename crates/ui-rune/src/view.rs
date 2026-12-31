@@ -47,6 +47,9 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
     if let Some(dialog) = crate_dialog_overlay(&k, state) {
         root = root.child(dialog);
     }
+    if state.order_queue_in_progress() {
+        root = root.child(ordering_dialog_overlay(&k));
+    }
     root
 }
 
@@ -447,6 +450,17 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
 
     let pause_label = if is_paused { "Resume" } else { "Pause" };
     let start_stop_label = if active { "Stop" } else { "Start Automix" };
+    let mut start_stop = button_placeholder(
+        k,
+        "transport-start-stop",
+        start_stop_label,
+        !active,
+        active,
+        true,
+    );
+    if !active {
+        start_stop = start_stop.on_press(|state: &mut State| state.start_automix());
+    }
     let center = row()
         .items_center()
         .gap(8.0)
@@ -458,14 +472,7 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
             false,
             active,
         ))
-        .child(button_placeholder(
-            k,
-            "transport-start-stop",
-            start_stop_label,
-            !active,
-            active,
-            active,
-        ))
+        .child(start_stop)
         .child(button_placeholder(
             k,
             "transport-next",
@@ -1394,6 +1401,13 @@ fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<Diagnos
             message: warning.clone(),
         });
     }
+    if let Some(message) = &state.start_warning {
+        out.push(DiagnosticEntry {
+            key: NoticeKey::Message(message.clone()),
+            severity: Severity::Warning,
+            message: message.clone(),
+        });
+    }
     for Diagnostic { message, .. } in &snapshot.errors {
         out.push(DiagnosticEntry {
             key: NoticeKey::Message(message.clone()),
@@ -2184,6 +2198,64 @@ fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
     )
 }
 
+fn ordering_dialog_overlay(k: &Kit) -> El {
+    let k = *k;
+    let progress = row()
+        .key("ordering-progress")
+        .role("progressbar")
+        .label("Ordering the queue")
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(k.track)
+        .child(el().w(120.0).h(6.0).radius(3.0).fill(k.accent));
+    let cancel = row()
+        .key("ordering-cancel")
+        .role("button")
+        .label("Cancel")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(|state: &mut State| state.cancel_start_ordering())
+        .child(text("Cancel").font(k.small()).color(k.text));
+    let panel = col()
+        .key("ordering-dialog")
+        .role("dialog")
+        .label("Ordering the queue…")
+        .modal(true, |state: &mut State| state.cancel_start_ordering())
+        .w(360.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text("Ordering the queue…")
+                .key("ordering-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text("Energy aware ordering needs to finish before playback can start.")
+                .key("ordering-dialog-body")
+                .font(k.small())
+                .color(k.muted)
+                .wrap(),
+        )
+        .child(progress)
+        .child(row().w_full().justify_end().child(cancel));
+    el().key("ordering-dialog-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .center()
+        .child(panel)
+}
+
 fn error_screen(k: &Kit, code: &str, message: &str, log_directory: Option<&str>) -> El {
     let k = *k;
     let wordmark = row()
@@ -2828,7 +2900,7 @@ mod tests {
             .into_iter()
             .find(|element| element.key.as_deref() == Some("transport-start-stop"))
             .expect("start button");
-        assert!(start.disabled, "Play stays unavailable until the ordering ticket");
+        assert!(!start.disabled, "Start should be available while stopped");
     }
 
     #[test]
@@ -3322,5 +3394,74 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.crate_menu_open);
+    }
+
+    #[test]
+    fn ordering_dialog_scene_shows_title_message_progress_and_cancel() {
+        let mut rt = render(scene_state("ordering"));
+        assert!(has_key(&rt, "ordering-dialog"));
+        assert!(has_key(&rt, "ordering-dialog-title"));
+        assert!(has_key(&rt, "ordering-dialog-body"));
+        assert!(has_key(&rt, "ordering-progress"));
+        let progress = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("ordering-progress"))
+            .expect("ordering progress bar");
+        assert_eq!(progress.role, "progressbar");
+        let texts = all_text(&rt);
+        assert!(texts.contains("Ordering the queue…"), "texts: {texts}");
+        assert!(
+            texts.contains("Energy aware ordering needs to finish before playback can start."),
+            "texts: {texts}"
+        );
+        click_key(&mut rt, "ordering-cancel", Mods::NONE);
+        assert!(!has_key(&rt, "ordering-dialog"));
+    }
+
+    #[test]
+    fn start_refuses_empty_all_tracks_and_short_queues_with_visible_warnings() {
+        let mut empty = render(scene_state("idle"));
+        click_key(&mut empty, "transport-start-stop", Mods::NONE);
+        assert!(!has_key(&empty, "ordering-dialog"));
+        let texts = all_text(&empty);
+        assert!(
+            texts.contains(
+                "Queue is empty; open a Crate or add tracks to the Queue to start Automix"
+            ),
+            "texts: {texts}"
+        );
+        assert!(texts.contains("1 warning · 0 errors"), "texts: {texts}");
+
+        for (queue, analysed) in [(vec![1_000_001], 1), (vec![1_000_002, 1_000_003], 0)] {
+            let mut state = scene_state("unordered");
+            state.snapshot.queue = queue;
+            state.snapshot.warnings.clear();
+            state.snapshot.errors.clear();
+            state.snapshot.log_directory = None;
+            let mut rt = render(state);
+            click_key(&mut rt, "transport-start-stop", Mods::NONE);
+            assert!(!has_key(&rt, "ordering-dialog"));
+            let expected =
+                format!("Start needs at least two analysed queued tracks; {analysed} analysed");
+            let texts = all_text(&rt);
+            assert!(texts.contains(&expected), "missing {expected:?}: {texts}");
+            assert!(texts.contains("1 warning · 0 errors"), "texts: {texts}");
+        }
+    }
+
+    #[test]
+    fn start_with_empty_queue_in_crate_view_leaves_seeding_to_the_seeding_ticket() {
+        let mut state = scene_state("idle");
+        state.library_view = LibraryView::Crate(7);
+        let mut rt = render(state);
+        click_key(&mut rt, "transport-start-stop", Mods::NONE);
+        assert!(!has_key(&rt, "ordering-dialog"));
+        let texts = all_text(&rt);
+        assert!(
+            !texts.contains("open a Crate or add tracks to the Queue to start Automix"),
+            "texts: {texts}"
+        );
+        assert!(texts.contains("0 warnings · 0 errors"), "texts: {texts}");
     }
 }

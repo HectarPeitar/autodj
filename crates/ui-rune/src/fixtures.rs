@@ -7,7 +7,7 @@ use autodj_protocol::{
     SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
 };
 
-use crate::model::{ConnectionState, State, empty_snapshot};
+use crate::model::{ConnectionState, OrderingDialog, State, empty_snapshot};
 
 const PROTOCOL_FIXTURE: &str = include_str!("../../../fixtures/protocol/ui_brain.jsonl");
 
@@ -70,6 +70,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("analysing", scene_analysing),
     ("unordered", scene_unordered),
     ("ordered", scene_ordered),
+    ("ordering", scene_ordering),
     ("playing", scene_playing),
     ("error", scene_error),
 ];
@@ -132,6 +133,15 @@ fn scene_unordered(state: &mut State) {
 
 fn scene_ordered(state: &mut State) {
     stopped_queue_scene(state, true);
+}
+
+fn scene_ordering(state: &mut State) {
+    stopped_queue_scene(state, false);
+    state.ordering_dialog = Some(OrderingDialog {
+        deadline: None,
+        ordered: false,
+        order_request: None,
+    });
 }
 
 fn scene_playing(state: &mut State) {

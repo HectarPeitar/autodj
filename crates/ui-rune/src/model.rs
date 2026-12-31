@@ -9,12 +9,12 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
     CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
-    DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
-    LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, ORDER_QUEUE_METHOD, OrderMode,
-    PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
-    REMOVE_FROM_CRATE_METHOD,
+    DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
+    MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, ORDER_QUEUE_METHOD, OrderMode, PreloadLock,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
-    RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SessionSnapshot, TransportState,
+    RemoveQueueEntryRequest, RenameCrateRequest, RequestId, START_METHOD, SessionSnapshot,
+    TransportState,
 };
 use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
 
@@ -23,6 +23,9 @@ use crate::brain::{BrainEvent, BrainLink};
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
 const NOT_ANALYSED_QUEUE_REASON: &str =
     "Songs need to be analysed before they can be added to the queue";
+const ORDERING_DIALOG_MIN_VISIBLE_SECONDS: f64 = 0.5;
+const START_EMPTY_QUEUE_WARNING: &str =
+    "Queue is empty; open a Crate or add tracks to the Queue to start Automix";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NoticeKey {
@@ -118,6 +121,13 @@ pub(crate) struct QueueDrag {
     pub track_id: usize,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OrderingDialog {
+    pub(crate) deadline: Option<f64>,
+    pub(crate) ordered: bool,
+    pub(crate) order_request: Option<RequestId>,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -133,7 +143,9 @@ pub struct State {
     pub(crate) queue_drop_hover: bool,
     pub(crate) queue_drop_hint: Option<(usize, bool)>,
     pub(crate) crate_dialog: Option<CrateDialog>,
+    pub(crate) ordering_dialog: Option<OrderingDialog>,
     pub(crate) dialog_name: TextEdit,
+    pub(crate) start_warning: Option<String>,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
     pub(crate) next_request_id: u64,
@@ -163,7 +175,9 @@ impl Default for State {
             queue_drop_hover: false,
             queue_drop_hint: None,
             crate_dialog: None,
+            ordering_dialog: None,
             dialog_name: TextEdit::new(""),
+            start_warning: None,
             action_error: None,
             response_errors: BTreeMap::new(),
             next_request_id: 1,
@@ -216,6 +230,9 @@ impl State {
                 .iter()
                 .map(|error| NoticeKey::Message(error.message.clone())),
         );
+        if let Some(warning) = &self.start_warning {
+            keys.push(NoticeKey::Message(warning.clone()));
+        }
         if let Some(error) = &self.action_error {
             keys.push(NoticeKey::Message(error.clone()));
         }
@@ -643,6 +660,77 @@ impl State {
         self.send_intent(ORDER_QUEUE_METHOD, serde_json::json!({}));
     }
 
+    pub fn start_automix(&mut self) {
+        if self.start_warning.take().is_some() {
+            self.sync_notices();
+        }
+        if self.snapshot.queue.is_empty() {
+            if matches!(self.library_view, LibraryView::All) {
+                // shortcut: empty Queue with an open Crate stays stopped; #50 seeds the Queue before Start.
+                self.refuse_start(START_EMPTY_QUEUE_WARNING);
+            }
+            return;
+        }
+        let analysed = self.analysed_queued_count();
+        if analysed < 2 {
+            let message =
+                format!("Start needs at least two analysed queued tracks; {analysed} analysed");
+            self.refuse_start(&message);
+            return;
+        }
+        if self.snapshot.queue_ordered {
+            self.send_start();
+            return;
+        }
+        let order_request = self.send_intent_with_id(ORDER_QUEUE_METHOD, serde_json::json!({}));
+        self.ordering_dialog = Some(OrderingDialog {
+            deadline: None,
+            ordered: false,
+            order_request,
+        });
+    }
+
+    pub(crate) fn order_queue_in_progress(&self) -> bool {
+        self.ordering_dialog.is_some()
+    }
+
+    pub fn cancel_start_ordering(&mut self) {
+        self.ordering_dialog = None;
+    }
+
+    fn refuse_start(&mut self, message: &str) {
+        self.start_warning = Some(message.to_string());
+        self.sync_notices();
+    }
+
+    fn send_start(&mut self) {
+        self.send_intent(START_METHOD, serde_json::json!({}));
+    }
+
+    fn analysed_queued_count(&self) -> usize {
+        self.snapshot
+            .queue
+            .iter()
+            .filter(|track_id| self.track_is_analysed(**track_id))
+            .count()
+    }
+
+    fn track_is_analysed(&self, track_id: usize) -> bool {
+        match self
+            .library
+            .tracks
+            .iter()
+            .find(|track| track.track_id == track_id)
+        {
+            Some(track) => matches!(track.analysis_status, AnalysisStatus::Analysed),
+            None => self
+                .snapshot
+                .track_features
+                .iter()
+                .any(|features| features.track_id == track_id),
+        }
+    }
+
     pub fn queue_crate(&mut self, crate_id: usize) {
         if !self
             .library
@@ -753,18 +841,26 @@ impl State {
     }
 
     pub(crate) fn send_intent(&mut self, method: &str, params: serde_json::Value) {
+        let _ = self.send_intent_with_id(method, params);
+    }
+
+    fn send_intent_with_id(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Option<RequestId> {
         if self.fixture {
-            return;
+            return None;
         }
-        let Some(link) = self.link.as_mut() else {
-            return;
-        };
+        let link = self.link.as_mut()?;
         let id = self.next_request_id;
         self.next_request_id += 1;
         if let Err(error) = link.send_request(id, method, params) {
             self.action_error = Some(error);
             self.sync_notices();
+            return None;
         }
+        Some(id)
     }
 
     pub fn import_paths(&mut self, paths: Vec<PathBuf>) {
@@ -902,7 +998,15 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                let ordered = snapshot.queue_ordered;
+                let playing = snapshot.playback_state != TransportState::Stopped
+                    || snapshot.current_track_id.is_some();
                 self.snapshot = snapshot;
+                if playing {
+                    self.ordering_dialog = None;
+                } else if ordered && let Some(dialog) = self.ordering_dialog.as_mut() {
+                    dialog.ordered = true;
+                }
                 self.sync_notices();
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
@@ -922,18 +1026,27 @@ impl State {
             }
             BrainEvent::Response { id, result } => {
                 let cleared_local = self.action_error.take().is_some();
+                let mut cancelled_dialog = false;
                 let changed = match result {
                     Ok(_) => self.response_errors.remove(&id).is_some(),
                     Err(error) => {
+                        if self
+                            .ordering_dialog
+                            .as_ref()
+                            .is_some_and(|dialog| dialog.order_request == Some(id))
+                        {
+                            self.ordering_dialog = None;
+                            cancelled_dialog = true;
+                        }
                         self.response_errors
                             .insert(id, format!("{}: {}", error.code, error.message));
                         true
                     }
                 };
-                if changed || cleared_local {
+                if changed || cleared_local || cancelled_dialog {
                     self.sync_notices();
                 }
-                changed || cleared_local
+                changed || cleared_local || cancelled_dialog
             }
             BrainEvent::Failed { code, message } => {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
@@ -965,6 +1078,30 @@ impl Drop for State {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(dialog) = state.ordering_dialog.as_mut() else {
+        return false;
+    };
+    let deadline = match dialog.deadline {
+        Some(deadline) => deadline,
+        None => {
+            let deadline = now + ORDERING_DIALOG_MIN_VISIBLE_SECONDS;
+            dialog.deadline = Some(deadline);
+            deadline
+        }
+    };
+    if !dialog.ordered {
+        return false;
+    }
+    if now < deadline {
+        tx.wake_at(deadline);
+        return false;
+    }
+    state.ordering_dialog = None;
+    state.send_start();
+    true
 }
 
 pub(crate) fn queue_reorder_position(from: usize, target: usize, after: bool) -> usize {
@@ -1109,6 +1246,29 @@ mod tests {
                 .notices
                 .iter()
                 .any(|notice| notice.key == NoticeKey::Request(1))
+        );
+    }
+
+    #[test]
+    fn ordering_dialog_closes_when_brain_rejects_order_queue() {
+        let mut state = State::default();
+        state.ordering_dialog = Some(OrderingDialog {
+            deadline: None,
+            ordered: false,
+            order_request: Some(7),
+        });
+        assert!(state.apply_event(response_error(
+            7,
+            "not_enough_tracks",
+            "Order queue needs at least two analysed queued tracks",
+        )));
+        assert!(state.ordering_dialog.is_none());
+        assert!(state.notice_visible(&NoticeKey::Request(7)));
+        assert!(
+            state
+                .response_errors
+                .get(&7)
+                .is_some_and(|message| message.contains("not_enough_tracks"))
         );
     }
 }

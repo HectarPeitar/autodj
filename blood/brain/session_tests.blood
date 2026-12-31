@@ -311,12 +311,63 @@ test "Start rejects fewer than two analysed Pool tracks with a warning" {
     assert snapshot.warnings[0u64].code == "not_enough_tracks"
 }
 
+test "Start rejects fewer than two analysed queued tracks even with unanalysed rows" {
+    let session = Session.new()
+    queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
+    let _ = session.add_to_queue(99u64)?
+    assert Session.snapshot(session).queue.len() == 2u64
+    let rejected = try {
+        let _ = session.begin_start()?
+        false
+    } catch {
+        StartRejected { code, message } => {
+            assert code == "not_enough_tracks"
+            assert message.contains("analysed")
+            true
+        },
+    }
+    assert rejected
+    let snapshot = Session.snapshot(session)
+    assert snapshot.current_track_id is .None
+    assert snapshot.next_track_id is .None
+    assert snapshot.playback_state == protocol.TransportState.Stopped
+    assert snapshot.warnings.find_index { item => item.code == "not_enough_tracks" } is .Some(_)
+}
+
+test "Start rejects an unordered Queue with not_ordered and keeps it unordered" {
+    let session = Session.new()
+    queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
+    queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let before = Session.snapshot(session)
+    assert !before.queue_ordered
+    let rejected = try {
+        let _ = session.begin_start()?
+        false
+    } catch {
+        StartRejected { code, message } => {
+            assert code == "not_ordered"
+            assert message.contains("order")
+            true
+        },
+    }
+    assert rejected
+    let snapshot = Session.snapshot(session)
+    assert !snapshot.queue_ordered
+    assert snapshot.queue == before.queue
+    assert snapshot.current_track_id is .None
+    assert snapshot.next_track_id is .None
+    assert snapshot.playback_state == protocol.TransportState.Stopped
+    assert snapshot.warnings.len() == 1u64
+    assert snapshot.warnings[0u64].code == "not_ordered"
+}
+
 test "Start respects pinned Queue entries when ordering" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 140.0, "8A"))
     session.queue = [11u64, 10u64]
     session.pins.push(0u64)
+    let _ = session.order_queue()?
     let plan = session.begin_start()?
     let snapshot = Session.snapshot(session)
     assert plan.from_track_id == 11u64 && plan.to_track_id == 10u64
@@ -325,18 +376,21 @@ test "Start respects pinned Queue entries when ordering" {
     assert snapshot.queue == [10u64]
 }
 
-test "Start orders the Pool, takes current and next off the Queue head" {
+test "Start with an ordered Queue takes current and next off the Queue head" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.order_queue()?
+    let ordered = Session.snapshot(session).queue.clone()
+    assert ordered.len() == 3u64
     let plan = session.begin_start()?
     let snapshot = Session.snapshot(session)
     assert snapshot.pool == [10u64, 11u64, 12u64]
-    assert snapshot.queue == [11u64, 12u64]
-    assert snapshot.current_track_id == .Some(10u64)
-    assert snapshot.next_track_id == .Some(11u64)
-    assert plan.from_track_id == 10u64 && plan.to_track_id == 11u64
+    assert plan.from_track_id == ordered[0u64] && plan.to_track_id == ordered[1u64]
+    assert snapshot.current_track_id == .Some(ordered[0u64])
+    assert snapshot.next_track_id == .Some(ordered[1u64])
+    assert snapshot.queue == [ordered[1u64], ordered[2u64]]
     assert snapshot.warnings.len() == 0u64
 }
 
@@ -344,6 +398,7 @@ test "Preload lock waits until 60 seconds before the Mix point" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_mix_plan(.Planned {
         from_track_id: 10u64,
@@ -384,6 +439,7 @@ test "Preload lock engages immediately when the Mix point is already inside the 
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_mix_plan(.Planned {
         from_track_id: 10u64,
@@ -408,6 +464,7 @@ test "A missing or unusable Mix plan arms the Default fade with a warning" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_mix_plan(.Fallback {
         from_track_id: 10u64,
@@ -455,6 +512,7 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_mix_plan(.Planned {
@@ -521,6 +579,7 @@ test "transition finish resets position and the following pair locks by its own 
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_mix_plan(.Planned {
@@ -579,6 +638,7 @@ test "Re-arming a transition clears the old Preload lock before applying its win
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_arm_response(protocol.ArmResponse {
@@ -613,6 +673,7 @@ test "Next fallback keeps the Engine fallback reason and records the warning" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_mix_plan(.Fallback {
@@ -659,6 +720,7 @@ test "transition finish empties the Queue and track finished clears stale now an
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_mix_plan(.Planned {
@@ -711,6 +773,7 @@ test "audio_error records the error and clears stale stopped playback state" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_audio_error("audio output lost")
     let snapshot = Session.snapshot(session)
@@ -728,6 +791,7 @@ test "audio_error during playback keeps the active pair" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     session.apply_arm_response(protocol.ArmResponse {
@@ -773,6 +837,13 @@ priv fn start_session_with_tracks(track_ids: Vec<u64>) -> Session {
         ))
         i += 1u64
     }
+    let ordered = try {
+        let _ = session.order_queue()?
+        true
+    } catch {
+        QueueEditRejected { .. } => false,
+    }
+    assert ordered
     let started = try {
         let _ = session.begin_start()?
         true
@@ -1676,6 +1747,7 @@ test "planned length can be set, changed mid-session and cleared with validation
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     let _ = session.set_planned_length(.Some(5400.0))?
     assert Session.snapshot(session).planned_length_seconds == .Some(5400.0)
+    let _ = session.order_queue()?
     let _ = session.begin_start()?
     let started = Session.snapshot(session)
     assert started.planned_length_seconds == .Some(5400.0)
@@ -1746,6 +1818,7 @@ test "planned set length reshapes the upcoming Queue while preserving Pins and l
     assert Session.snapshot(session).queue == initial
 
     let _ = session.set_planned_length(.Some(3600.0))?
+    let _ = session.order_queue()?
     let started = session.begin_start()?
     let next_id = started.to_track_id
     let pinned_before = session.move_queue_entry(4u64, 2u64)?
@@ -1804,6 +1877,7 @@ test "planned set length reshapes a long Pool Queue while preserving Pins and th
     assert Session.snapshot(session).queue == initial
 
     let _ = session.set_planned_length(.Some(3600.0))?
+    let _ = session.order_queue()?
     let started = session.begin_start()?
     let next_id = started.to_track_id
     let pinned_before = session.move_queue_entry(4u64, 2u64)?
@@ -2121,7 +2195,7 @@ test "fresh pass ordering keeps artist explanations in the ordering log" {
     }
 }
 
-test "restarting after track_finished or audio-error uses the full Pool" {
+test "restarting after the Queue drains needs a freshly ordered Queue" {
     let finished = start_session_with_tracks([10u64, 11u64])
     finished.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
     assert finished.apply_transition_finished(protocol.TransitionFinishedEvent {
@@ -2134,15 +2208,31 @@ test "restarting after track_finished or audio-error uses the full Pool" {
         position: 180.0,
         duration: 180.0,
     })
-    let restarted = finished.begin_start()?
-    assert restarted.from_track_id == 10u64 && restarted.to_track_id == 11u64
+    let drained = try {
+        let _ = finished.begin_start()?
+        false
+    } catch {
+        StartRejected { code, .. } => {
+            assert code == "not_enough_tracks"
+            true
+        },
+    }
+    assert drained
 
     let errored = start_session_with_tracks([10u64, 11u64])
     let cleared = errored.apply_audio_error("audio output lost")
     assert cleared
-    let restarted_after_error = errored.begin_start()?
-    assert restarted_after_error.from_track_id == 10u64
-    assert restarted_after_error.to_track_id == 11u64
+    assert Session.snapshot(errored).queue == [11u64]
+    let too_short = try {
+        let _ = errored.begin_start()?
+        false
+    } catch {
+        StartRejected { code, .. } => {
+            assert code == "not_enough_tracks"
+            true
+        },
+    }
+    assert too_short
 }
 
 test "mix_plan errors arm the Default fade with a recorded warning" {
@@ -2277,6 +2367,7 @@ test "Energy aware re-planning updates the Queue and next Track and delegates re
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
     queue_analysed(mut session, sample_features_with(13u64, 123.0, "8A"))
+    let _ = session.order_queue()?
     let start = session.begin_start()?
     assert start.from_track_id == 10u64 && start.to_track_id == 11u64
     assert Session.snapshot(session).queue == [11u64, 12u64, 13u64]

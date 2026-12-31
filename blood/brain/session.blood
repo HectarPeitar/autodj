@@ -1069,25 +1069,31 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
         s.record_warning("already_playing", message, .None)
         fail StartRejected { code: "already_playing", message: message }
     }
+    let analysed = 0u64
+    for track_id in s.queue.clone() {
+        if s.track_is_analysed(track_id) {
+            analysed += 1u64
+        }
+    }
+    if analysed < 2u64 {
+        let message = "Start needs at least two analysed queued tracks; ${analysed} analysed"
+        s.record_warning("not_enough_tracks", message, .None)
+        fail StartRejected { code: "not_enough_tracks", message: message }
+    }
+    if !s.queue_ordered {
+        let message = "Start needs an ordered Queue; order the queue first"
+        s.record_warning("not_ordered", message, .None)
+        fail StartRejected { code: "not_ordered", message: message }
+    }
+    s.clear_warning_code("not_enough_tracks")
+    s.clear_warning_code("not_ordered")
+    s.clear_warning_code("already_playing")
+    s.clear_warning_code("transition_fallback")
     for track_id in s.queue.clone() {
         s.ensure_pooled(track_id)
     }
-    if s.pool.len() < 2u64 {
-        let message = "Start needs at least two analysed Pool tracks; ${s.pool.len()} analysed"
-        s.record_warning("not_enough_tracks", message, .None)
-        fail StartRejected { code: "not_enough_tracks", message: message }
-    }
-    s.clear_warning_code("not_enough_tracks")
-    s.clear_warning_code("already_playing")
-    s.clear_warning_code("transition_fallback")
     s.played_tracks = []
     s.last_audio_error = .None
-    s.replan()
-    if s.queue.len() < 2u64 {
-        let message = "Start needs at least two analysed Pool tracks"
-        s.record_warning("not_enough_tracks", message, .None)
-        fail StartRejected { code: "not_enough_tracks", message: message }
-    }
     let from_track_id = s.queue[0u64]
     let to_track_id = s.queue[1u64]
     std.Vec.drop_front(mut s.queue, 1u64)

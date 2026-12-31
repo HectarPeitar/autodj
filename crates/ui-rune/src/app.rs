@@ -10,6 +10,7 @@ pub fn build() -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((1100.0, 720.0)),
         scenes: fixtures::SCENES,
+        poll: Some(crate::model::poll),
         ..AppSpec::new("autodj", (1280.0, 800.0), State::default, view::view)
     };
     let app = App::new(spec).srgb_blend(true);
@@ -33,10 +34,13 @@ pub fn build() -> App<State> {
 mod tests {
     use super::*;
     use crate::model::{ConnectionState, NoticeKey, State};
-    use autodj_protocol::{Message, SESSION_SNAPSHOT_EVENT};
+    use autodj_protocol::{
+        LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot,
+        TransportState,
+    };
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -51,6 +55,114 @@ mod tests {
         let dir = std::env::temp_dir().join(unique);
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[cfg(unix)]
+    fn stopped_session(ordered: bool, queue: Vec<usize>) -> SessionSnapshot {
+        let mut session = fixtures::active_snapshot();
+        session.playback_state = TransportState::Stopped;
+        session.transition = None;
+        session.current_track_id = None;
+        session.next_track_id = None;
+        session.preload_lock = PreloadLock {
+            active: false,
+            track_id: None,
+        };
+        session.planned_length_seconds = None;
+        session.queue = queue;
+        session.pins = Vec::new();
+        session.queue_ordered = ordered;
+        session
+    }
+
+    #[cfg(unix)]
+    fn snapshot_line(snapshot: &SessionSnapshot) -> String {
+        Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(snapshot).expect("snapshot JSON"),
+        )
+        .to_json_line()
+    }
+
+    #[cfg(unix)]
+    fn fake_start_brain(
+        dir: &Path,
+        startup: &[String],
+        order_reply: &[String],
+        start_reply: &[String],
+    ) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let intents = dir.join("intents.jsonl");
+        let mut script = String::from(
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}'\n",
+        );
+        for line in startup {
+            script.push_str(&format!("printf '%s\\n' '{}'\n", line.trim_end()));
+        }
+        script.push_str(&format!(
+            "IFS= read -r line\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in\n",
+            intents.display()
+        ));
+        script.push_str("    *order_queue*)\n");
+        for line in order_reply {
+            script.push_str(&format!("      printf '%s\\n' '{}'\n", line.trim_end()));
+        }
+        script.push_str("      ;;\n    *start*)\n");
+        for line in start_reply {
+            script.push_str(&format!("      printf '%s\\n' '{}'\n", line.trim_end()));
+        }
+        script.push_str("      ;;\n  esac\ndone\n");
+        let brain = dir.join("brain");
+        fs::write(&brain, script).expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+        brain
+    }
+
+    #[cfg(unix)]
+    fn connect_start_brain(brain: PathBuf, expected_queue: Vec<usize>) -> rune::Runtime<State> {
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+                && rt.state.snapshot.queue == expected_queue
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.library.tracks.len(), 5);
+        assert_eq!(rt.state.snapshot.queue, expected_queue);
+        rt
+    }
+
+    #[cfg(unix)]
+    fn click_element(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[cfg(unix)]
+    fn wait_for_intent(intents: &Path, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(intents).unwrap_or_default();
+            if captured.contains(needle) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        captured
     }
 
     #[cfg(unix)]
@@ -833,6 +945,151 @@ mod tests {
         let deletes = by_method("delete_crate");
         assert_eq!(deletes.len(), 1, "captured: {captured}");
         assert_eq!(deletes[0]["params"]["crate_id"], 7);
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_with_an_ordered_queue_sends_start_immediately() {
+        let dir = temp_dir("start-ordered");
+        let intents = dir.join("intents.jsonl");
+        let startup = vec![
+            snapshot_line(&stopped_session(true, vec![1_000_001, 1_000_000])),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
+        click_element(&mut rt, "transport-start-stop");
+        assert!(
+            rt.find("ordering-dialog").is_none(),
+            "an ordered Queue starts without the ordering dialog"
+        );
+        let captured = wait_for_intent(&intents, "\"method\":\"start\"");
+        assert!(
+            captured.contains("\"method\":\"start\""),
+            "captured: {captured}"
+        );
+        assert!(!captured.contains("order_queue"), "captured: {captured}");
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(requests[0]["method"], "start");
+        assert_eq!(requests[0]["params"], serde_json::json!({}));
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn start_with_an_unordered_queue_shows_ordering_dialog_and_starts_after_completion() {
+        let dir = temp_dir("start-unordered");
+        let intents = dir.join("intents.jsonl");
+        let ordered_line = snapshot_line(&stopped_session(true, vec![1_000_001, 1_000_000]));
+        let startup = vec![
+            snapshot_line(&stopped_session(false, vec![1_000_001, 1_000_000])),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[ordered_line], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
+        click_element(&mut rt, "transport-start-stop");
+        let click_clock = rt.clock();
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "unordered Start shows the ordering dialog"
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !rt.state.snapshot.queue_ordered {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(rt.state.snapshot.queue_ordered);
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "dialog must stay visible for at least 0.5 s"
+        );
+        let captured: String = fs::read_to_string(&intents).unwrap_or_default();
+        assert!(
+            captured.contains("\"method\":\"order_queue\""),
+            "captured: {captured}"
+        );
+        assert!(
+            !captured.contains("\"method\":\"start\""),
+            "captured: {captured}"
+        );
+
+        let now = rt.clock();
+        rt.frame((click_clock + 0.45 - now).max(0.0));
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "dialog still visible before 0.5 s"
+        );
+        assert!(
+            !fs::read_to_string(&intents)
+                .unwrap_or_default()
+                .contains("\"method\":\"start\"")
+        );
+        let now = rt.clock();
+        rt.frame((click_clock + 0.55 - now).max(0.01));
+        let captured = wait_for_intent(&intents, "\"method\":\"start\"");
+        assert!(
+            captured.contains("\"method\":\"start\""),
+            "captured: {captured}"
+        );
+        assert!(
+            rt.find("ordering-dialog").is_none(),
+            "dialog closes when ordering completes and playback starts"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_ordering_dialog_leaves_the_session_stopped() {
+        let dir = temp_dir("start-cancel");
+        let intents = dir.join("intents.jsonl");
+        let ordered_line = snapshot_line(&stopped_session(true, vec![1_000_001, 1_000_000]));
+        let startup = vec![
+            snapshot_line(&stopped_session(false, vec![1_000_001, 1_000_000])),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[ordered_line], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
+        click_element(&mut rt, "transport-start-stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !rt.state.snapshot.queue_ordered {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(rt.find("ordering-dialog").is_some());
+        click_element(&mut rt, "ordering-cancel");
+        assert!(rt.find("ordering-dialog").is_none());
+        rt.frame(0.7);
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        assert!(
+            captured.contains("\"method\":\"order_queue\""),
+            "captured: {captured}"
+        );
+        assert!(
+            !captured.contains("\"method\":\"start\""),
+            "captured: {captured}"
+        );
+        assert_eq!(
+            rt.state.snapshot.playback_state,
+            TransportState::Stopped,
+            "Cancel leaves the Session stopped"
+        );
         assert_eq!(rt.request_close(), CloseResponse::Close);
     }
 }
