@@ -145,6 +145,35 @@
     padding: 2px 6px; border-radius: 2px; font-variant-numeric: tabular-nums; white-space: nowrap;
   }
 
+  /* aligned crossover preview (playing / transition armed) */
+  .crossover-wrap { flex: none; padding: 10px 14px 2px; }
+  .crossover {
+    position: relative; height: 134px; border-radius: 3px; overflow: hidden;
+    background: #111113; border: 1px solid #1f1f23;
+  }
+  .crossover svg.mx-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .mx-row {
+    position: absolute; left: 0; right: 0; height: 15px; padding: 0 8px; pointer-events: none;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .mx-row.top { top: 0; }
+  .mx-row.bot { top: 73px; }
+  .mx-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .mx-title { font-size: 10.5px; color: #dedce6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mx-summary { font-size: 9.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .badge.out { color: #16121f; background: var(--accent); }
+  .badge.in { color: #c9c8d3; background: #202024; border-color: #35353c; }
+  .mx-overlap-chip {
+    position: absolute; left: 50%; top: 65px; transform: translate(-50%, -50%);
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+    border-radius: 10px; border: 1px solid rgba(182, 156, 255, .38);
+    background: #101014; color: #d3c5ff;
+    font-size: 8.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap;
+    pointer-events: none;
+  }
+  .mx-overlap-chip .num { letter-spacing: .02em; }
+  .mx-overlap-chip.fade { border-color: rgba(240, 182, 74, .42); color: var(--amber); }
+
   /* ── deck cards ──────────────────────────────────────────────────── */
   .decks { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 14px 8px; }
   .deck {
@@ -1163,6 +1192,167 @@ function stripsHtml(st) {
   return `<section class="strips">${stripHtml('current', cur, st)}${stripHtml('next', next, st)}</section>`;
 }
 
+/* Aligned crossover preview: both tracks share one zoomed wall-clock axis
+   centred on the transition, so the outgoing and incoming waveforms line up
+   at the mix point and the overlap column is visible in one glance. */
+function hash01(n) {
+  let x = Math.imul(n ^ 0x9e3779b9, 0x85ebca6b);
+  x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+function genericBaseAt(p) {
+  const segs = [.20, .50, .76, .55, .84, .62, .42, .28];
+  const t = p * (segs.length - 1);
+  const i0 = Math.min(segs.length - 2, Math.floor(t));
+  const f = t - i0;
+  return segs[i0] * (1 - f) + segs[i0 + 1] * f;
+}
+function ampAt(track, sec) {
+  if (sec < 0 || sec > track.duration) return 0;
+  const phrases = getPhrases(track);
+  let base;
+  if (phrases) {
+    const ph = phrases.find(ph => sec >= ph.start && sec < ph.end) || phrases[phrases.length - 1];
+    base = PHRASE_LEVEL[ph.kind] ?? .5;
+    const local = (sec - ph.start) / Math.max(.001, ph.end - ph.start);
+    if (ph.kind === 'Intro') base *= .55 + .45 * local;
+    if (ph.kind === 'Outro') base *= 1 - .45 * local;
+  } else {
+    base = genericBaseAt(sec / track.duration);
+  }
+  const jit = hash01(Math.floor(sec * 14) + track.id * 977);
+  const beat = Math.pow(Math.max(0, Math.cos((sec * track.bpm / 60) * Math.PI)), 6);
+  const slow = .5 + .5 * Math.sin(sec * 1.7 + track.id * 2.1);
+  let amp = base * (.62 + .42 * jit) + .055 * beat + .05 * (slow - .5);
+  if (jit > .93) amp += .07;
+  return Math.max(.06, Math.min(1, amp));
+}
+
+function crossoverGeometry(cur, tr) {
+  const L = tr.mixEnd - tr.mixPoint;
+  const lead = 8 * (4 * 60 / cur.bpm);
+  const t0 = -lead, t1 = L + lead;
+  return { L, t0, t1, span: t1 - t0 };
+}
+
+function crossoverSvg(st, cur, next) {
+  const W = 1200, H = 132, N = 200;
+  const tr = st.transition;
+  const { L, t0, t1, span } = crossoverGeometry(cur, tr);
+  const cx = (t) => ((t - t0) / span) * W;
+  const fade = !!tr.fallback;
+  const cLine = fade ? '#f0b64a' : '#cfc0ff';
+  const cLine2 = fade ? '#f0b64a' : '#6be0cd';
+  const cy1 = 32, cy2 = 105, maxHalf = 16;
+  const band1Y = 50, band2Y = 123, bandH = 8;
+  const outOp = (t) => t < 0 ? 1 : t <= L ? 1 - .72 * (t / L) : .24;
+  const inOp = (t) => t < 0 ? .26 : t <= L ? .26 + .74 * (t / L) : 1;
+
+  function barsFor(track, offset, cy, opFn) {
+    let out = '';
+    for (let i = 0; i < N; i++) {
+      const t = t0 + (i + .5) / N * span;
+      const sec = offset + t;
+      if (sec < 0 || sec > track.duration) continue;
+      const amp = ampAt(track, sec);
+      const h = Math.max(2, amp * 2 * maxHalf);
+      const y = (cy - h / 2).toFixed(2);
+      const x = (i * (W / N) + 1.3).toFixed(2);
+      const op = opFn(t).toFixed(2);
+      if (amp < .34) {
+        out += `<rect x="${x}" y="${y}" width="3.4" height="${h.toFixed(2)}" fill="${amp < .18 ? '#1f7c78' : '#2a9c91'}" fill-opacity="${op}"/>`;
+      } else if (amp < .62) {
+        out += `<rect x="${x}" y="${y}" width="3.4" height="${h.toFixed(2)}" fill="#d7a23e" fill-opacity="${op}"/><rect x="${x}" y="${(cy - h * .26).toFixed(2)}" width="3.4" height="${(h * .52).toFixed(2)}" fill="#ef8a34" fill-opacity="${op}"/>`;
+      } else {
+        out += `<rect x="${x}" y="${y}" width="3.4" height="${h.toFixed(2)}" fill="#e8ae44" fill-opacity="${op}"/><rect x="${x}" y="${(cy - h * .31).toFixed(2)}" width="3.4" height="${(h * .62).toFixed(2)}" fill="#dd4f2f" fill-opacity="${op}"/>`;
+      }
+    }
+    return out;
+  }
+
+  function bandsFor(track, offset, bandY, opFn) {
+    const phrases = getPhrases(track);
+    const pieces = phrases
+      ? phrases.map(ph => ({ start: ph.start, end: ph.end, color: ph.color }))
+      : [{ start: 0, end: track.duration, color: '#1e2025' }];
+    let out = '';
+    for (const ph of pieces) {
+      const s = Math.max(t0, ph.start - offset);
+      const e = Math.min(t1, ph.end - offset);
+      if (e <= s) continue;
+      const cuts = [s, ...([0, L].filter(x => x > s && x < e)), e];
+      for (let k = 0; k < cuts.length - 1; k++) {
+        const a = cuts[k], b = cuts[k + 1];
+        const x1 = cx(a), x2 = cx(b);
+        out += `<rect x="${x1.toFixed(1)}" y="${bandY}" width="${Math.max(0, x2 - x1 - .6).toFixed(1)}" height="${bandH}" fill="${ph.color}" fill-opacity="${opFn((a + b) / 2).toFixed(2)}"/>`;
+      }
+    }
+    return out;
+  }
+
+  let svg = '';
+  svg += barsFor(cur, tr.mixPoint, cy1, outOp);
+  svg += barsFor(next, tr.inPoint, cy2, inOp);
+  svg += bandsFor(cur, tr.mixPoint, band1Y, outOp);
+  svg += bandsFor(next, tr.inPoint, band2Y, inOp);
+
+  const x0 = cx(0), xL = cx(L);
+  const shadeColor = fade ? '#f0b64a' : '#b69cff';
+  const vline = (x, color, width = 1.6) =>
+    `<line x1="${x.toFixed(1)}" y1="15" x2="${x.toFixed(1)}" y2="131" stroke="${color}" stroke-width="${width}" vector-effect="non-scaling-stroke"/>`;
+  svg += `<line x1="0" y1="65.5" x2="${W}" y2="65.5" stroke="#26262c" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+  svg += `<rect x="${x0.toFixed(1)}" y="15" width="${(xL - x0).toFixed(1)}" height="116" fill="${shadeColor}" opacity=".085"/>`;
+  // live playhead when it falls inside the zoomed window
+  if (st.position != null) {
+    const tNow = st.position - tr.mixPoint;
+    if (tNow >= t0 && tNow <= t1) {
+      svg += vline(cx(tNow), '#ffffff', 1.8);
+    }
+  }
+  svg += vline(x0, cLine);
+  svg += vline(xL, cLine2);
+  return `<svg class="mx-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${svg}</svg>`;
+}
+
+function crossoverHtml(st) {
+  const cur = TRACK_BY_ID.get(st.current);
+  const next = TRACK_BY_ID.get(st.next);
+  const tr = st.transition;
+  const { L } = crossoverGeometry(cur, tr);
+  const overlap = Math.max(0, Math.min(L, tr.inEnd - tr.inPoint));
+  const fade = !!tr.fallback;
+  const outSummary = fade
+    ? `Fade out ${fmtTime(tr.mixPoint)} · Fade end ${fmtTime(tr.mixEnd)}`
+    : `Mix out ${fmtTime(tr.mixPoint)} · Mix end ${fmtTime(tr.mixEnd)}`;
+  const inSummary = fade
+    ? `Fade in ${fmtTime(tr.inPoint)} · Overlap ends ${fmtTime(tr.inEnd)}`
+    : `Mix in ${fmtTime(tr.inPoint)} · Overlap ends ${fmtTime(tr.inEnd)}`;
+  const bars = tr.detail.match(/(\d+)\s*bars/);
+  const chip = fade
+    ? `Default fade · <span class="num">${fmtTime(overlap)}</span>`
+    : `Overlap${bars ? ` · ${bars[1]} bars` : ''} · <span class="num">${fmtTime(overlap)}</span>`;
+  const title = (t) => `${esc(t.title)} — ${esc(t.artist)}`;
+  return `<section class="crossover-wrap">
+    <div class="crossover">
+      ${crossoverSvg(st, cur, next)}
+      <div class="mx-row top">
+        <div class="mx-left"><span class="badge out">Outgoing</span><span class="mx-title">${title(cur)}</span></div>
+        <span class="mx-summary">${outSummary}</span>
+      </div>
+      <div class="mx-row bot">
+        <div class="mx-left"><span class="badge in">Incoming</span><span class="mx-title">${title(next)}</span></div>
+        <span class="mx-summary">${inSummary}</span>
+      </div>
+      <span class="mx-overlap-chip${fade ? ' fade' : ''}">${chip}</span>
+    </div>
+  </section>`;
+}
+
+function waveAreaHtml(st) {
+  if (st.mode === 'playing' && st.transition && st.current && st.next) return crossoverHtml(st);
+  return stripsHtml(st);
+}
+
 function factsHtml(track) {
   return `<span><b class="num">${track.bpm}</b> BPM</span><span class="sep">·</span><span class="num">${esc(track.key)}</span><span class="sep">·</span><span>Energy ${track.energy}</span>`;
 }
@@ -1638,7 +1828,7 @@ function render() {
     return;
   }
   const tracks = activeTracks(st);
-  app.innerHTML = topbarHtml(st) + stripsHtml(st) + decksHtml(st) + transportHtml(st) + bottomHtml(st, tracks);
+  app.innerHTML = topbarHtml(st) + waveAreaHtml(st) + decksHtml(st) + transportHtml(st) + bottomHtml(st, tracks);
   overlayRoot.innerHTML = dialogsHtml(st);
   renderProtoBar();
   if (st.mode === 'playing') startVu();
