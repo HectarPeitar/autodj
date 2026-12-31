@@ -42,6 +42,18 @@ stop
 
 The terminal prints Session snapshots and the log directory; structured logs go to the ignored `logs/<session-id>/brain.jsonl` and `engine.jsonl`. `autodj-terminal-driver` also has one-shot Engine commands (`import`, `analyse`, `mix_plan`, `play`, `preload`, `arm`, `next`, `stop`, ...). Set `OPENDJ_NO_AUDIO=1` for checks without an audio output device.
 
+## Run the UI
+
+Build the Rune UI alongside the Brain and Engine binaries in `target/debug`, then launch it or render a headless fixture scene:
+
+```sh
+cargo build -p autodj-ui-rune --offline
+target/debug/autodj-ui-rune
+target/debug/autodj-ui-rune --scene playing --snap target/ui-playing.png --size 1280x800
+```
+
+Headless scenes are `idle`, `analysing`, `playing` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it.
+
 Local development resolves the sibling openDJ checkout through `.cargo/config.toml`; see `docs/agents/rust.md` and `docs/agents/blood.md` for build and test notes.
 
 ## Licence

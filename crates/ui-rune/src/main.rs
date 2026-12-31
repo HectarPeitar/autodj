@@ -1,14 +1,12 @@
 #![forbid(unsafe_code)]
 
-use rune::{AppSpec, Cx, El, col, text};
-
-#[derive(Default)]
-struct State;
-
-fn view(_: &State, _: &mut Cx<State>) -> El {
-    col().w_full().h_full().center().child(text("autodj"))
-}
+mod app;
+mod brain;
+mod fixtures;
+mod model;
+mod theme;
+mod view;
 
 fn main() {
-    rune::run(AppSpec::new("autodj", (800.0, 600.0), State::default, view));
+    app::build().run();
 }
