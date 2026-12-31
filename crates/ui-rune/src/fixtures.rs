@@ -3,11 +3,11 @@
 use std::sync::OnceLock;
 
 use autodj_protocol::{
-    ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, PreloadLock,
+    Diagnostic, ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, PreloadLock,
     SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
 };
 
-use crate::model::{ConnectionState, OrderingDialog, State, empty_snapshot};
+use crate::model::{ConnectionState, LibraryView, OrderingDialog, State, empty_snapshot};
 
 const PROTOCOL_FIXTURE: &str = include_str!("../../../fixtures/protocol/ui_brain.jsonl");
 
@@ -69,6 +69,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("idle", scene_idle),
     ("analysing", scene_analysing),
     ("unordered", scene_unordered),
+    ("seeded", scene_seeded),
     ("ordered", scene_ordered),
     ("ordering", scene_ordering),
     ("playing", scene_playing),
@@ -129,6 +130,18 @@ fn stopped_queue_scene(state: &mut State, ordered: bool) {
 
 fn scene_unordered(state: &mut State) {
     stopped_queue_scene(state, false);
+}
+
+fn scene_seeded(state: &mut State) {
+    stopped_queue_scene(state, false);
+    state.snapshot.queue = vec![1_000_000, 1_000_001];
+    state.snapshot.warnings.push(Diagnostic {
+        code: "queue_skipped".to_string(),
+        message: "Skipped 1 unanalysed tracks from crate Warm-up".to_string(),
+        track_id: None,
+        path: None,
+    });
+    state.library_view = LibraryView::Crate(7);
 }
 
 fn scene_ordered(state: &mut State) {

@@ -1148,6 +1148,171 @@ test "dragging a track to position 0 before Play pins the opener and replaces an
     assert kept.pins == [0u64]
 }
 
+test "playing add reorders only rows after the latest Pin" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    assert Session.snapshot(session).queue == [11u64, 12u64, 13u64]
+    let _ = session.move_queue_entry(2u64, 1u64)?
+    assert Session.snapshot(session).queue == [11u64, 13u64, 12u64]
+    assert Session.snapshot(session).pins == [1u64]
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(9u8)))
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [11u64, 13u64, 12u64, 20u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(11u64)
+}
+
+test "playing analysis-backed add reorders only rows after the latest Pin" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    let _ = session.move_queue_entry(2u64, 1u64)?
+    let added = session.add_analysed_to_queue(sample_features_with_energy(20u64, 124.0, .Some(9u8)))?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [11u64, 13u64, 12u64, 20u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(11u64)
+}
+
+test "playing add seeds the suffix from a pinned opener" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(5u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(21u64, .Some(5u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(20u64, .Some(5u8), .Some("artist-a")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 21u64]
+    session.pins = [0u64]
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 21u64, 20u64]
+    assert snapshot.pins == [0u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing remove reorders only rows after the latest Pin" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(20u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(21u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(22u64, .Some(6u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(23u64, .Some(6u8), .Some("artist-c")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 20u64, 21u64, 22u64, 23u64]
+    session.pins = [1u64]
+    let removed = session.remove_queue_entry(4u64)?
+    assert !removed.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 20u64, 22u64, 21u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing move pins the row and reorders only rows after it" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(6u8)))
+    session.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(6u8)))
+    session.finish_analysis(sample_features_with_energy(12u64, 122.0, .Some(9u8)))
+    session.finish_analysis(sample_features_with_energy(13u64, 123.0, .Some(1u8)))
+    session.finish_analysis(sample_features_with_energy(14u64, 124.0, .Some(5u8)))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 11u64, 12u64, 13u64, 14u64]
+    let moved = session.move_queue_entry(4u64, 2u64)?
+    assert !moved.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 11u64, 14u64, 13u64, 12u64]
+    assert snapshot.pins == [2u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing Crate fill reorders only rows after the latest Pin" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(5u8), .Some("artist-a")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64]
+    session.pins = [0u64]
+    let position = session.next_queue_position()
+    assert position == 1u64
+    assert session.queue_crate_feature(sample_features_with_energy_artist(20u64, .Some(5u8), .Some("artist-a")), position)
+    assert session.queue_crate_feature(sample_features_with_energy_artist(21u64, .Some(5u8), .Some("artist-b")), position + 1u64)
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 21u64, 20u64]
+    assert snapshot.pins == [0u64]
+    assert snapshot.next_track_id == .Some(10u64)
+    assert snapshot.pool.contains(20u64) && snapshot.pool.contains(21u64)
+}
+
+test "playing edits keep the Preload-locked next track at the Queue head" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    arm_locked_default_fade(mut session, 11u64)
+    let before = Session.snapshot(session)
+    assert before.preload_lock.active
+    let transition_before = before.transition.clone()
+
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(1u8)))
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let after_add = Session.snapshot(session)
+    assert after_add.queue == [11u64, 20u64, 12u64, 13u64]
+    assert after_add.next_track_id == .Some(11u64)
+    assert after_add.preload_lock == before.preload_lock
+    assert after_add.transition == transition_before
+
+    let removed = session.remove_queue_entry(1u64)?
+    assert !removed.next_changed
+    let after_remove = Session.snapshot(session)
+    assert after_remove.queue == [11u64, 12u64, 13u64]
+    assert after_remove.next_track_id == .Some(11u64)
+    assert after_remove.preload_lock == before.preload_lock
+    assert after_remove.transition == transition_before
+
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    let after_move = Session.snapshot(session)
+    assert after_move.queue == [11u64, 13u64, 12u64]
+    assert after_move.next_track_id == .Some(11u64)
+    assert after_move.preload_lock == before.preload_lock
+    assert after_move.transition == transition_before
+}
+
+test "playing reorder changes next coherently and clears the stale transition" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(160.0, 192.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 160.0,
+        mix_end: 192.0,
+        plan: .Some(sample_plan(160.0, 192.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).transition is .Some(_)
+    assert !Session.snapshot(session).preload_lock.active
+
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(1u8)))
+    let added = session.add_to_queue(20u64)?
+    assert added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [20u64, 11u64, 12u64]
+    assert snapshot.next_track_id == .Some(20u64)
+    assert snapshot.transition is .None
+    assert snapshot.pins.len() == 0u64
+}
+
 test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64, 14u64, 15u64])
     assert Session.snapshot(session).queue == [11u64, 12u64, 13u64, 14u64, 15u64]
@@ -1218,7 +1383,7 @@ test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let removed_last = session.remove_queue_entry(1u64)?
     assert !removed_last.next_changed
     let after_last = Session.snapshot(session)
-    assert after_last.queue == [11u64, 16u64, 13u64]
+    assert after_last.queue == [11u64, 13u64, 16u64]
     assert after_last.pins.len() == 0u64
 }
 
@@ -1482,6 +1647,108 @@ test "queue_crate features insert a block below the latest Pin without creating 
     assert snapshot.pins == [0u64]
     assert snapshot.pool.contains(20u64) && snapshot.pool.contains(21u64)
     assert !session.queue_crate_feature(sample_features_with(20u64, 124.0, "8A"), position)
+}
+
+test "crate seed from an empty Queue is unordered and follows the ordering path" {
+    let session = Session.new()
+    session.set_library_tracks([
+        sample_library_track(10u64, "Title 10", protocol.AnalysisStatus.Analysed),
+        sample_library_track(11u64, "Title 11", protocol.AnalysisStatus.Failed { message: "could not decode audio" }),
+        sample_library_track(12u64, "Title 12", protocol.AnalysisStatus.Unanalysed),
+        sample_library_track(13u64, "Title 13", protocol.AnalysisStatus.Analysed),
+    ])
+    session.set_library_crates([
+        protocol.Crate { crate_id: 7u64, name: "Warm-up", track_ids: [10u64, 11u64, 12u64, 13u64, 10u64] },
+    ])
+    let position = session.next_queue_position()
+    assert position == 0u64
+    match session.select_crate_tracks(7u64) {
+        .Some(selection) => {
+            assert selection.tracks == [10u64, 13u64]
+            let index = 0u64
+            for track_id in selection.tracks.clone() {
+                let features = if track_id == 10u64 {
+                    sample_features_with(10u64, 124.0, "8A")
+                } else {
+                    sample_features_with(13u64, 126.0, "8A")
+                }
+                assert session.queue_crate_feature(features, position + index)
+                index += 1u64
+            }
+            match queue_skip_message(selection.crate_name, selection.skipped_unanalysed, selection.skipped_duplicate) {
+                .Some(message) => {
+                    assert message == "Skipped 3 tracks from crate Warm-up: 2 unanalysed, 1 duplicate"
+                    session.record_warning("queue_skipped", message, .None)
+                },
+                .None => assert false,
+            }
+        },
+        .None => assert false,
+    }
+    let seeded = Session.snapshot(session)
+    assert seeded.queue == [10u64, 13u64]
+    assert seeded.pins.len() == 0u64
+    assert !seeded.queue_ordered
+    assert seeded.pool == [10u64, 13u64]
+    assert seeded.warnings.find_index { item => item.code == "queue_skipped" } is .Some(_)
+
+    let rejected = try {
+        let _ = session.begin_start()?
+        false
+    } catch {
+        StartRejected { code, message } => {
+            assert code == "not_ordered"
+            assert message.contains("ordered")
+            true
+        },
+    }
+    assert rejected
+    assert !Session.snapshot(session).queue_ordered
+
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+    let ordered = Session.snapshot(session).queue.clone()
+    assert ordered.len() == 2u64
+    let plan = session.begin_start()?
+    assert plan.from_track_id == ordered[0u64] && plan.to_track_id == ordered[1u64]
+}
+
+test "crate edits after seeding never pull unplayed crate tracks into the Queue or repeat passes" {
+    let session = Session.new()
+    session.set_library_tracks([
+        sample_library_track(10u64, "Title 10", protocol.AnalysisStatus.Analysed),
+        sample_library_track(11u64, "Title 11", protocol.AnalysisStatus.Analysed),
+        sample_library_track(12u64, "Title 12", protocol.AnalysisStatus.Analysed),
+    ])
+    session.set_library_crates([
+        protocol.Crate { crate_id: 7u64, name: "Warm-up", track_ids: [10u64, 11u64] },
+    ])
+    assert session.queue_crate_feature(sample_features_with(10u64, 120.0, "8A"), 0u64)
+    assert session.queue_crate_feature(sample_features_with(11u64, 121.0, "8A"), 1u64)
+    session.upsert_crate(protocol.Crate { crate_id: 7u64, name: "Warm-up", track_ids: [10u64, 11u64, 12u64] })
+    let seeded = Session.snapshot(session)
+    assert seeded.queue == [10u64, 11u64]
+    assert seeded.pool == [10u64, 11u64]
+    assert seeded.pins.len() == 0u64
+    assert !seeded.queue_ordered
+    assert seeded.pool.find_index { item => item == 12u64 } is .None
+
+    let _ = session.order_queue()?
+    let ordered = Session.snapshot(session).queue.clone()
+    let first = ordered[0u64]
+    let second = ordered[1u64]
+    let plan = session.begin_start()?
+    assert plan.from_track_id == first && plan.to_track_id == second
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(first),
+        to_track_id: second,
+    })
+    let next = session.start_fresh_pass(.Some(second))
+    assert next == .Some(first)
+    let repeated = Session.snapshot(session)
+    assert repeated.queue == [first]
+    assert repeated.pool.find_index { item => item == 12u64 } is .None
+    assert repeated.queue.find_index { item => item == 12u64 } is .None
 }
 
 test "failed analysis excludes queued tracks with a warning" {

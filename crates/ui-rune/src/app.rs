@@ -35,8 +35,8 @@ mod tests {
     use super::*;
     use crate::model::{ConnectionState, NoticeKey, State};
     use autodj_protocol::{
-        LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot,
-        TransportState,
+        AnalysisStatus, Diagnostic, LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock,
+        SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
     };
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
     use std::fs;
@@ -88,6 +88,7 @@ mod tests {
     fn fake_start_brain(
         dir: &Path,
         startup: &[String],
+        queue_crate_reply: &[String],
         order_reply: &[String],
         start_reply: &[String],
     ) -> PathBuf {
@@ -104,7 +105,15 @@ mod tests {
             "IFS= read -r line\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> '{}'\n  case \"$line\" in\n",
             intents.display()
         ));
-        script.push_str("    *order_queue*)\n");
+        script.push_str("    *queue_crate*)\n");
+        script.push_str(
+            "      id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+        );
+        script.push_str("      printf '{\"type\":\"response\",\"id\":%s,\"ok\":{}}\\n' \"$id\"\n");
+        for line in queue_crate_reply {
+            script.push_str(&format!("      printf '%s\\n' '{}'\n", line.trim_end()));
+        }
+        script.push_str("      ;;\n    *order_queue*)\n");
         for line in order_reply {
             script.push_str(&format!("      printf '%s\\n' '{}'\n", line.trim_end()));
         }
@@ -961,7 +970,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
         click_element(&mut rt, "transport-start-stop");
         assert!(
@@ -997,7 +1006,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[ordered_line], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[ordered_line], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
         click_element(&mut rt, "transport-start-stop");
         let click_clock = rt.clock();
@@ -1064,7 +1073,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[ordered_line], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[ordered_line], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
         click_element(&mut rt, "transport-start-stop");
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -1106,7 +1115,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001]);
 
         click_element(&mut rt, "transport-pause");
@@ -1167,7 +1176,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001]);
         let texts = rt
             .elements()
@@ -1204,7 +1213,7 @@ mod tests {
             )
             .to_json_line(),
         ];
-        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let brain = fake_start_brain(&dir, &startup, &[], &[], &[]);
         let mut rt = connect_start_brain(brain, vec![1_000_001]);
 
         for key in [
@@ -1264,6 +1273,370 @@ mod tests {
             ],
             "captured: {captured}"
         );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn playing_queue_edits_send_intents_without_the_ordering_dialog_and_apply_reordered_next() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("playing-queue-edits");
+        let intents_file = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.playback_state = TransportState::Playing;
+        session.current_track_id = Some(1_000_000);
+        session.next_track_id = Some(1_000_001);
+        session.queue = vec![1_000_001, 1_000_003];
+        session.pins = Vec::new();
+        session.queue_ordered = true;
+        session.transition = None;
+        session.preload_lock = PreloadLock {
+            active: false,
+            track_id: None,
+        };
+        let mut reordered = session.clone();
+        reordered.queue = vec![1_000_004, 1_000_001, 1_000_003];
+        reordered.next_track_id = Some(1_000_004);
+        let mut library = fixtures::library_snapshot();
+        let track = library
+            .tracks
+            .iter_mut()
+            .find(|track| track.track_id == 1_000_004)
+            .expect("track 1000004");
+        track.analysis_status = AnalysisStatus::Analysed;
+        let snapshot = snapshot_line(&session);
+        let reordered_line = snapshot_line(&reordered);
+        let library_line = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(&library).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   case \"$line\" in\n\
+                     *add_to_queue*) printf '%s\\n' '{}';;\n\
+                   esac\n\
+                 done",
+                snapshot.trim_end(),
+                library_line.trim_end(),
+                intents_file.display(),
+                reordered_line.trim_end()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+                && rt.state.snapshot.queue == vec![1_000_001, 1_000_003]
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_001, 1_000_003]);
+
+        let click_at = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+
+        click_at(&mut rt, "crate-row-7");
+        rt.frame(1.0 / 60.0);
+        click_at(&mut rt, "queue-crate");
+        assert!(rt.find("ordering-dialog").is_none());
+        click_at(&mut rt, "queue-remove-1");
+        assert!(rt.find("ordering-dialog").is_none());
+
+        let (source, _) = rt.presented("queue-row-1").expect("source Queue row");
+        let (target, _) = rt.presented("queue-row-0").expect("target Queue row");
+        let from = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
+        let to = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.2);
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(from.0 + 12.0, from.1 + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "Queue row drag should start");
+        rt.pointer_move(to.0, to.1);
+        rt.frame(2.0 / 60.0);
+        rt.pointer_up(to.0, to.1);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.find("ordering-dialog").is_none());
+
+        click_at(&mut rt, "rail-all-tracks");
+        rt.frame(1.0 / 60.0);
+        click_at(&mut rt, "queue-track-1000004");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("add_to_queue")
+                && captured.contains("queue_crate")
+                && captured.contains("remove_queue_entry")
+                && captured.contains("move_queue_entry")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let methods: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request["method"].as_str())
+            .collect();
+        for method in [
+            "add_to_queue",
+            "queue_crate",
+            "remove_queue_entry",
+            "move_queue_entry",
+        ] {
+            assert!(methods.contains(&method), "missing {method}: {captured}");
+        }
+        assert!(!methods.contains(&"order_queue"), "captured: {captured}");
+        assert!(!methods.contains(&"start"), "captured: {captured}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && rt.state.snapshot.queue[0] != 1_000_004 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_004, 1_000_001, 1_000_003]);
+        assert_eq!(rt.state.snapshot.next_track_id, Some(1_000_004));
+        assert_eq!(rt.state.snapshot.next_track_id, rt.state.snapshot.queue.first().copied());
+        assert!(rt.state.ordering_dialog.is_none());
+        assert!(rt.find("ordering-dialog").is_none());
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_queue_in_a_crate_view_seeds_reports_skips_and_orders_before_starting() {
+        let dir = temp_dir("start-seed");
+        let intents = dir.join("intents.jsonl");
+        let mut seeded = stopped_session(false, vec![1_000_000, 1_000_001]);
+        seeded.pool = vec![1_000_000, 1_000_001];
+        seeded.track_features = fixtures::active_snapshot().track_features;
+        seeded.warnings = vec![Diagnostic {
+            code: "queue_skipped".into(),
+            message: "Skipped 1 unanalysed tracks from crate Warm-up".into(),
+            track_id: None,
+            path: None,
+        }];
+        let mut ordered = seeded.clone();
+        ordered.queue_ordered = true;
+        let startup = vec![
+            snapshot_line(&stopped_session(false, vec![])),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(
+            &dir,
+            &startup,
+            &[snapshot_line(&seeded)],
+            &[snapshot_line(&ordered)],
+            &[],
+        );
+        let mut rt = connect_start_brain(brain, vec![]);
+        click_element(&mut rt, "crate-row-7");
+        click_element(&mut rt, "transport-start-stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && !(rt.state.snapshot.queue_ordered
+                && rt.state.snapshot.queue == vec![1_000_000, 1_000_001]
+                && rt.find("ordering-dialog").is_some())
+        {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_000, 1_000_001]);
+        assert!(rt.state.snapshot.pins.is_empty());
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "seeded Start must proceed through the ordering dialog"
+        );
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            texts.contains("Skipped 1 unanalysed tracks from crate Warm-up"),
+            "texts: {texts}"
+        );
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let methods: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request["method"].as_str())
+            .collect();
+        let queue_crate_index = methods
+            .iter()
+            .position(|method| *method == "queue_crate")
+            .unwrap_or_else(|| panic!("missing queue_crate: {captured}"));
+        let order_index = methods
+            .iter()
+            .position(|method| *method == "order_queue")
+            .unwrap_or_else(|| panic!("missing order_queue: {captured}"));
+        assert!(
+            queue_crate_index < order_index,
+            "seeding must precede ordering: {captured}"
+        );
+        assert_eq!(
+            requests[queue_crate_index]["params"],
+            serde_json::json!({"crate_id": 7})
+        );
+        assert!(!methods.contains(&"add_to_queue"), "captured: {captured}");
+        assert!(!methods.contains(&"start"), "captured: {captured}");
+
+        rt.frame(0.45);
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "dialog stays visible for at least 0.5 s"
+        );
+        assert!(
+            !fs::read_to_string(&intents)
+                .unwrap_or_default()
+                .contains("\"method\":\"start\"")
+        );
+        rt.frame(0.1);
+        let captured = wait_for_intent(&intents, "\"method\":\"start\"");
+        let queue_crate_pos = captured.find("\"method\":\"queue_crate\"").expect("queue_crate");
+        let order_pos = captured.find("\"method\":\"order_queue\"").expect("order_queue");
+        let start_pos = captured.find("\"method\":\"start\"").expect("start");
+        assert!(
+            queue_crate_pos < order_pos && order_pos < start_pos,
+            "captured: {captured}"
+        );
+        rt.frame(0.0);
+        assert!(
+            rt.find("ordering-dialog").is_none(),
+            "dialog closes when ordering completes and playback starts"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_queue_in_a_crate_view_never_seeds_from_the_crate() {
+        let dir = temp_dir("start-existing-crate");
+        let intents = dir.join("intents.jsonl");
+        let queue = vec![1_000_000, 1_000_001];
+        let ordered_line = snapshot_line(&stopped_session(true, queue.clone()));
+        let startup = vec![
+            snapshot_line(&stopped_session(false, queue.clone())),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[ordered_line], &[]);
+        let mut rt = connect_start_brain(brain, queue.clone());
+        click_element(&mut rt, "crate-row-7");
+        click_element(&mut rt, "transport-start-stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !rt.state.snapshot.queue_ordered {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(rt.find("ordering-dialog").is_some());
+        click_element(&mut rt, "ordering-cancel");
+        rt.frame(0.7);
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        assert!(
+            captured.contains("\"method\":\"order_queue\""),
+            "captured: {captured}"
+        );
+        assert!(!captured.contains("queue_crate"), "captured: {captured}");
+        assert!(!captured.contains("add_to_queue"), "captured: {captured}");
+        assert!(!captured.contains("\"method\":\"start\""), "captured: {captured}");
+        assert_eq!(rt.state.snapshot.queue, queue);
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn empty_queue_crate_seed_with_one_analysed_track_refuses_start_with_skipped_warning() {
+        let dir = temp_dir("start-seed-short");
+        let intents = dir.join("intents.jsonl");
+        let mut seeded = stopped_session(false, vec![1_000_000]);
+        seeded.pool = vec![1_000_000];
+        seeded.warnings = vec![Diagnostic {
+            code: "queue_skipped".into(),
+            message: "Skipped 2 unanalysed tracks from crate Warm-up".into(),
+            track_id: None,
+            path: None,
+        }];
+        let startup = vec![
+            snapshot_line(&stopped_session(false, vec![])),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[snapshot_line(&seeded)], &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![]);
+        click_element(&mut rt, "crate-row-7");
+        click_element(&mut rt, "transport-start-stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && rt.state.snapshot.queue != vec![1_000_000] {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_000]);
+        assert!(rt.find("ordering-dialog").is_none());
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            texts.contains("Skipped 2 unanalysed tracks from crate Warm-up"),
+            "texts: {texts}"
+        );
+        assert!(
+            texts.contains("Start needs at least two analysed queued tracks; 1 analysed"),
+            "texts: {texts}"
+        );
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        assert!(
+            captured.contains("\"method\":\"queue_crate\""),
+            "captured: {captured}"
+        );
+        assert!(!captured.contains("order_queue"), "captured: {captured}");
+        assert!(!captured.contains("\"method\":\"start\""), "captured: {captured}");
         assert_eq!(rt.request_close(), CloseResponse::Close);
     }
 }

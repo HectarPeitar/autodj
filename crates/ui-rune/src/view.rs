@@ -3687,12 +3687,27 @@ mod tests {
     }
 
     #[test]
-    fn start_with_empty_queue_in_crate_view_leaves_seeding_to_the_seeding_ticket() {
+    fn seeded_fixture_shows_unordered_queue_and_skipped_warning() {
+        let rt = render(scene_state("seeded"));
+        assert_shell_regions(&rt);
+        let texts = all_text(&rt);
+        assert!(texts.contains("Unordered"), "texts: {texts}");
+        assert!(
+            texts.contains("Skipped 1 unanalysed tracks from crate Warm-up"),
+            "texts: {texts}"
+        );
+        assert!(has_key(&rt, "queue-row-0"));
+        assert!(has_key(&rt, "queue-row-1"));
+    }
+
+    #[test]
+    fn start_with_empty_queue_in_crate_view_waits_for_the_brain_link() {
         let mut state = scene_state("idle");
         state.library_view = LibraryView::Crate(7);
         let mut rt = render(state);
         click_key(&mut rt, "transport-start-stop", Mods::NONE);
         assert!(!has_key(&rt, "ordering-dialog"));
+        assert!(rt.state.snapshot.queue.is_empty());
         let texts = all_text(&rt);
         assert!(
             !texts.contains("open a Crate or add tracks to the Queue to start Automix"),
