@@ -203,7 +203,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             rt.frame(1.0 / 60.0);
-            if rt.state.response_errors.len() == 1 {
+            // Wait for the id-1 error to arrive and the later id-2 ok to clear id 2.
+            if rt.state.response_errors.contains_key(&1)
+                && !rt.state.response_errors.contains_key(&2)
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));

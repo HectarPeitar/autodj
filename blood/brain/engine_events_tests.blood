@@ -22,9 +22,7 @@ test "audio-error continuation ignores non-transport pending requests" {
     }
     let empty: Vec<PendingRequest> = []
     assert should_continue_after_audio_error(true, .Some(10u64), empty)
-    let empty: Vec<PendingRequest> = []
     assert !should_continue_after_audio_error(false, .Some(10u64), empty)
-    let empty: Vec<PendingRequest> = []
     assert !should_continue_after_audio_error(true, .None, empty)
 }
 

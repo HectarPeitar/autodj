@@ -103,29 +103,26 @@ fn run_imports(tasks: Receiver<ImportTask>, events: Sender<WorkerEvent>) {
     }
 }
 
+fn enqueue_front(pending: &mut VecDeque<AnalyseTask>, batch: Vec<AnalyseTask>) {
+    for task in batch.into_iter().rev() {
+        pending.push_front(task);
+    }
+}
+
 fn run_analysis(batches: Receiver<Vec<AnalyseTask>>, events: Sender<WorkerEvent>) {
     // Newer requests jump older queued batches, so newly imported and
     // re-analysed tracks wait only for the analysis already running; order
     // within one request is kept.
-    let mut pending: VecDeque<VecDeque<AnalyseTask>> = VecDeque::new();
+    let mut pending: VecDeque<AnalyseTask> = VecDeque::new();
     loop {
         while let Ok(batch) = batches.try_recv() {
-            let batch: VecDeque<AnalyseTask> = batch.into();
-            if !batch.is_empty() {
-                pending.push_front(batch);
-            }
+            enqueue_front(&mut pending, batch);
         }
-        while pending.front().is_some_and(VecDeque::is_empty) {
-            pending.pop_front();
-        }
-        let task = match pending.front_mut().and_then(VecDeque::pop_front) {
+        let task = match pending.pop_front() {
             Some(task) => task,
             None => match batches.recv() {
                 Ok(batch) => {
-                    let batch: VecDeque<AnalyseTask> = batch.into();
-                    if !batch.is_empty() {
-                        pending.push_front(batch);
-                    }
+                    enqueue_front(&mut pending, batch);
                     continue;
                 }
                 Err(_) => break,

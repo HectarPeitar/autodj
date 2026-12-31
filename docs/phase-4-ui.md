@@ -109,13 +109,13 @@ section titles. Built from a small `Kit` derived from that palette on top of
 
 ```text
 ┌ top bar ──────────────────────────────────────────────────────────────┐
-│ ⚙                         autodj                 MASTER [gain] VU L/R │
+│ ⚙                         autodj              MASTER [—] VU L/R        │
 ├ waveform area ────────────────────────────────────────────────────────┤
-│ stopped: current + next full-track overview strips                    │
-│ armed: outgoing + incoming aligned crossover preview (shared timeline)│
+│ current + next overview strips: "Waveform pending" placeholder        │
+│ aligned crossover preview deferred with waveform summaries            │
 ├ deck cards ───────────────────────────────────────────────────────────┤
-│ [art] Title — Artist      -03:12   124 BPM   8A   [mini waveform]     │
-│ [art] Title — Artist      -03:45   128 BPM   9A   [mini waveform]     │
+│ [art] Title — Artist      3:12   124 BPM   8A   [waveform pending]    │
+│ [art] Title — Artist      3:45   128 BPM   9A   [waveform pending]    │
 ├ transport row ────────────────────────────────────────────────────────┤
 │        [Pause/Resume]  [Start Automix / Stop]  [Next]                │
 │        Planned length: [Off ▾]        Queue ends in ~…               │
@@ -131,16 +131,19 @@ section titles. Built from a small `Kit` derived from that palette on top of
 
 - **Top bar**: settings gear opens a minimal Settings dialog (Queue end
   behaviour Repeat/Stop, log folder, audio/engine status, versions). Centered
-  app name. MASTER has real `[Master] gain` control and stereo L/R VU meter.
-- **Big waveforms**: when no transition is armed, two full-track overview
-  strips (current and next preview) with openDJ 3-band colours, phrase bands,
-  playhead and mix markers. While playing with an armed transition, they become
-  one aligned crossover preview: outgoing (top, fixed reference) and incoming
-  (bottom) share a zoomed timeline around the transition (±8 bars), so the
-  outgoing Mix point lines up vertically with the incoming Mix in. It shows
-  phrase bands, the shaded overlap column between the two marker lines, ghosted
-  pre-load/faded-out waveform regions and a centred overlap chip (`Overlap ·
-  8 bars · 0:16` or `Default fade · 0:15`).
+  app name. Until real Engine gain/meter data is wired, MASTER is a visibly
+  disabled placeholder (`Master placeholder`, `aria_disabled`, neutral `—`
+  gain readout and dimmed L/R VU segments); the settled `[Master] gain`
+  control and stereo L/R VU meter land with that data.
+- **Big waveforms**: the waveform area shows two overview strips (current and
+  next preview). Until waveform summaries are wired, each strip shows its
+  track header and a neutral `Waveform pending` placeholder instead of
+  synthetic bars. The planned overview uses openDJ 3-band colours, phrase
+  bands, playhead and mix markers; the aligned crossover preview while playing
+  with an armed transition (outgoing fixed reference and incoming on a shared
+  zoomed timeline around the transition, ±8 bars, shaded overlap column,
+  ghosted pre-load/faded-out regions and overlap chip) is deferred with
+  waveform rendering.
 - **Crossover adjustment**: while a phrase-plan transition is armed, the
   outgoing lane is fixed; drag the shaded overlap block or its edge grips to
   move/resize the transition window, or drag the incoming lane to slide the
@@ -148,12 +151,13 @@ section titles. Built from a small `Kit` derived from that palette on top of
   `Custom` and `Reset` appear on the overlap chip. Default fade has no drag
   handles in v1; free (non-snapping) adjustment is Phase 5.5.
 - **Deck cards** (current and next): album art (real cover or placeholder),
-  title/artist, remaining time (current live; next from its Mix in when armed,
-  else full length), native analysed BPM between remaining time and key,
-  Camelot key, mini full-track waveform with phrase colours and two mix markers:
-  current shows Mix point and Mix end; next shows Mix in and the overlap end
-  mapped onto the next track's timeline; Default fade shows its window; no
-  markers when no transition is armed.
+  title/artist, full track duration (`m:ss`; no negative remaining time until
+  live playback position exists), native analysed BPM between duration and key,
+  Camelot key, and a mini-waveform area showing a neutral `Waveform pending`
+  placeholder until waveform summaries are wired. The planned mini waveform
+  uses phrase colours and two mix markers: current shows Mix point and Mix end;
+  next shows Mix in and the overlap end mapped onto the next track's timeline;
+  Default fade shows its window; no markers when no transition is armed.
 - **Transport row**: centered `[Pause/Resume] [Start Automix / Stop] [Next]`.
   Stop while playing asks "End the session? Music fades out.". Start is
   disabled with the Brain's warning when gated. Planned set length dropdown

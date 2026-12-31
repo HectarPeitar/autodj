@@ -99,7 +99,12 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .fill(k.track)
                 .child(gain_fill),
         )
-        .child(text("80%").font(k.numeric_small()).color(k.dim))
+        .child(
+            text("—")
+                .key("master-gain-value")
+                .font(k.numeric_small())
+                .color(k.dim),
+        )
         .child(
             row()
                 .key("master-placeholder")
@@ -1834,7 +1839,17 @@ mod tests {
             texts.contains("Placeholder"),
             "master placeholder marker missing: {texts}"
         );
+        assert!(!texts.contains("80%"), "hard-coded master gain still shown");
         let elements = rt.elements();
+        let gain = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("master-gain-value"))
+            .and_then(|element| element.text.as_deref());
+        assert_eq!(
+            gain,
+            Some("—"),
+            "master gain should show a neutral placeholder"
+        );
         let master = elements
             .iter()
             .find(|element| element.key.as_deref() == Some("master-controls"))
