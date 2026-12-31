@@ -1,0 +1,632 @@
+/// Handlers for engine responses received on the Engine link.
+namespace autodj.brain
+
+pub fn handle_engine_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        logs.error(err.code, err.message, .None, .None)
+    }
+    match request.kind {
+        .Import => handle_import_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
+        .LibraryList => handle_library_list_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
+        .Analyse | .Disarm => handle_background_response(mut logs, mut session, move error),
+        .Reanalyse => handle_reanalyse_response(mut logs, mut session, request, move ok, move error, line),
+        .StartMixPlan => handle_start_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
+        .StartPlay => handle_start_play_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
+        .StartArm => handle_start_arm_response(mut logs, mut session, request, move ok, move error, line),
+        .Next => handle_next_response(mut logs, mut session, request, move ok, move error, line),
+        .AdvanceMixPlan => handle_advance_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
+        .AdvanceArm => handle_advance_arm_response(mut logs, mut session, move ok, move error, line),
+        .Pause | .Resume => handle_playback_response(mut logs, mut session, request, move ok, move error, line),
+        .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
+        .AddToQueue { track_id, position } => handle_add_to_queue_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, track_id, position, move ok, move error, line),
+    }
+}
+
+pub fn handle_import_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.ImportResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(import_response) => {
+                let imported_payload = protocol.ImportResponse {
+                    tracks: import_response.tracks.clone(),
+                    errors: import_response.errors.clone(),
+                }
+                for import_error in import_response.errors {
+                    logs.error(import_error.code, import_error.message, .None, .Some(import_error.path.clone()))
+                }
+                session.record_import_errors(import_response.errors)
+                session.finish_import(request.total_paths)
+                if request.ui_id is .Some(ui_id) {
+                    match encode_params(imported_payload) {
+                        .Some(value) => {
+                            let response = protocol.Message.Response {
+                                id: ui_id,
+                                ok: .Set { value: value },
+                                error: .None,
+                            }
+                            if !send_ui_reply(mut logs, response) {
+                                return .ExitOk
+                            }
+                        },
+                        .None => {
+                            log("failed to encode import_library response payload")
+                            return .ExitError
+                        },
+                    }
+                }
+                if !send_snapshot(mut logs, session) {
+                    return .ExitOk
+                }
+                send_library_list_request(mut logs, mut engine, mut pending, mut next_engine_id)
+            },
+            .None => malformed_payload(mut logs, line, "import response payload"),
+        }
+    }
+}
+
+pub fn handle_library_list_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        session.record_error(err.code, err.message)
+        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+    } else {
+        let decoded: Option<protocol.LibraryListResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(response) => {
+                session.set_library_tracks(response.tracks)
+                let unanalysed = session.unanalysed_library_ids()
+                for track_id in unanalysed {
+                    let _ = session.update_library_progress(protocol.AnalysisProgress {
+                        track_id: track_id,
+                        progress: 0.0,
+                    })
+                }
+                if !send_library_snapshot(mut logs, session) {
+                    return .ExitOk
+                }
+                if unanalysed.len() > 0u64 {
+                    match encode_params(protocol.AnalyseRequest { track_ids: unanalysed }) {
+                        .Some(params) => {
+                            let engine_id = next_engine_id
+                            next_engine_id += 1u64
+                            let analyse = protocol.Message.Request {
+                                id: engine_id,
+                                method: protocol.ANALYSE_METHOD,
+                                params: params,
+                            }
+                            if send_engine(mut logs, mut engine, analyse) {
+                                pending.push(PendingRequest {
+                                    engine_id: engine_id,
+                                    ui_id: .None,
+                                    kind: .Analyse,
+                                    total_paths: 0u64,
+                                })
+                                .Continue
+                            } else {
+                                .ExitOk
+                            }
+                        },
+                        .None => {
+                            log("failed to encode analyse request params")
+                            .ExitError
+                        },
+                    }
+                } else {
+                    .Continue
+                }
+            },
+            .None => malformed_payload(mut logs, line, "library_list response payload"),
+        }
+    }
+}
+
+pub fn handle_background_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    move error: Option<protocol.ResponseError>,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        session.record_error(err.code, err.message)
+        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+    } else {
+        .Continue
+    }
+}
+
+pub fn handle_reanalyse_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.AnalyseResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(response) => {
+                for track_id in response.queued {
+                    let _ = session.update_library_progress(protocol.AnalysisProgress {
+                        track_id: track_id,
+                        progress: 0.0,
+                    })
+                }
+                let sent = match request.ui_id {
+                    .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                    .None => send_snapshot(mut logs, session),
+                }
+                if !sent {
+                    .ExitOk
+                } else if send_library_snapshot(mut logs, session) {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            },
+            .None => malformed_payload(mut logs, line, "reanalyse response payload"),
+        }
+    }
+}
+
+pub fn handle_start_mix_plan_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        log_mix_plan_error(mut logs, mut session, err.code, err.message)
+        match session.current_track_id {
+            .Some(current) => send_play_request(
+                mut logs,
+                mut engine,
+                mut pending,
+                mut next_engine_id,
+                request.ui_id,
+                .StartPlay,
+                current,
+            ),
+            .None => {
+                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+            },
+        }
+    } else {
+        let decoded: Option<protocol.MixPlanResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(response) => {
+                session.apply_mix_plan(move response)
+                match session.current_track_id {
+                    .Some(current) => send_play_request(
+                        mut logs,
+                        mut engine,
+                        mut pending,
+                        mut next_engine_id,
+                        request.ui_id,
+                        .StartPlay,
+                        current,
+                    ),
+                    .None => {
+                        log("no current track is set to play")
+                        .ExitError
+                    },
+                }
+            },
+            .None => malformed_payload(mut logs, line, "mix_plan response payload"),
+        }
+    }
+}
+
+pub fn handle_start_play_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        session.apply_stop()
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.PlayResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(play_response) => {
+                session.apply_play_response(play_response)
+                if session.next_track_id is .Some(_) {
+                    send_arm_request(
+                        mut logs,
+                        mut engine,
+                        session,
+                        mut pending,
+                        mut next_engine_id,
+                        request.ui_id,
+                        .StartArm,
+                    )
+                } else if request.ui_id is .Some(_) {
+                    log("no next track is set to arm")
+                    .ExitError
+                } else if send_snapshot(mut logs, session) {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            },
+            .None => malformed_payload(mut logs, line, "play response payload"),
+        }
+    }
+}
+
+pub fn handle_start_arm_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        session.clear_start_pending()
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.ArmResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(arm_response) => {
+                let before_lock = session.preload_lock
+                session.apply_arm_response(arm_response)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "start_arm", session.playback_position)
+                log_arm_transition(mut logs, session, "start_arm")
+                let sent = match request.ui_id {
+                    .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                    .None => send_snapshot(mut logs, session),
+                }
+                if sent { .Continue } else { .ExitOk }
+            },
+            .None => malformed_payload(mut logs, line, "arm response payload"),
+        }
+    }
+}
+
+pub fn handle_next_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.ArmResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(arm_response) => {
+                session.clear_start_pending()
+                let before_lock = session.preload_lock
+                session.apply_arm_response(arm_response)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "next", session.playback_position)
+                log_arm_transition(mut logs, session, "next")
+                let sent = match request.ui_id {
+                    .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                    .None => send_snapshot(mut logs, session),
+                }
+                if sent { .Continue } else { .ExitOk }
+            },
+            .None => malformed_payload(mut logs, line, "next response payload"),
+        }
+    }
+}
+
+pub fn handle_advance_mix_plan_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        log_mix_plan_error(mut logs, mut session, err.code, err.message)
+        if session.next_track_id is .Some(_) {
+            send_arm_request(
+                mut logs,
+                mut engine,
+                session,
+                mut pending,
+                mut next_engine_id,
+                .None,
+                .AdvanceArm,
+            )
+        } else if send_snapshot(mut logs, session) {
+            .Continue
+        } else {
+            .ExitOk
+        }
+    } else {
+        let decoded: Option<protocol.MixPlanResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(response) => {
+                session.apply_mix_plan(move response)
+                if session.next_track_id is .Some(_) {
+                    send_arm_request(
+                        mut logs,
+                        mut engine,
+                        session,
+                        mut pending,
+                        mut next_engine_id,
+                        .None,
+                        .AdvanceArm,
+                    )
+                } else if send_snapshot(mut logs, session) {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            },
+            .None => malformed_payload(mut logs, line, "mix_plan response payload"),
+        }
+    }
+}
+
+pub fn handle_advance_arm_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        session.clear_start_pending()
+        session.record_error(err.code, err.message)
+        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+    } else {
+        let decoded: Option<protocol.ArmResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(arm_response) => {
+                let before_lock = session.preload_lock
+                session.apply_arm_response(arm_response)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "advance_arm", session.playback_position)
+                log_arm_transition(mut logs, session, "advance_arm")
+                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+            },
+            .None => malformed_payload(mut logs, line, "arm response payload"),
+        }
+    }
+}
+
+pub fn handle_add_to_queue_response(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    track_id: u64,
+    position: u64,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        handle_features_error(
+            mut logs,
+            mut engine,
+            mut session,
+            mut pending,
+            mut next_engine_id,
+            request,
+            track_id,
+            err,
+            .Some(position),
+        )
+    } else {
+        let decoded: Option<protocol.TrackFeatures> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(features) => {
+                let before_lock = session.preload_lock
+                let result: Result<QueueEditOutcome, QueueEditRejected> = try session.add_analysed_to_queue(move features, position)
+                match result {
+                    .Ok(outcome) => finish_queue_edit(
+                        mut logs,
+                        mut engine,
+                        mut session,
+                        mut pending,
+                        mut next_engine_id,
+                        request.ui_id,
+                        "add_to_queue_analysis",
+                        before_lock,
+                        .None,
+                        outcome.next_changed,
+                    ),
+                    .Err(rejection) => finish_queue_edit(
+                        mut logs,
+                        mut engine,
+                        mut session,
+                        mut pending,
+                        mut next_engine_id,
+                        request.ui_id,
+                        "add_to_queue_analysis",
+                        before_lock,
+                        .Some(rejection),
+                        false,
+                    ),
+                }
+            },
+            .None => malformed_payload(mut logs, line, "track_features response payload"),
+        }
+    }
+}
+
+pub fn handle_playback_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        fail_ui_request(mut logs, mut session, request, err)
+    } else {
+        let decoded: Option<protocol.PlaybackStateEvent> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(state) => {
+                let before_lock = session.preload_lock
+                session.apply_playback_state(state)
+                log_lock_change(mut logs, before_lock, session.preload_lock, "playback_state_response", session.playback_position)
+                let sent = match request.ui_id {
+                    .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                    .None => send_snapshot(mut logs, session),
+                }
+                if sent { .Continue } else { .ExitOk }
+            },
+            .None => malformed_payload(mut logs, line, "playback response payload"),
+        }
+    }
+}
+
+pub fn handle_stop_response(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let succeeded = error.is_none()
+    if error is .Some(err) {
+        session.record_error(err.code, err.message)
+    }
+    if succeeded {
+        let before_lock = session.preload_lock
+        session.apply_stop()
+        log_lock_change(mut logs, before_lock, session.preload_lock, "stop", session.playback_position)
+        log_next_track(mut logs, session, "stop", .None)
+    }
+    let sent = true
+    if request.ui_id is .Some(ui_id) {
+        let response = protocol.Message.Response {
+            id: ui_id,
+            ok: ok,
+            error: error,
+        }
+        sent = send_ui_reply(mut logs, response)
+    }
+    if !sent {
+        return .ExitOk
+    }
+    if succeeded {
+        let _ = send_snapshot(mut logs, session)
+        .ExitOk
+    } else if send_snapshot(mut logs, session) {
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
+fn fail_ui_request(
+    mut logs: SessionLog,
+    mut session: Session,
+    request: PendingRequest,
+    err: protocol.ResponseError,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    session.record_error(err.code, err.message)
+    if request.ui_id is .Some(ui_id) {
+        if !reply_error(mut logs, ui_id, err.code, err.message) {
+            return .ExitOk
+        }
+    }
+    if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+}
+
+fn handle_features_error(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    request: PendingRequest,
+    track_id: u64,
+    err: protocol.ResponseError,
+    pending_position: Option<u64>,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if err.code == "not_analysed" {
+        let message = match pending_position {
+            .Some(position) => {
+                session.queue_pending_insert(track_id, position)
+                "track ${track_id} has not been analysed yet; queued at position ${position} after analysis"
+            },
+            .None => "track ${track_id} has not been analysed yet; analysis requested",
+        }
+        session.record_warning("missing_analysis", message, .Some(track_id))
+        logs.warning("missing_analysis", message, .Some(track_id))
+        match request_analyse_track(mut logs, mut engine, mut pending, mut next_engine_id, track_id) {
+            .Continue => (),
+            .ExitOk => return .ExitOk,
+            .ExitError => return .ExitError,
+        }
+        let sent = match request.ui_id {
+            .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+            .None => send_snapshot(mut logs, session),
+        }
+        if sent { .Continue } else { .ExitOk }
+    } else if err.code == "analysis_failed" {
+        session.record_warning(err.code, err.message, .Some(track_id))
+        logs.warning(err.code, err.message, .Some(track_id))
+        if request.ui_id is .Some(ui_id) {
+            if !reply_error(mut logs, ui_id, err.code, err.message) {
+                return .ExitOk
+            }
+        }
+        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+    } else {
+        if request.ui_id is .Some(ui_id) {
+            if !reply_error(mut logs, ui_id, err.code, err.message) {
+                return .ExitOk
+            }
+        }
+        session.record_error(err.code, err.message)
+        if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+    }
+}

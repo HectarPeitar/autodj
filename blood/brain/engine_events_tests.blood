@@ -1,0 +1,54 @@
+namespace autodj.brain
+
+priv fn pending_request(kind: PendingKind) -> PendingRequest {
+    PendingRequest {
+        engine_id: 1u64,
+        ui_id: .None,
+        kind: kind,
+        total_paths: 0u64,
+    }
+}
+
+test "audio-error continuation ignores non-transport pending requests" {
+    for kind in [
+        PendingKind.Import,
+        PendingKind.LibraryList,
+        PendingKind.Analyse,
+        PendingKind.Reanalyse,
+        PendingKind.AddToQueue { track_id: 7u64, position: 1u64 },
+    ] {
+        let pending: Vec<PendingRequest> = [pending_request(kind)]
+        assert should_continue_after_audio_error(true, .Some(10u64), pending)
+    }
+    let empty: Vec<PendingRequest> = []
+    assert should_continue_after_audio_error(true, .Some(10u64), empty)
+    assert !should_continue_after_audio_error(false, .Some(10u64), empty)
+    assert !should_continue_after_audio_error(true, .None, empty)
+}
+
+test "audio-error continuation is blocked by pending transport and playback-control requests" {
+    for kind in [
+        PendingKind.StartMixPlan,
+        PendingKind.StartPlay,
+        PendingKind.StartArm,
+        PendingKind.Next,
+        PendingKind.AdvanceMixPlan,
+        PendingKind.AdvanceArm,
+        PendingKind.Pause,
+        PendingKind.Resume,
+        PendingKind.Stop,
+        PendingKind.Disarm,
+    ] {
+        let pending: Vec<PendingRequest> = [pending_request(kind)]
+        assert !should_continue_after_audio_error(true, .Some(10u64), pending)
+    }
+}
+
+test "audio-error continuation checks transport requests amid non-transport pending work" {
+    let pending: Vec<PendingRequest> = [
+        pending_request(PendingKind.Import),
+        pending_request(PendingKind.Pause),
+        pending_request(PendingKind.LibraryList),
+    ]
+    assert !should_continue_after_audio_error(true, .Some(10u64), pending)
+}

@@ -1,8 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use autodj_protocol::IMPORT_METHOD;
+use autodj_protocol::{IMPORT_METHOD, ImportRequest, ImportResponse, Message};
 use opendj_library::Library;
 
 mod common;
@@ -283,6 +284,52 @@ fn reimporting_same_paths_returns_same_ids_without_duplicates() {
     assert!(first_ids.contains(&third.tracks[0].track_id));
     assert!(first.errors.is_empty() && second.errors.is_empty() && third.errors.is_empty());
     assert_eq!(library_paths(&library_path).len(), 2);
+}
+
+#[test]
+fn overlapping_imports_are_queued_behind_the_resolver() {
+    let temp = TempDir::new("overlapping");
+    let root = temp.path();
+    let first = root.join("first.wav");
+    let second = root.join("second.wav");
+    write_wav(&first, 0.1);
+    write_wav(&second, 0.1);
+
+    let library_path = root.join("library.sqlite");
+    let mut engine = EngineProcess::spawn(root);
+    let params = |path: &Path| {
+        serde_json::to_value(ImportRequest {
+            paths: vec![path.to_string_lossy().into_owned()],
+        })
+        .expect("encode import params")
+    };
+    engine.send(&Message::request(1, IMPORT_METHOD, params(&first)));
+    engine.send(&Message::request(2, IMPORT_METHOD, params(&second)));
+
+    let mut imports = Vec::new();
+    let mut response_ids = BTreeSet::new();
+    for _ in 0..2 {
+        match engine.receive_timeout(Duration::from_secs(10)) {
+            Message::Response(response) => {
+                assert!(response.error.is_none(), "error: {:?}", response.error);
+                response_ids.insert(response.id);
+                let imported: ImportResponse =
+                    serde_json::from_value(response.ok.expect("ok payload"))
+                        .expect("import response");
+                imports.push(imported);
+            }
+            other => panic!("unexpected message while importing: {other:?}"),
+        }
+    }
+    let output = engine.finish_clean();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+
+    assert_eq!(response_ids, BTreeSet::from([1, 2]));
+    assert!(imports.iter().all(|import| import.tracks.len() == 1));
+    assert_eq!(
+        library_paths(&library_path),
+        BTreeSet::from([first, second])
+    );
 }
 
 #[test]
