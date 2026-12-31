@@ -45,3 +45,7 @@ Rune and Blood currently do not take outside pull requests, and openDJ changes c
 | Rune default layout motion | Reordered keyed rows spring to their new layout over several frames; in-app hover/drop local coordinates use the last drawn rect, so a new drag during settle can pick the wrong drop side. Not blocking; full notes and timings in `docs/phase-4-spike.md`. | Set `.motion(Spring::NONE)` (or `frame_motion(Anim::INSTANT)`) on drag-reorder subtrees. |
 | Rune `canvas_with` cache | A fresh `canvas_with` each view commit mounts a fresh `ShapeBuilder` and drops the cached `Shape`; the cache only survives when the same builder/LiveShape is reused. Not blocking; see `docs/phase-4-spike.md`. | Wrap `canvas_with` in `memo(id, version, …)`, or use `canvas_live`/`canvas_with_live`. |
 | Rune `memo` root key | `memo(id, …)` replaces its root element's key with `id` (debug warning if different). | Pass the desired lookup key as the memo id. |
+
+These Rune rows are non-blocking API/workaround notes from the #36 spike,
+not filed upstream issues; tiny standalone repros are deferred until one needs
+reporting upstream.

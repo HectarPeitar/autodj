@@ -294,6 +294,14 @@ fn crossover_move_handle_keeps_pointer_capture_outside_control() {
     rt.pointer_move(start.0, start.1);
     rt.pointer_down(start.0, start.1);
     rt.frame(1.0 / 60.0);
+    rt.check_live_only(false);
+    let commits_before = rt.stats.commits;
+    rt.pointer_move(start.0 + dx * 0.2, start.1 + 4.0);
+    rt.frame(1.5 / 60.0);
+    assert_eq!(
+        rt.stats.commits, commits_before,
+        "live-only drag moves must not rebuild the view"
+    );
     let active = rt.state.active_drag.expect("block down starts a drag");
     assert_eq!(active.kind, DragKind::Move);
     assert!(
@@ -454,7 +462,7 @@ fn waveform_shape_and_memo_cache_hold_under_playhead_updates() {
     );
     assert!(
         shape.ops.len() > 500,
-        "expected ~3 rects per 2 pt column, got {} ops",
+        "expected ~3 rects per 4 pt column, got {} ops",
         shape.ops.len()
     );
     for width in [1256.0f32, 1076.0] {

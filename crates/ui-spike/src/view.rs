@@ -167,7 +167,7 @@ fn overview_lane(state: &State, incoming: bool) -> El {
     };
     let builds = state.shape_builds.clone();
     let id = if incoming { 2u64 } else { 1u64 };
-    let canvas = memo(format!("memo-{key}"), id, move || {
+    let canvas = memo(key, id, move || {
         let builds = builds.clone();
         let summary = summary;
         let phrases = phrases;
@@ -175,8 +175,7 @@ fn overview_lane(state: &State, incoming: bool) -> El {
             builds.set(builds.get() + 1);
             waveform_shape(&summary, &phrases, size, Mapping::Full { duration })
         })
-    })
-    .key(key);
+    });
 
     let badge_fill = if incoming { COLOR_PANEL } else { COLOR_ACCENT };
     let badge_ink = if incoming { COLOR_MUTED } else { Color::srgb(0x171221) };
@@ -220,19 +219,21 @@ fn overview_lane(state: &State, incoming: bool) -> El {
                 .pin(None, Some(5.0), Some(8.0), None)
                 .font(numeric())
                 .color(COLOR_MUTED),
-        )
-        .child(
+        );
+    if !incoming {
+        lane = lane.child(
             canvas_live(&state.live_playhead)
                 .key(format!("{key}-playhead"))
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full(),
         );
-    let plan = state.plan;
+    }
+    let edit = state.edit;
     let (marker_a, marker_b) = if incoming {
-        (plan.in_point, plan.in_point + plan.mix_length())
+        (edit.in_point, edit.in_point + edit.mix_length())
     } else {
-        (plan.mix_point, plan.mix_end)
+        (edit.mix_point, edit.mix_end)
     };
     lane = lane
         .child(marker_line(
@@ -315,15 +316,15 @@ fn crossover_preview(state: &State, width: f32) -> El {
     let (u0, u1) = state.timeline_window();
     let span = (u1 - u0).max(1e-6);
     let x_of = |u: f64| ((u - u0) / span) as f32;
-    let pts = x_of(edit.mix_point).clamp(0.0, 1.0);
-    let pet = x_of(edit.mix_end).clamp(0.0, 1.0);
+    let mix_start = x_of(edit.mix_point).clamp(0.0, 1.0);
+    let mix_end = x_of(edit.mix_end).clamp(0.0, 1.0);
 
     let out_canvas = {
         let summary = state.summary_out.clone();
         let phrases = state.phrases_out.clone();
         let builds = state.shape_builds.clone();
         memo(
-            "memo-crossover-out",
+            "wave-out",
             (
                 1u64,
                 OUTGOING_DURATION.to_bits(),
@@ -349,7 +350,6 @@ fn crossover_preview(state: &State, width: f32) -> El {
                 })
             },
         )
-        .key("wave-out")
     };
 
     let drag_handle = move |kind: DragKind| {
@@ -430,8 +430,8 @@ fn crossover_preview(state: &State, width: f32) -> El {
         .child(
             el()
                 .key("overlap-block")
-                .absolute_frac(pts, 0.0)
-                .w_frac((pet - pts).max(0.001))
+                .absolute_frac(mix_start, 0.0)
+                .w_frac((mix_end - mix_start).max(0.001))
                 .h(LANE_HEIGHT)
                 .fill(Color::TRANSPARENT)
                 .cursor(Cursor::Grab)
@@ -440,7 +440,7 @@ fn crossover_preview(state: &State, width: f32) -> El {
         .child(
             el()
                 .key("overlap-left")
-                .absolute_frac(pts, 0.0)
+                .absolute_frac(mix_start, 0.0)
                 .w(7.0)
                 .h_full()
                 .cursor(Cursor::ResizeEw)
@@ -450,7 +450,7 @@ fn crossover_preview(state: &State, width: f32) -> El {
         .child(
             el()
                 .key("overlap-right")
-                .absolute_frac(pet, 0.0)
+                .absolute_frac(mix_end, 0.0)
                 .w(7.0)
                 .h_full()
                 .cursor(Cursor::ResizeEw)

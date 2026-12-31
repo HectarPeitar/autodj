@@ -1,0 +1,6 @@
+[
+  {"t": 0.05, "type": "drag", "key": "overlap-block", "dx": 220, "dy": 12, "dur": 0.45},
+  {"t": 0.60, "type": "drag", "key": "incoming-lane", "dx": -140, "dy": 0, "dur": 0.45},
+  {"t": 1.15, "type": "drag", "key": "overlap-left", "dx": 90, "dy": 0, "dur": 0.40},
+  {"t": 1.65, "type": "drag", "key": "overlap-right", "dx": -70, "dy": 0, "dur": 0.35}
+]

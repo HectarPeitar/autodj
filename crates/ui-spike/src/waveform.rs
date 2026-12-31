@@ -140,7 +140,7 @@ pub fn playhead_shape(frac: f32) -> Shape {
 
 /// Builds one lane's phrase strip and 3-band bars at the laid-out size.
 ///
-/// Three rects per display column, pitch 2 pt: about 1.9k rect ops per 1256 pt lane.
+/// Three rects per display column, pitch 4 pt: about 940 rect ops per 1256 pt lane.
 pub fn waveform_shape(
     summary: &[[f32; 3]],
     phrases: &[Phrase],

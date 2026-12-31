@@ -235,6 +235,7 @@ autodj/
 ├─ docs/
 │  ├─ adr/                   architecture decisions
 │  ├─ phase-4-ui.md          settled Phase 4 UI and protocol design
+│  ├─ phase-4-spike.md       throwaway Rune capability-spike findings
 │  └─ agents/                agent skill configuration
 ├─ compat/UPSTREAM.md        pinned versions, issues, workarounds
 ├─ fixtures/                 golden ordering/plan fixtures and protocol samples
@@ -242,6 +243,7 @@ autodj/
 │  ├─ protocol/              shared wire message types and protocol version
 │  ├─ engine-sidecar/        openDJ wrapper + library/analysis/playback/plan stdio service
 │  ├─ ui-rune/               Rune UI
+│  ├─ ui-spike/              throwaway Rune capability spike (#36)
 │  └─ terminal-driver/       terminal protocol clients (Engine and Brain+Engine, no Rune)
 ├─ blood/
 │  └─ brain/                 Blood queue/ordering/state machine

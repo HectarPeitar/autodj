@@ -95,13 +95,21 @@ Scripted pointer drags (`--duration 2.2 --fps 60`, 132 frames: block move,
 incoming lane, left edge, right edge) were measured in the same debug build:
 drag frames cost p50 ~15–20 ms / p95 ~21–29 ms, with a no-op pointer drag
 baseline already p95 ~22 ms (debug pointer hit-testing plus forced full-frame
-rendering). In the plain headless `Runtime` (no GPU encode), a live-only block
-drag averages 7.8 ms/frame versus 8.7 ms idle and makes one view commit over 20
-moves. The spike therefore uses `tx.live_only()` + `LiveShape` for drag moves;
-it does not rebuild the 3-band `Shape` or the view during a drag, and events are
-applied once on pointer-up. Release/real-window timing on Windows should be
-rechecked with the product shell (the debug headless numbers overstate the
-cost; the drag path adds no view/commit work).
+rendering). Reproduce with the committed script:
+
+```sh
+target/debug/autodj-ui-spike --scene crossover \
+  --script crates/ui-spike/scripts/drag.json --duration 2.2 --fps 60 --size 1280x800
+```
+
+In the plain headless `Runtime` (no GPU encode), a live-only block drag averages
+7.8 ms/frame versus 8.7 ms idle and makes zero view commits during the drag
+(`tests::crossover_move_handle_keeps_pointer_capture_outside_control` asserts
+the commit count). The spike therefore uses `tx.live_only()` + `LiveShape` for
+drag moves; it does not rebuild the 3-band `Shape` or the view during a drag,
+and events are applied once on pointer-up. Release/real-window timing on Windows
+should be rechecked with the product shell (the debug headless numbers overstate
+the cost; the drag path adds no view/commit work).
 
 ## Rune API gaps and workarounds
 
@@ -140,5 +148,8 @@ cost; the drag path adds no view/commit work).
 
 No blocking Rune defect found: drag capture, in-app payload drops, modifier
 clicks and `Shape`/`LiveShape` rendering all work with the workarounds above.
-No upstream issue / `compat/UPSTREAM.md` repro is required for the party build;
-the local workarounds are recorded in `compat/UPSTREAM.md`.
+No upstream issue is filed for the party build; the local workarounds are
+recorded in `compat/UPSTREAM.md`.
+
+This crate is a throwaway spike: do not import its state/edit logic into
+`ui-rune`, and delete it once the Phase 4 UI has its own coverage.
