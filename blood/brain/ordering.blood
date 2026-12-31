@@ -1486,7 +1486,11 @@ pub fn order_after_latest_pin(
     input: OrderInput,
 ) -> QueueOrder {
     let queue = input.old_queue.clone()
-    let preserve_count = match latest_pin(input.pins) {
+    let boundary: Option<u64> = match latest_pin(input.pins) {
+        .Some(pin) => .Some(pin),
+        .None => if input.pin_active_head && queue.len() > 0u64 { .Some(0u64) } else { .None },
+    }
+    let preserve_count = match boundary {
         .Some(pin) => {
             let next = pin + 1u64
             if next <= queue.len() { next } else { queue.len() }

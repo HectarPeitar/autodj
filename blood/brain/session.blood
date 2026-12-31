@@ -652,11 +652,33 @@ fn Session.insert_queue_track(mut s: Session, track_id: u64, position: u64) -> b
             s.queue_ordered = false
         }
         s.head_preserved = false
-        let changed = s.sync_next_and_clear_pair()
-        changed
+        true
     } else {
         false
     }
+}
+
+fn Session.order_playing_suffix(mut s: Session) -> () {
+    if s.current_track_id.is_none() {
+        return
+    }
+    let input = ordering.OrderInput {
+        order_mode: .EnergyAware,
+        planned_length_seconds: s.planned_length_seconds,
+        tracks: s.queue.clone(),
+        history: s.artist_history(.None),
+        previous_track_id: s.current_track_id,
+        pins: s.pins.clone(),
+        old_queue: s.queue.clone(),
+        pin_active_head: s.preload_lock.active,
+        mixing: ordering.Mixing.Harmonic,
+    }
+    let plan = ordering.order_after_latest_pin(s.track_features, input)
+    s.last_ordering = plan.placements
+    s.last_ordering_notes = plan.notes
+    s.pins = plan.pins
+    s.queue = plan.queue
+    s.head_preserved = false
 }
 
 fn Session.record_preload_lock_refusal(mut s: Session) -> QueueEditRejected {
@@ -711,7 +733,10 @@ pub fn Session.add_to_queue(
     s.clear_track_warning("not_analysed", track_id)
     s.ensure_pooled(track_id)
     let position = s.next_queue_position()
-    let next_changed = s.insert_queue_track(track_id, position)
+    if s.insert_queue_track(track_id, position) {
+        s.order_playing_suffix()
+    }
+    let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }
 
@@ -727,7 +752,10 @@ pub fn Session.add_analysed_to_queue(
     s.store_features(move features)
     s.ensure_pooled(track_id)
     let position = s.next_queue_position()
-    let next_changed = s.insert_queue_track(track_id, position)
+    if s.insert_queue_track(track_id, position) {
+        s.order_playing_suffix()
+    }
+    let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }
 
@@ -747,7 +775,10 @@ pub fn Session.queue_crate_feature(
     s.ensure_pooled(track_id)
     let before_len = s.queue.len()
     let target = std.num.min(position, s.queue.len())
-    let _ = s.insert_queue_track(track_id, target)
+    if s.insert_queue_track(track_id, target) {
+        s.order_playing_suffix()
+    }
+    let _ = s.sync_next_and_clear_pair()
     s.queue.len() > before_len
 }
 
@@ -805,6 +836,7 @@ pub fn Session.move_queue_entry(
         s.queue_ordered = false
     }
     s.head_preserved = false
+    s.order_playing_suffix()
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }
@@ -835,6 +867,7 @@ pub fn Session.remove_queue_entry(
         s.queue_ordered = false
     }
     s.head_preserved = false
+    s.order_playing_suffix()
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }
 }

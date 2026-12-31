@@ -1148,6 +1148,171 @@ test "dragging a track to position 0 before Play pins the opener and replaces an
     assert kept.pins == [0u64]
 }
 
+test "playing add reorders only rows after the latest Pin" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    assert Session.snapshot(session).queue == [11u64, 12u64, 13u64]
+    let _ = session.move_queue_entry(2u64, 1u64)?
+    assert Session.snapshot(session).queue == [11u64, 13u64, 12u64]
+    assert Session.snapshot(session).pins == [1u64]
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(9u8)))
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [11u64, 13u64, 12u64, 20u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(11u64)
+}
+
+test "playing analysis-backed add reorders only rows after the latest Pin" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    let _ = session.move_queue_entry(2u64, 1u64)?
+    let added = session.add_analysed_to_queue(sample_features_with_energy(20u64, 124.0, .Some(9u8)))?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [11u64, 13u64, 12u64, 20u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(11u64)
+}
+
+test "playing add seeds the suffix from a pinned opener" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(5u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(21u64, .Some(5u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(20u64, .Some(5u8), .Some("artist-a")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 21u64]
+    session.pins = [0u64]
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 21u64, 20u64]
+    assert snapshot.pins == [0u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing remove reorders only rows after the latest Pin" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(20u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(21u64, .Some(6u8), .Some("artist-a")))
+    session.finish_analysis(sample_features_with_energy_artist(22u64, .Some(6u8), .Some("artist-b")))
+    session.finish_analysis(sample_features_with_energy_artist(23u64, .Some(6u8), .Some("artist-c")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 20u64, 21u64, 22u64, 23u64]
+    session.pins = [1u64]
+    let removed = session.remove_queue_entry(4u64)?
+    assert !removed.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 20u64, 22u64, 21u64]
+    assert snapshot.pins == [1u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing move pins the row and reorders only rows after it" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(6u8)))
+    session.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(6u8)))
+    session.finish_analysis(sample_features_with_energy(12u64, 122.0, .Some(9u8)))
+    session.finish_analysis(sample_features_with_energy(13u64, 123.0, .Some(1u8)))
+    session.finish_analysis(sample_features_with_energy(14u64, 124.0, .Some(5u8)))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64, 11u64, 12u64, 13u64, 14u64]
+    let moved = session.move_queue_entry(4u64, 2u64)?
+    assert !moved.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 11u64, 14u64, 13u64, 12u64]
+    assert snapshot.pins == [2u64]
+    assert snapshot.next_track_id == .Some(10u64)
+}
+
+test "playing Crate fill reorders only rows after the latest Pin" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy_artist(10u64, .Some(5u8), .Some("artist-a")))
+    session.current_track_id = .Some(9u64)
+    session.next_track_id = .Some(10u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [10u64]
+    session.pins = [0u64]
+    let position = session.next_queue_position()
+    assert position == 1u64
+    assert session.queue_crate_feature(sample_features_with_energy_artist(20u64, .Some(5u8), .Some("artist-a")), position)
+    assert session.queue_crate_feature(sample_features_with_energy_artist(21u64, .Some(5u8), .Some("artist-b")), position + 1u64)
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [10u64, 21u64, 20u64]
+    assert snapshot.pins == [0u64]
+    assert snapshot.next_track_id == .Some(10u64)
+    assert snapshot.pool.contains(20u64) && snapshot.pool.contains(21u64)
+}
+
+test "playing edits keep the Preload-locked next track at the Queue head" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
+    arm_locked_default_fade(mut session, 11u64)
+    let before = Session.snapshot(session)
+    assert before.preload_lock.active
+    let transition_before = before.transition.clone()
+
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(1u8)))
+    let added = session.add_to_queue(20u64)?
+    assert !added.next_changed
+    let after_add = Session.snapshot(session)
+    assert after_add.queue == [11u64, 20u64, 12u64, 13u64]
+    assert after_add.next_track_id == .Some(11u64)
+    assert after_add.preload_lock == before.preload_lock
+    assert after_add.transition == transition_before
+
+    let removed = session.remove_queue_entry(1u64)?
+    assert !removed.next_changed
+    let after_remove = Session.snapshot(session)
+    assert after_remove.queue == [11u64, 12u64, 13u64]
+    assert after_remove.next_track_id == .Some(11u64)
+    assert after_remove.preload_lock == before.preload_lock
+    assert after_remove.transition == transition_before
+
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    let after_move = Session.snapshot(session)
+    assert after_move.queue == [11u64, 13u64, 12u64]
+    assert after_move.next_track_id == .Some(11u64)
+    assert after_move.preload_lock == before.preload_lock
+    assert after_move.transition == transition_before
+}
+
+test "playing reorder changes next coherently and clears the stale transition" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.apply_mix_plan(.Planned {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        plan: sample_plan(160.0, 192.0),
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        mix_point: 160.0,
+        mix_end: 192.0,
+        plan: .Some(sample_plan(160.0, 192.0)),
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).transition is .Some(_)
+    assert !Session.snapshot(session).preload_lock.active
+
+    session.finish_analysis(sample_features_with_energy(20u64, 124.0, .Some(1u8)))
+    let added = session.add_to_queue(20u64)?
+    assert added.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue == [20u64, 11u64, 12u64]
+    assert snapshot.next_track_id == .Some(20u64)
+    assert snapshot.transition is .None
+    assert snapshot.pins.len() == 0u64
+}
+
 test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64, 14u64, 15u64])
     assert Session.snapshot(session).queue == [11u64, 12u64, 13u64, 14u64, 15u64]
@@ -1218,7 +1383,7 @@ test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let removed_last = session.remove_queue_entry(1u64)?
     assert !removed_last.next_changed
     let after_last = Session.snapshot(session)
-    assert after_last.queue == [11u64, 16u64, 13u64]
+    assert after_last.queue == [11u64, 13u64, 16u64]
     assert after_last.pins.len() == 0u64
 }
 

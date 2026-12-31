@@ -1250,6 +1250,27 @@ mod tests {
     }
 
     #[test]
+    fn playing_snapshot_closes_the_ordering_dialog_and_applies_the_queue_head_as_next() {
+        let mut state = State::default();
+        state.ordering_dialog = Some(OrderingDialog {
+            deadline: None,
+            ordered: false,
+            order_request: Some(7),
+        });
+        let mut snapshot = empty_snapshot();
+        snapshot.playback_state = TransportState::Playing;
+        snapshot.current_track_id = Some(10);
+        snapshot.queue = vec![21, 20];
+        snapshot.next_track_id = Some(21);
+        snapshot.pins = vec![0];
+        assert!(state.apply_event(BrainEvent::Snapshot(snapshot)));
+        assert!(state.ordering_dialog.is_none());
+        assert_eq!(state.snapshot.queue, vec![21, 20]);
+        assert_eq!(state.snapshot.next_track_id, Some(21));
+        assert_eq!(state.snapshot.pins, vec![0]);
+    }
+
+    #[test]
     fn ordering_dialog_closes_when_brain_rejects_order_queue() {
         let mut state = State::default();
         state.ordering_dialog = Some(OrderingDialog {

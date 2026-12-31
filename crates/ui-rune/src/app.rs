@@ -35,8 +35,8 @@ mod tests {
     use super::*;
     use crate::model::{ConnectionState, NoticeKey, State};
     use autodj_protocol::{
-        LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot,
-        TransportState,
+        AnalysisStatus, LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock, SESSION_SNAPSHOT_EVENT,
+        SessionSnapshot, TransportState,
     };
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
     use std::fs;
@@ -1090,6 +1090,162 @@ mod tests {
             TransportState::Stopped,
             "Cancel leaves the Session stopped"
         );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn playing_queue_edits_send_intents_without_the_ordering_dialog_and_apply_reordered_next() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("playing-queue-edits");
+        let intents_file = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.playback_state = TransportState::Playing;
+        session.current_track_id = Some(1_000_000);
+        session.next_track_id = Some(1_000_001);
+        session.queue = vec![1_000_001, 1_000_003];
+        session.pins = Vec::new();
+        session.queue_ordered = true;
+        session.transition = None;
+        session.preload_lock = PreloadLock {
+            active: false,
+            track_id: None,
+        };
+        let mut reordered = session.clone();
+        reordered.queue = vec![1_000_004, 1_000_001, 1_000_003];
+        reordered.next_track_id = Some(1_000_004);
+        let mut library = fixtures::library_snapshot();
+        let track = library
+            .tracks
+            .iter_mut()
+            .find(|track| track.track_id == 1_000_004)
+            .expect("track 1000004");
+        track.analysis_status = AnalysisStatus::Analysed;
+        let snapshot = snapshot_line(&session);
+        let reordered_line = snapshot_line(&reordered);
+        let library_line = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(&library).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   case \"$line\" in\n\
+                     *add_to_queue*) printf '%s\\n' '{}';;\n\
+                   esac\n\
+                 done",
+                snapshot.trim_end(),
+                library_line.trim_end(),
+                intents_file.display(),
+                reordered_line.trim_end()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+                && rt.state.snapshot.queue == vec![1_000_001, 1_000_003]
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_001, 1_000_003]);
+
+        let click_at = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+
+        click_at(&mut rt, "crate-row-7");
+        rt.frame(1.0 / 60.0);
+        click_at(&mut rt, "queue-crate");
+        assert!(rt.find("ordering-dialog").is_none());
+        click_at(&mut rt, "queue-remove-1");
+        assert!(rt.find("ordering-dialog").is_none());
+
+        let (source, _) = rt.presented("queue-row-1").expect("source Queue row");
+        let (target, _) = rt.presented("queue-row-0").expect("target Queue row");
+        let from = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
+        let to = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.2);
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(from.0 + 12.0, from.1 + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "Queue row drag should start");
+        rt.pointer_move(to.0, to.1);
+        rt.frame(2.0 / 60.0);
+        rt.pointer_up(to.0, to.1);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.find("ordering-dialog").is_none());
+
+        click_at(&mut rt, "rail-all-tracks");
+        rt.frame(1.0 / 60.0);
+        click_at(&mut rt, "queue-track-1000004");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("add_to_queue")
+                && captured.contains("queue_crate")
+                && captured.contains("remove_queue_entry")
+                && captured.contains("move_queue_entry")
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let methods: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request["method"].as_str())
+            .collect();
+        for method in [
+            "add_to_queue",
+            "queue_crate",
+            "remove_queue_entry",
+            "move_queue_entry",
+        ] {
+            assert!(methods.contains(&method), "missing {method}: {captured}");
+        }
+        assert!(!methods.contains(&"order_queue"), "captured: {captured}");
+        assert!(!methods.contains(&"start"), "captured: {captured}");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && rt.state.snapshot.queue[0] != 1_000_004 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_004, 1_000_001, 1_000_003]);
+        assert_eq!(rt.state.snapshot.next_track_id, Some(1_000_004));
+        assert_eq!(rt.state.snapshot.next_track_id, rt.state.snapshot.queue.first().copied());
+        assert!(rt.state.ordering_dialog.is_none());
+        assert!(rt.find("ordering-dialog").is_none());
         assert_eq!(rt.request_close(), CloseResponse::Close);
     }
 }
