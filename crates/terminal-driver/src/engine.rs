@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use autodj_protocol::{
     ANALYSE_METHOD, ARM_METHOD, AnalyseRequest, AnalyseResponse, ArmRequest, ArmResponse,
-    DISARM_METHOD, Event, Handshake, IMPORT_METHOD, ImportRequest, ImportResponse, MIX_PLAN_METHOD,
-    Message, MixPlan,
-    MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD,
-    PlayRequest, PlayResponse, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, RequestId,
-    SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
+    DISARM_METHOD, Event, Handshake, IMPORT_METHOD, ImportRequest, ImportResponse,
+    LIBRARY_LIST_METHOD, LibraryListResponse, MIX_PLAN_METHOD, Message, MixPlan, MixPlanRequest,
+    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PRELOAD_METHOD, PlayRequest,
+    PlayResponse, PlaybackStateEvent, PreloadResponse, REANALYSE_METHOD, RESUME_METHOD,
+    ReanalyseRequest, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest, SeekResponse,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -173,6 +173,20 @@ impl EngineClient {
         next_client_event(&self.messages, &mut self.events, timeout, "engine")
     }
 
+    pub fn library_list(&mut self) -> Result<LibraryListResponse, EngineError> {
+        self.request_payload(LIBRARY_LIST_METHOD, no_params())
+    }
+
+    pub fn reanalyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {
+        let params = serde_json::to_value(ReanalyseRequest {
+            track_ids: track_ids.to_vec(),
+        })
+        .map_err(|error| {
+            EngineError::Protocol(format!("failed to encode reanalyse request: {error}"))
+        })?;
+        self.analyse_run(REANALYSE_METHOD, params)
+    }
+
     pub fn analyse(&mut self, track_ids: &[usize]) -> Result<AnalysisRun, EngineError> {
         let params = serde_json::to_value(AnalyseRequest {
             track_ids: track_ids.to_vec(),
@@ -180,7 +194,11 @@ impl EngineClient {
         .map_err(|error| {
             EngineError::Protocol(format!("failed to encode analyse request: {error}"))
         })?;
-        let response: AnalyseResponse = self.request_payload(ANALYSE_METHOD, params)?;
+        self.analyse_run(ANALYSE_METHOD, params)
+    }
+
+    fn analyse_run(&mut self, method: &str, params: Value) -> Result<AnalysisRun, EngineError> {
+        let response: AnalyseResponse = self.request_payload(method, params)?;
         let queued = response.queued;
         let mut events = Vec::new();
         let mut done = BTreeSet::new();

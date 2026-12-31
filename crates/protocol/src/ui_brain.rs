@@ -2,11 +2,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AnalysisProgress, ArmMode, MixPlanFallbackReason, TrackFeatures, TransportState};
+use crate::{
+    AnalysisProgress, ArmMode, ImportRequest, MixPlanFallbackReason, ReanalyseRequest,
+    TrackFeatures, TransportState,
+};
 
 /// Request methods for UI operator intents.
-pub const OPEN_POOL_METHOD: &str = "open_pool";
-pub const ADD_TO_POOL_METHOD: &str = "add_to_pool";
+pub const IMPORT_LIBRARY_METHOD: &str = "import_library";
+pub const REANALYSE_TRACKS_METHOD: &str = "reanalyse_tracks";
 pub const ADD_TO_QUEUE_METHOD: &str = "add_to_queue";
 pub const MOVE_QUEUE_ENTRY_METHOD: &str = "move_queue_entry";
 pub const REMOVE_QUEUE_ENTRY_METHOD: &str = "remove_queue_entry";
@@ -16,18 +19,14 @@ pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
 
 /// Event emitted after every Session change with the full current state.
 pub const SESSION_SNAPSHOT_EVENT: &str = "session_snapshot";
+/// Event emitted on startup and after every Library change.
+pub const LIBRARY_SNAPSHOT_EVENT: &str = "library_snapshot";
 
-/// Parameters of an [`OPEN_POOL_METHOD`] intent: folders, playlists or audio files.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenPoolRequest {
-    pub paths: Vec<String>,
-}
+/// Parameters of an [`IMPORT_LIBRARY_METHOD`] intent: folders, playlists or audio files.
+pub type ImportLibraryRequest = ImportRequest;
 
-/// Parameters of an [`ADD_TO_POOL_METHOD`] intent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AddToPoolRequest {
-    pub track_id: usize,
-}
+/// Parameters of a [`REANALYSE_TRACKS_METHOD`] intent.
+pub type ReanalyseTracksRequest = ReanalyseRequest;
 
 /// Parameters of an [`ADD_TO_QUEUE_METHOD`] intent; `position` is the Queue insertion index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

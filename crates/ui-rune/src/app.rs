@@ -155,4 +155,98 @@ mod tests {
         assert!(rt.find("error-screen").is_some());
         assert!(rt.find("app-shell").is_none());
     }
+    #[cfg(unix)]
+    #[test]
+    fn import_buttons_and_reanalyse_rows_send_library_intents_to_the_brain() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use autodj_protocol::LIBRARY_SNAPSHOT_EVENT;
+
+        let dir = temp_dir("intents");
+        let intents_file = dir.join("intents.jsonl");
+        let snapshot = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::idle_snapshot()).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.library.tracks.len(), 5);
+
+        let (x, y) = rt.find("import-files").expect("import files button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.file_dialog().is_some(),
+            "import button should open a file dialog"
+        );
+        rt.resolve_file_dialog_files(Some(vec![PathBuf::from("/music/set.wav")]))
+            .expect("resolve file dialog");
+        rt.frame(2.0 / 60.0);
+        rt.frame(3.0 / 60.0);
+
+        let (x, y) = rt
+            .find("reanalyse-track-1000002")
+            .expect("reanalyse failed track button");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(4.0 / 60.0);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("import_library") && captured.contains("reanalyse_tracks") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            captured.contains("\"method\":\"import_library\"")
+                && captured.contains("/music/set.wav"),
+            "captured intents: {captured}"
+        );
+        assert!(
+            captured.contains("\"method\":\"reanalyse_tracks\"") && captured.contains("1000002"),
+            "captured intents: {captured}"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
 }

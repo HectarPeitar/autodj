@@ -231,6 +231,22 @@ impl EngineProcess {
         }
     }
 
+    pub fn library_list(&mut self, id: u64) -> Response {
+        self.request(
+            id,
+            autodj_protocol::LIBRARY_LIST_METHOD,
+            serde_json::json!({}),
+        )
+    }
+
+    pub fn reanalyse_request(&mut self, id: u64, track_ids: &[usize]) -> AnalyseResponse {
+        let params = serde_json::to_value(autodj_protocol::ReanalyseRequest {
+            track_ids: track_ids.to_vec(),
+        })
+        .expect("encode reanalyse params");
+        ok_payload(self.request(id, autodj_protocol::REANALYSE_METHOD, params))
+    }
+
     pub fn import(&mut self, id: u64, paths: &[&Path]) -> Response {
         let params = serde_json::to_value(ImportRequest {
             paths: paths
@@ -496,23 +512,37 @@ pub fn write_fixture_wav(path: &Path, bars: usize) -> f64 {
 
 /// Writes the deterministic fixture WAV with a RIFF INFO `IART` artist tag.
 pub fn write_fixture_wav_with_artist(path: &Path, bars: usize, artist: &str) -> f64 {
+    write_fixture_wav_with_tags(path, bars, Some(artist), None, None)
+}
+
+/// Writes the deterministic fixture WAV with RIFF INFO title/artist/album tags.
+pub fn write_fixture_wav_with_tags(
+    path: &Path,
+    bars: usize,
+    artist: Option<&str>,
+    title: Option<&str>,
+    album: Option<&str>,
+) -> f64 {
     let duration = write_fixture_wav(path, bars);
+    let mut body = Vec::new();
+    body.extend_from_slice(b"INFO");
+    for (id, value) in [(b"IART", artist), (b"INAM", title), (b"IPRD", album)] {
+        let Some(value) = value else { continue };
+        let mut bytes = value.as_bytes().to_vec();
+        bytes.push(0);
+        let pad = bytes.len() % 2;
+        body.extend_from_slice(id);
+        body.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        body.extend_from_slice(&bytes);
+        if pad == 1 {
+            body.push(0);
+        }
+    }
     let mut bytes = fs::read(path).expect("read fixture wav");
-    let mut value = artist.as_bytes().to_vec();
-    value.push(0);
-    let pad = value.len() % 2;
-    let sub_size = value.len() as u32;
-    let list_size = 4 + 8 + sub_size + pad as u32;
     let mut list = Vec::new();
     list.extend_from_slice(b"LIST");
-    list.extend_from_slice(&list_size.to_le_bytes());
-    list.extend_from_slice(b"INFO");
-    list.extend_from_slice(b"IART");
-    list.extend_from_slice(&sub_size.to_le_bytes());
-    list.extend_from_slice(&value);
-    if pad == 1 {
-        list.push(0);
-    }
+    list.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    list.extend_from_slice(&body);
     let riff_size = (bytes.len() + list.len() - 8) as u32;
     bytes[4..8].copy_from_slice(&riff_size.to_le_bytes());
     bytes.extend_from_slice(&list);

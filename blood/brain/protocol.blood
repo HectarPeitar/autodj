@@ -8,6 +8,8 @@ pub const PROTOCOL_VERSION: u32 = 1u32
 
 pub const IMPORT_METHOD: str = "import"
 pub const ANALYSE_METHOD: str = "analyse"
+pub const REANALYSE_METHOD: str = "reanalyse"
+pub const LIBRARY_LIST_METHOD: str = "library_list"
 pub const TRACK_FEATURES_METHOD: str = "track_features"
 pub const MIX_PLAN_METHOD: str = "mix_plan"
 pub const ARM_METHOD: str = "arm"
@@ -20,8 +22,8 @@ pub const SEEK_METHOD: str = "seek"
 pub const NEXT_METHOD: str = "next"
 pub const STOP_METHOD: str = "stop"
 
-pub const OPEN_POOL_METHOD: str = "open_pool"
-pub const ADD_TO_POOL_METHOD: str = "add_to_pool"
+pub const IMPORT_LIBRARY_METHOD: str = "import_library"
+pub const REANALYSE_TRACKS_METHOD: str = "reanalyse_tracks"
 pub const ADD_TO_QUEUE_METHOD: str = "add_to_queue"
 pub const MOVE_QUEUE_ENTRY_METHOD: str = "move_queue_entry"
 pub const REMOVE_QUEUE_ENTRY_METHOD: str = "remove_queue_entry"
@@ -40,6 +42,7 @@ pub const ANALYSIS_PROGRESS_EVENT: str = "analysis_progress"
 pub const ANALYSIS_FINISHED_EVENT: str = "analysis_finished"
 pub const ANALYSIS_FAILED_EVENT: str = "analysis_failed"
 pub const SESSION_SNAPSHOT_EVENT: str = "session_snapshot"
+pub const LIBRARY_SNAPSHOT_EVENT: str = "library_snapshot"
 
 @derive(std.Eq, std.Show)
 pub struct ProtocolError {
@@ -236,9 +239,11 @@ pub struct AnalysisFailure {
 @derive(std.Json, std.Eq)
 pub struct TrackFeatures {
     pub track_id: u64,
+    pub title: Option<str> = .None,
     pub bpm: f64,
     pub key: str,
     pub artist: Option<str>,
+    pub album: Option<str> = .None,
     pub energy_rating: Option<u8>,
     pub energy_score: Option<f64>,
     pub energy_curve: Vec<u8> = [],
@@ -391,13 +396,50 @@ pub struct ArmResponse {
 }
 
 @derive(std.Json, std.Eq)
-pub struct OpenPoolRequest {
+pub struct ImportLibraryRequest {
     pub paths: Vec<str>,
 }
 
-@derive(std.Json, std.Eq, Copy)
-pub struct AddToPoolRequest {
+@derive(std.Json, std.Eq)
+pub struct ReanalyseTracksRequest {
+    pub track_ids: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ReanalyseRequest {
+    pub track_ids: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+@std.Json(tag: "status", rename_all: "snake_case")
+pub enum AnalysisStatus {
+    Unanalysed,
+    Analysing { progress: f64 },
+    Analysed,
+    Failed { message: str },
+}
+
+@derive(std.Json, std.Eq)
+pub struct LibraryTrack {
     pub track_id: u64,
+    pub title: str,
+    pub artist: Option<str>,
+    pub album: Option<str>,
+    pub duration: f64,
+    pub bpm: f64,
+    pub key: str,
+    pub energy_rating: Option<u8>,
+    pub analysis_status: AnalysisStatus,
+}
+
+@derive(std.Json, std.Eq)
+pub struct LibrarySnapshot {
+    pub tracks: Vec<LibraryTrack> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct LibraryListResponse {
+    pub tracks: Vec<LibraryTrack> = [],
 }
 
 @derive(std.Json, std.Eq, Copy)

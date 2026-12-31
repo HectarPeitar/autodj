@@ -8,6 +8,8 @@ use serde_json::Value;
 
 mod analysis;
 pub use analysis::*;
+mod library;
+pub use library::*;
 mod mix_plan;
 pub use mix_plan::*;
 mod transition;

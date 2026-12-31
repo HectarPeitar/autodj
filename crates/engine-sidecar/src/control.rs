@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT, ANALYSIS_PROGRESS_EVENT,
-    ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseRequest, AnalysisFailure, AnalysisProgress, ArmRequest,
-    DISARM_METHOD, IMPORT_METHOD, ImportRequest, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
+    ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseResponse, AnalysisFailure, AnalysisProgress,
+    AnalysisStatus, ArmRequest, DISARM_METHOD, IMPORT_METHOD, ImportRequest, LIBRARY_LIST_METHOD,
+    LibraryListResponse, MIX_PLAN_METHOD, Message, MixPlanFallbackReason, MixPlanRequest,
     MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
     PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
-    PreloadResponse, RESUME_METHOD, Request, RequestId, SEEK_METHOD, STOP_METHOD, SeekRequest,
-    TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
-    TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest, TransportState,
+    PreloadResponse, REANALYSE_METHOD, RESUME_METHOD, ReanalyseRequest, Request, RequestId,
+    SEEK_METHOD, STOP_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT,
+    TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest,
+    TransportState,
 };
 use opendj_engine::{Marker, Track};
 use opendj_library::Library;
@@ -58,6 +60,7 @@ struct ArmMaterial {
 
 enum RequestResult {
     Respond(Message),
+    RespondAndEmit(Message, Vec<Message>),
     RespondAndExit(Message),
     Pending(RequestId, PendingKind),
     Deferred,
@@ -99,6 +102,7 @@ struct Server<W: Write> {
     features: FeatureStore,
     worker: AnalysisWorker,
     worker_events: Receiver<WorkerEvent>,
+    in_progress: HashMap<usize, f64>,
     failed: HashMap<usize, String>,
     playback: Option<Playback>,
     pending: Option<PendingRequest>,
@@ -120,6 +124,7 @@ pub fn run<W: Write>(
         features,
         worker,
         worker_events,
+        in_progress: HashMap::new(),
         failed: HashMap::new(),
         playback: None,
         pending: None,
@@ -200,6 +205,12 @@ impl<W: Write> Server<W> {
     fn dispatch(&mut self, request: Request) {
         match self.handle_request(request) {
             RequestResult::Respond(response) => self.send_response(response),
+            RequestResult::RespondAndEmit(response, events) => {
+                self.send_response(response);
+                for event in events {
+                    self.send_response(event);
+                }
+            }
             RequestResult::RespondAndExit(response) => {
                 self.send_response(response);
                 self.exit = true;
@@ -302,6 +313,7 @@ impl<W: Write> Server<W> {
                 self.send_response(response);
             }
             WorkerEvent::Progress { track_id, progress } => {
+                self.in_progress.insert(track_id, progress);
                 let data = serde_json::to_value(AnalysisProgress { track_id, progress })
                     .expect("progress serializes");
                 self.send_response(Message::event(ANALYSIS_PROGRESS_EVENT, data));
@@ -313,6 +325,7 @@ impl<W: Write> Server<W> {
                 features,
             } => match self.persist_analysis(&track, &phrase_markers, &features) {
                 Ok(()) => {
+                    self.in_progress.remove(&track_id);
                     self.failed.remove(&track_id);
                     let data = serde_json::to_value(features.as_ref()).expect("features serialize");
                     self.send_response(Message::event(ANALYSIS_FINISHED_EVENT, data));
@@ -343,6 +356,7 @@ impl<W: Write> Server<W> {
     }
 
     fn emit_analysis_failure(&mut self, track_id: usize, code: &str, message: String) {
+        self.in_progress.remove(&track_id);
         self.failed.insert(track_id, message.clone());
         let data = serde_json::to_value(AnalysisFailure {
             track_id,
@@ -588,6 +602,36 @@ impl<W: Write> Server<W> {
         }
     }
 
+    fn library_list(&self) -> Result<LibraryListResponse, String> {
+        let tracks = self
+            .library
+            .all_tracks(|_| true)
+            .map_err(|error| format!("failed to read Library: {error}"))?;
+        let mut out = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            let features = self.features.load(track.id)?;
+            let analysis_status = if let Some(progress) = self.in_progress.get(&track.id) {
+                AnalysisStatus::Analysing {
+                    progress: *progress,
+                }
+            } else if let Some(message) = self.failed.get(&track.id) {
+                AnalysisStatus::Failed {
+                    message: message.clone(),
+                }
+            } else if features.is_some() {
+                AnalysisStatus::Analysed
+            } else {
+                AnalysisStatus::Unanalysed
+            };
+            out.push(crate::library::library_track(
+                &track,
+                features.as_ref(),
+                analysis_status,
+            ));
+        }
+        Ok(LibraryListResponse { tracks: out })
+    }
+
     fn handle_request(&mut self, request: Request) -> RequestResult {
         let id = request.id;
         match request.method.as_str() {
@@ -609,56 +653,111 @@ impl<W: Write> Server<W> {
                     format!("invalid import params: {error}"),
                 )),
             },
-            ANALYSE_METHOD => match serde_json::from_value::<AnalyseRequest>(request.params) {
-                Ok(params) => {
-                    let tracks = match self.library.all_tracks(|_| true) {
-                        Ok(tracks) => tracks,
-                        Err(error) => {
-                            return RequestResult::Respond(Message::response_error(
-                                id,
-                                "library_failed",
-                                format!("failed to read Library: {error}"),
-                            ));
-                        }
-                    };
-                    let by_id: HashMap<usize, Track> =
-                        tracks.into_iter().map(|track| (track.id, track)).collect();
-                    let mut queue = Vec::with_capacity(params.track_ids.len());
-                    for &track_id in &params.track_ids {
-                        let Some(track) = by_id.get(&track_id).cloned() else {
-                            return RequestResult::Respond(Message::response_error(
-                                id,
-                                "track_not_found",
-                                format!("track {track_id} not found in Library"),
-                            ));
+            ANALYSE_METHOD | REANALYSE_METHOD => {
+                let reanalyse = request.method == REANALYSE_METHOD;
+                match serde_json::from_value::<ReanalyseRequest>(request.params) {
+                    Ok(params) => {
+                        let tracks = match self.library.all_tracks(|_| true) {
+                            Ok(tracks) => tracks,
+                            Err(error) => {
+                                return RequestResult::Respond(Message::response_error(
+                                    id,
+                                    "library_failed",
+                                    format!("failed to read Library: {error}"),
+                                ));
+                            }
                         };
-                        queue.push((track_id, track));
-                    }
-                    for (track_id, track) in queue {
-                        self.failed.remove(&track_id);
-                        if let Err(message) = self.worker.submit(WorkerTask::Analyse {
-                            track: Box::new(track),
-                        }) {
-                            return RequestResult::Respond(Message::response_error(
-                                id,
-                                "analysis_failed",
-                                message,
-                            ));
+                        let by_id: HashMap<usize, Track> =
+                            tracks.into_iter().map(|track| (track.id, track)).collect();
+                        let mut queue = Vec::with_capacity(params.track_ids.len());
+                        for &track_id in &params.track_ids {
+                            let Some(track) = by_id.get(&track_id).cloned() else {
+                                return RequestResult::Respond(Message::response_error(
+                                    id,
+                                    "track_not_found",
+                                    format!("track {track_id} not found in Library"),
+                                ));
+                            };
+                            queue.push((track_id, track));
+                        }
+                        let mut cached_events = Vec::new();
+                        let mut submitted = std::collections::HashSet::new();
+                        for (track_id, track) in queue {
+                            if !reanalyse && !self.failed.contains_key(&track_id) {
+                                match self.features.load(track_id) {
+                                    Ok(Some(features)) => {
+                                        if submitted.insert(track_id) {
+                                            cached_events.push(Message::event(
+                                                ANALYSIS_FINISHED_EVENT,
+                                                serde_json::to_value(features)
+                                                    .expect("features serialize"),
+                                            ));
+                                        }
+                                        continue;
+                                    }
+                                    Ok(None) => {}
+                                    Err(message) => {
+                                        return RequestResult::Respond(Message::response_error(
+                                            id,
+                                            "library_failed",
+                                            message,
+                                        ));
+                                    }
+                                }
+                            }
+                            if !submitted.insert(track_id) {
+                                continue;
+                            }
+                            self.failed.remove(&track_id);
+                            self.in_progress.insert(track_id, 0.0);
+                            if let Err(message) = self.worker.submit(WorkerTask::Analyse {
+                                track: Box::new(track),
+                                fresh: reanalyse,
+                            }) {
+                                self.in_progress.remove(&track_id);
+                                return RequestResult::Respond(Message::response_error(
+                                    id,
+                                    "analysis_failed",
+                                    message,
+                                ));
+                            }
+                        }
+                        let response = response_ok(
+                            id,
+                            AnalyseResponse {
+                                queued: params.track_ids,
+                            },
+                        );
+                        if cached_events.is_empty() {
+                            RequestResult::Respond(response)
+                        } else {
+                            RequestResult::RespondAndEmit(response, cached_events)
                         }
                     }
-                    RequestResult::Respond(response_ok(
+                    Err(error) => RequestResult::Respond(Message::response_error(
                         id,
-                        autodj_protocol::AnalyseResponse {
-                            queued: params.track_ids,
-                        },
-                    ))
+                        "invalid_request",
+                        format!("invalid analyse params: {error}"),
+                    )),
                 }
-                Err(error) => RequestResult::Respond(Message::response_error(
-                    id,
-                    "invalid_request",
-                    format!("invalid analyse params: {error}"),
-                )),
-            },
+            }
+            LIBRARY_LIST_METHOD => {
+                if let Err(message) = expect_no_params(&request.params) {
+                    return RequestResult::Respond(Message::response_error(
+                        id,
+                        "invalid_request",
+                        message,
+                    ));
+                }
+                match self.library_list() {
+                    Ok(response) => RequestResult::Respond(response_ok(id, response)),
+                    Err(message) => RequestResult::Respond(Message::response_error(
+                        id,
+                        "library_failed",
+                        message,
+                    )),
+                }
+            }
             TRACK_FEATURES_METHOD => {
                 match serde_json::from_value::<TrackFeaturesRequest>(request.params) {
                     Ok(params) => {

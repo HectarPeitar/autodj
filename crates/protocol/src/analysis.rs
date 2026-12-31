@@ -50,10 +50,14 @@ pub struct AnalysisFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackFeatures {
     pub track_id: usize,
+    #[serde(default)]
+    pub title: Option<String>,
     pub bpm: f64,
     pub key: String,
     #[serde(default)]
     pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
     pub energy_rating: Option<u8>,
     pub energy_score: Option<f64>,
     #[serde(default)]

@@ -29,8 +29,9 @@ target/debug/autodj-terminal-driver brain
 Send terminal intents on stdin, for example:
 
 ```text
-open_pool /path/to/tracks
+import_library /path/to/tracks
 wait 2000
+reanalyse_tracks 1000000
 start
 next
 add_to_queue 3 1
@@ -40,7 +41,7 @@ resume
 stop
 ```
 
-The terminal prints Session snapshots and the log directory; structured logs go to the ignored `logs/<session-id>/brain.jsonl` and `engine.jsonl`. `autodj-terminal-driver` also has one-shot Engine commands (`import`, `analyse`, `mix_plan`, `play`, `preload`, `arm`, `next`, `stop`, ...). Set `OPENDJ_NO_AUDIO=1` for checks without an audio output device.
+The terminal prints Session snapshots and the log directory; structured logs go to the ignored `logs/<session-id>/brain.jsonl` and `engine.jsonl`. `autodj-terminal-driver` also has one-shot Engine commands (`import`, `library_list`, `analyse`, `reanalyse`, `mix_plan`, `play`, `preload`, `arm`, `next`, `stop`, ...). Library imports add tracks to the persistent Library only; use `add_to_queue` to build the Session Queue. Set `OPENDJ_NO_AUDIO=1` for checks without an audio output device.
 
 ## Run the UI
 

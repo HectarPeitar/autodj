@@ -3,41 +3,53 @@
 use std::sync::OnceLock;
 
 use autodj_protocol::{
-    ImportProgress, Message, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
+    ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, PreloadLock,
+    SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
 };
 
 use crate::model::{ConnectionState, State, empty_snapshot};
 
 const PROTOCOL_FIXTURE: &str = include_str!("../../../fixtures/protocol/ui_brain.jsonl");
 
-fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot) {
-    static SNAPSHOTS: OnceLock<(SessionSnapshot, SessionSnapshot)> = OnceLock::new();
+fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot, LibrarySnapshot) {
+    static SNAPSHOTS: OnceLock<(SessionSnapshot, SessionSnapshot, LibrarySnapshot)> =
+        OnceLock::new();
     SNAPSHOTS.get_or_init(|| {
-        let snapshots = PROTOCOL_FIXTURE
+        let mut sessions = Vec::new();
+        let mut library = None;
+        for line in PROTOCOL_FIXTURE
             .lines()
             .filter(|line| !line.trim().is_empty())
-            .filter_map(|line| {
-                let message = Message::from_json_line(line).expect("valid protocol fixture line");
-                match message {
-                    Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => Some(
+        {
+            let message = Message::from_json_line(line).expect("valid protocol fixture line");
+            match message {
+                Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                    sessions.push(
                         serde_json::from_value::<SessionSnapshot>(event.data)
                             .expect("valid Session snapshot fixture"),
-                    ),
-                    _ => None,
+                    );
                 }
-            })
-            .collect::<Vec<_>>();
-        let idle = snapshots
+                Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
+                    library = Some(
+                        serde_json::from_value::<LibrarySnapshot>(event.data)
+                            .expect("valid Library snapshot fixture"),
+                    );
+                }
+                _ => {}
+            }
+        }
+        let idle = sessions
             .iter()
             .find(|snapshot| snapshot.pool.is_empty() && snapshot.queue.is_empty())
             .cloned()
             .expect("idle Session snapshot fixture");
-        let active = snapshots
+        let active = sessions
             .iter()
             .find(|snapshot| !snapshot.queue.is_empty())
             .cloned()
             .expect("active Session snapshot fixture");
-        (idle, active)
+        let library = library.expect("Library snapshot fixture");
+        (idle, active, library)
     })
 }
 
@@ -47,6 +59,10 @@ pub fn idle_snapshot() -> SessionSnapshot {
 
 pub fn active_snapshot() -> SessionSnapshot {
     protocol_snapshots().1.clone()
+}
+
+pub fn library_snapshot() -> LibrarySnapshot {
+    protocol_snapshots().2.clone()
 }
 
 pub const SCENES: &[(&str, fn(&mut State))] = &[
@@ -60,6 +76,7 @@ fn scene_idle(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
     state.snapshot = idle_snapshot();
+    state.library = library_snapshot();
     state.shutdown();
 }
 
@@ -81,6 +98,7 @@ fn scene_analysing(state: &mut State) {
         total_paths: 3,
     });
     state.snapshot = snapshot;
+    state.library = library_snapshot();
     state.shutdown();
 }
 
@@ -88,6 +106,7 @@ fn scene_playing(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
     state.snapshot = active_snapshot();
+    state.library = library_snapshot();
     state.shutdown();
 }
 

@@ -41,17 +41,26 @@ impl<F: FnMut(f64)> Progress<F> {
 
 /// Decodes and analyses one Library track like openDJ's `loader::analyse_file`
 /// (without a stale cache), reporting progress from 0 to 1.
-pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedTrack, String> {
+pub fn analyse_track(
+    track: &Track,
+    fresh: bool,
+    report: impl FnMut(f64),
+) -> Result<AnalysedTrack, String> {
     let Source::File(path) = &track.source else {
         return Err("not a file".into());
     };
     let mut progress = Progress { report, last: -1.0 };
     progress.set(0.0);
 
+    let mut base = track.clone();
+    if fresh && base.info.grid_analysed && !base.info.grid_locked {
+        base.info.fixed_grid = false;
+        base.grid = BeatGrid::default();
+    }
     let hint = TempoHint {
-        bpm: (track.bpm > 0.0 && !track.info.grid_analysed).then_some(track.bpm),
-        genre: track.genre.clone(),
-        mode: track.info.grid_mode(),
+        bpm: (base.bpm > 0.0 && !base.info.grid_analysed && !fresh).then_some(base.bpm),
+        genre: base.genre.clone(),
+        mode: base.info.grid_mode(),
     };
     let decoder = Decoder::open(path)?;
     let mut analyser: Option<Analyser> = None;
@@ -93,8 +102,10 @@ pub fn analyse_track(track: &Track, report: impl FnMut(f64)) -> Result<AnalysedT
     // Hand the post-processing (Beat This!, key changes, phrases, grid/key
     // markers) to openDJ's loader so the Engine's features stay comparable
     // to openDJ's own analysis of the same file.
-    let imported_phrases = phrases::imported(track);
-    let mut updated = loader::analyse_file(track, false)?;
+    let imported_phrases = phrases::imported(&base);
+    // Fresh analysis has already replaced openDJ's cache above, so loader reads
+    // that result instead of decoding the file a second time.
+    let mut updated = loader::analyse_file(&base, false)?;
     updated.waveform = Arc::new(analysis.waveform.clone());
     progress.set(0.95);
 
@@ -229,9 +240,11 @@ fn features_from(track: &Track, analysis: &Analysis) -> TrackFeatures {
     };
     TrackFeatures {
         track_id: track.id,
+        title: crate::library::metadata_identity(&track.title),
         bpm: track.bpm,
         key: track.key.clone(),
         artist: artist_identity(&track.artist),
+        album: crate::library::metadata_identity(&track.album),
         energy_rating,
         energy_score,
         energy_curve,

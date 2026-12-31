@@ -626,9 +626,11 @@ mod tests {
     fn next_features(track_id: usize, duration: f64, phrases: &[(f64, &str)]) -> TrackFeatures {
         TrackFeatures {
             track_id,
+            title: None,
             bpm: 120.0,
             key: "8A".into(),
             artist: None,
+            album: None,
             energy_rating: None,
             energy_score: None,
             energy_curve: Vec::new(),

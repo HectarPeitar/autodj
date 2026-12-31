@@ -13,6 +13,7 @@ fn sample_messages_round_trip_through_json_lines() {
         "response_error.jsonl",
         "event.jsonl",
         "analysis.jsonl",
+        "library.jsonl",
         "playback.jsonl",
         "mix_plan.jsonl",
         "transition.jsonl",

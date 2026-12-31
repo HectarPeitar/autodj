@@ -19,6 +19,7 @@ test "shared protocol fixtures decode and re-encode identically" {
             "response_error.jsonl",
             "event.jsonl",
             "analysis.jsonl",
+            "library.jsonl",
             "playback.jsonl",
             "mix_plan.jsonl",
             "transition.jsonl",
@@ -47,13 +48,14 @@ test "ui_brain fixtures decode to every typed intent" {
             match message {
                 .Request { method, params, .. } => {
                     methods.push(method.clone())
-                    if method == OPEN_POOL_METHOD {
-                        let request = params_of<OpenPoolRequest>(params)?
+                    if method == IMPORT_LIBRARY_METHOD {
+                        let request = params_of<ImportLibraryRequest>(params)?
                         assert request.paths.len() == 3u64
                         assert request.paths[0u64] == "/music/set"
-                    } else if method == ADD_TO_POOL_METHOD {
-                        let request = params_of<AddToPoolRequest>(params)?
-                        assert request.track_id == 1000002u64
+                    } else if method == REANALYSE_TRACKS_METHOD {
+                        let request = params_of<ReanalyseTracksRequest>(params)?
+                        assert request.track_ids.len() == 1u64
+                        assert request.track_ids[0u64] == 1000002u64
                     } else if method == ADD_TO_QUEUE_METHOD {
                         let request = params_of<AddToQueueRequest>(params)?
                         assert request.track_id == 1000002u64 && request.position == 1u64
@@ -90,8 +92,8 @@ test "ui_brain fixtures decode to every typed intent" {
             }
         }
         for method in [
-            OPEN_POOL_METHOD,
-            ADD_TO_POOL_METHOD,
+            IMPORT_LIBRARY_METHOD,
+            REANALYSE_TRACKS_METHOD,
             ADD_TO_QUEUE_METHOD,
             MOVE_QUEUE_ENTRY_METHOD,
             REMOVE_QUEUE_ENTRY_METHOD,
@@ -153,8 +155,8 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.track_features[1u64].track_id == 1000001u64
         assert active.track_features[1u64].artist is .None
         assert active.track_features[1u64].beat_grid.start == .Some(0.0)
-        assert std.json.encode(active.track_features[0u64]) == r#"{"track_id":1000000,"bpm":120.0,"key":"8B","artist":"artist-a","energy_rating":6,"energy_score":0.55,"energy_curve":[4,5,6,6,5],"duration":40.0,"sound_start":0.5,"sound_end":39.5,"beat_grid":{"markers":[{"seconds":0.5,"bpm":120.0}],"beats_per_bar":4.0},"phrases":[{"start":0.5,"end":16.5,"kind":"Intro","energy":3}],"markers":[{"kind":"phrase","seconds":0.5,"end":16.5,"name":"Intro","color":null,"detected":true}],"mix_in":0.5,"mix_points":[{"name":"Intro","seconds":0.5}]}"#
-        assert std.json.encode(active.track_features[1u64]).contains("\"key\":\"9A\",\"artist\":null,\"energy_rating\":7")
+        assert std.json.encode(active.track_features[0u64]) == r#"{"track_id":1000000,"title":null,"bpm":120.0,"key":"8B","artist":"artist-a","album":null,"energy_rating":6,"energy_score":0.55,"energy_curve":[4,5,6,6,5],"duration":40.0,"sound_start":0.5,"sound_end":39.5,"beat_grid":{"markers":[{"seconds":0.5,"bpm":120.0}],"beats_per_bar":4.0},"phrases":[{"start":0.5,"end":16.5,"kind":"Intro","energy":3}],"markers":[{"kind":"phrase","seconds":0.5,"end":16.5,"name":"Intro","color":null,"detected":true}],"mix_in":0.5,"mix_points":[{"name":"Intro","seconds":0.5}]}"#
+        assert std.json.encode(active.track_features[1u64]).contains("\"key\":\"9A\",\"artist\":null,\"album\":null,\"energy_rating\":7")
         assert active.current_track_id == .Some(1000000u64)
         assert active.next_track_id == .Some(1000001u64)
         assert active.playback_state == TransportState.Playing
@@ -292,4 +294,59 @@ test "handshake compatibility matches the Rust rules" {
     assert mismatch_error.contains("protocol version mismatch")
     assert mismatch_error.contains("autodj-brain 9.9.9")
     assert mismatch_error.contains("2") && mismatch_error.contains("1")
+}
+
+test "library fixtures decode to typed Library snapshots and statuses" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("library.jsonl")?
+        let messages: Vec<Message> = []
+        for line in lines {
+            messages.push(Message.from_json_line(line)?)
+        }
+        assert messages.len() == 4u64
+        match messages[1u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<LibraryListResponse>(value)?
+                    assert response.tracks.len() == 4u64
+                    assert response.tracks[0u64].title == "Title 1000000"
+                    assert response.tracks[0u64].analysis_status == AnalysisStatus.Analysed
+                    assert response.tracks[1u64].analysis_status == AnalysisStatus.Failed { message: "could not decode audio" }
+                    assert response.tracks[2u64].analysis_status == AnalysisStatus.Analysing { progress: 0.75 }
+                    assert response.tracks[3u64].analysis_status == AnalysisStatus.Unanalysed
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[2u64] {
+            .Request { method, params, .. } => {
+                assert method == REANALYSE_METHOD
+                let request = params_of<ReanalyseRequest>(params)?
+                assert request.track_ids == [1000002u64]
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "ui library snapshot fixture decodes track metadata and statuses" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("ui_brain.jsonl")?
+        let snapshots: Vec<LibrarySnapshot> = []
+        for line in lines {
+            let message = Message.from_json_line(line)?
+            match message {
+                .Event { event, data } => if event == LIBRARY_SNAPSHOT_EVENT {
+                    let snapshot: LibrarySnapshot = std.json.decode<LibrarySnapshot>(std.json.encode(data))?
+                    snapshots.push(move snapshot)
+                },
+                _ => (),
+            }
+        }
+        assert snapshots.len() == 1u64
+        assert snapshots[0u64].tracks.len() == 5u64
+        assert snapshots[0u64].tracks[0u64].title == "Title 1000000"
+        assert snapshots[0u64].tracks[4u64].analysis_status == AnalysisStatus.Unanalysed
+    }
 }

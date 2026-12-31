@@ -10,6 +10,7 @@ pub struct Session {
     pub queue: Vec<u64>,
     pub pins: Vec<u64>,
     pub track_features: Vec<protocol.TrackFeatures>,
+    pub library_tracks: Vec<protocol.LibraryTrack>,
     pub import_progress: Option<protocol.ImportProgress>,
     pub analysis_progress: Vec<protocol.AnalysisProgress>,
     pub warnings: Vec<protocol.Diagnostic>,
@@ -82,6 +83,7 @@ pub fn Session.new() -> Session {
         queue: [],
         pins: [],
         track_features: [],
+        library_tracks: [],
         import_progress: .None,
         analysis_progress: [],
         warnings: [],
@@ -130,6 +132,123 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         warnings: s.warnings.clone(),
         errors: s.errors.clone(),
         log_directory: s.log_directory.clone(),
+    }
+}
+
+pub fn Session.library_snapshot(s: Session) -> protocol.LibrarySnapshot {
+    protocol.LibrarySnapshot { tracks: s.library_tracks.clone() }
+}
+
+pub fn Session.set_library_tracks(mut s: Session, move tracks: Vec<protocol.LibraryTrack>) -> () {
+    s.library_tracks = move tracks
+}
+
+pub fn Session.has_library_track(s: Session, track_id: u64) -> bool {
+    (s.library_tracks.find_index { item => item.track_id == track_id }).is_some()
+}
+
+pub fn Session.is_session_track(s: Session, track_id: u64) -> bool {
+    if (s.pool.find_index { item => item == track_id }).is_some() {
+        return true
+    }
+    if (s.queue.find_index { item => item == track_id }).is_some() {
+        return true
+    }
+    if s.current_track_id == .Some(track_id) || s.next_track_id == .Some(track_id) {
+        return true
+    }
+    if (s.track_features.find_index { item => item.track_id == track_id }).is_some() {
+        return true
+    }
+    (s.pending_queue_inserts.find_index { item => item.track_id == track_id }).is_some()
+}
+
+pub fn Session.unanalysed_library_ids(s: Session) -> Vec<u64> {
+    let ids = std.Vec.new<u64>()
+    for track in s.library_tracks {
+        match track.analysis_status {
+            .Unanalysed => ids.push(track.track_id),
+            _ => (),
+        }
+    }
+    ids
+}
+
+pub fn Session.update_library_progress(
+    mut s: Session,
+    progress: protocol.AnalysisProgress,
+) -> bool {
+    let index = s.library_tracks.find_index { item => item.track_id == progress.track_id }
+    match index {
+        .Some(i) => {
+            let track = s.library_tracks[i].clone()
+            s.library_tracks[i] = protocol.LibraryTrack {
+                analysis_status: protocol.AnalysisStatus.Analysing { progress: progress.progress },
+                ..track
+            }
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn Session.update_library_features(
+    mut s: Session,
+    features: protocol.TrackFeatures,
+) -> bool {
+    let track_id = features.track_id
+    let index = s.library_tracks.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => {
+            let existing = s.library_tracks[i].clone()
+            let title = match protocol.normalize_artist(features.title) {
+                .Some(value) => value,
+                .None => existing.title.clone(),
+            }
+            let artist: Option<str> = match protocol.normalize_artist(features.artist) {
+                .Some(value) => .Some(value),
+                .None => existing.artist.clone(),
+            }
+            let album: Option<str> = match protocol.normalize_artist(features.album) {
+                .Some(value) => .Some(value),
+                .None => existing.album.clone(),
+            }
+            s.library_tracks[i] = protocol.LibraryTrack {
+                track_id: existing.track_id,
+                title: title,
+                artist: artist,
+                album: album,
+                duration: features.duration,
+                bpm: features.bpm,
+                key: features.key.clone(),
+                energy_rating: features.energy_rating,
+                analysis_status: protocol.AnalysisStatus.Analysed,
+            }
+            s.clear_analysis_progress(track_id)
+            s.clear_track_warning("missing_analysis", track_id)
+            s.clear_track_warning("analysis_failed", track_id)
+            true
+        },
+        .None => false,
+    }
+}
+
+pub fn Session.fail_library_analysis(
+    mut s: Session,
+    failure: protocol.AnalysisFailure,
+) -> bool {
+    let index = s.library_tracks.find_index { item => item.track_id == failure.track_id }
+    match index {
+        .Some(i) => {
+            let existing = s.library_tracks[i].clone()
+            s.library_tracks[i] = protocol.LibraryTrack {
+                analysis_status: protocol.AnalysisStatus.Failed { message: failure.message.clone() },
+                ..existing
+            }
+            s.clear_analysis_progress(failure.track_id)
+            true
+        },
+        .None => false,
     }
 }
 
@@ -426,7 +545,9 @@ fn Session.ensure_pooled(mut s: Session, track_id: u64) -> () {
 fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures) -> () {
     let track_id = features.track_id
     let stored = protocol.TrackFeatures {
+        title: protocol.normalize_artist(features.title),
         artist: protocol.normalize_artist(features.artist),
+        album: protocol.normalize_artist(features.album),
         ..features
     }
     let index = s.track_features.find_index { item => item.track_id == track_id }
@@ -602,6 +723,7 @@ pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeat
     let track_id = features.track_id
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
+    s.clear_track_warning("analysis_failed", track_id)
     s.store_features(move features)
     s.ensure_pooled(track_id)
     s.place_pending_insert(track_id)

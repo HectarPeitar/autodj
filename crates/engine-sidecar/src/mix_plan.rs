@@ -119,9 +119,11 @@ mod tests {
     ) -> TrackFeatures {
         TrackFeatures {
             track_id: id,
+            title: None,
             bpm: 120.0,
             key: "8A".into(),
             artist: None,
+            album: None,
             energy_rating: None,
             energy_score: None,
             energy_curve: Vec::new(),

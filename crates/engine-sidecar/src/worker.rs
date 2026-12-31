@@ -10,7 +10,7 @@ use autodj_engine_sidecar::pipeline;
 
 pub enum WorkerTask {
     Import { request_id: u64, paths: Vec<String> },
-    Analyse { track: Box<Track> },
+    Analyse { track: Box<Track>, fresh: bool },
 }
 
 pub enum WorkerEvent {
@@ -73,9 +73,9 @@ fn run(tasks: Receiver<WorkerTask>, events: Sender<WorkerEvent>) {
                     break;
                 }
             }
-            WorkerTask::Analyse { track } => {
+            WorkerTask::Analyse { track, fresh } => {
                 let track_id = track.id;
-                let result = pipeline::analyse_track(&track, |progress| {
+                let result = pipeline::analyse_track(&track, fresh, |progress| {
                     let _ = events.send(WorkerEvent::Progress { track_id, progress });
                 });
                 let sent = match result {

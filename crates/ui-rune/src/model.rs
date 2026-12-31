@@ -1,10 +1,15 @@
-//! UI-owned state: the latest Session snapshot, the Brain link, and failure status.
+//! UI-owned state: the latest Session and Library snapshots, the Brain link,
+//! local search/sort controls and failure status.
 
 use std::path::PathBuf;
 use std::thread;
 
-use autodj_protocol::{OrderMode, PreloadLock, SessionSnapshot, TransportState};
-use rune::AppHandle;
+use autodj_protocol::{
+    AnalysisStatus, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
+    OrderMode, PreloadLock, REANALYSE_TRACKS_METHOD, ReanalyseTracksRequest, SessionSnapshot,
+    TransportState,
+};
+use rune::{AppHandle, FileDialogOptions, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
 
@@ -25,9 +30,52 @@ impl ConnectionState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibrarySortColumn {
+    Title,
+    Artist,
+    Duration,
+    Bpm,
+    Key,
+    Energy,
+    Status,
+}
+
+impl LibrarySortColumn {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Artist => "artist",
+            Self::Duration => "length",
+            Self::Bpm => "bpm",
+            Self::Key => "key",
+            Self::Energy => "energy",
+            Self::Status => "status",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Artist => "Artist",
+            Self::Duration => "Length",
+            Self::Bpm => "BPM",
+            Self::Key => "Key",
+            Self::Energy => "Energy",
+            Self::Status => "Status",
+        }
+    }
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
+    pub library: LibrarySnapshot,
+    pub(crate) search: TextEdit,
+    pub(crate) sort_column: LibrarySortColumn,
+    pub(crate) sort_ascending: bool,
+    pub(crate) action_error: Option<String>,
+    pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
     pub(crate) brain_path: Option<PathBuf>,
@@ -39,6 +87,12 @@ impl Default for State {
         Self {
             connection: ConnectionState::Connecting,
             snapshot: empty_snapshot(),
+            library: LibrarySnapshot::default(),
+            search: TextEdit::new(""),
+            sort_column: LibrarySortColumn::Title,
+            sort_ascending: true,
+            action_error: None,
+            next_request_id: 1,
             link: None,
             fixture: false,
             brain_path: None,
@@ -50,6 +104,130 @@ impl Default for State {
 impl State {
     pub fn is_fixture(&self) -> bool {
         self.fixture
+    }
+
+    #[allow(dead_code)] // Used by headless tests and kept as the UI search entry point.
+    pub fn set_search(&mut self, query: &str) {
+        self.search = TextEdit::new(query);
+    }
+
+    pub fn toggle_sort(&mut self, column: LibrarySortColumn) {
+        if self.sort_column == column {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_column = column;
+            self.sort_ascending = true;
+        }
+    }
+
+    /// Library tracks after the title/artist search filter, in header sort order.
+    pub fn visible_library_tracks(&self) -> Vec<&LibraryTrack> {
+        let query = self.search.text.trim().to_lowercase();
+        let mut tracks: Vec<&LibraryTrack> = self
+            .library
+            .tracks
+            .iter()
+            .filter(|track| {
+                query.is_empty()
+                    || track.title.to_lowercase().contains(&query)
+                    || track
+                        .artist
+                        .as_deref()
+                        .is_some_and(|artist| artist.to_lowercase().contains(&query))
+            })
+            .collect();
+        let ascending = self.sort_ascending;
+        tracks.sort_by(|a, b| {
+            let ordering = match self.sort_column {
+                LibrarySortColumn::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                LibrarySortColumn::Artist => a
+                    .artist
+                    .as_deref()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(&b.artist.as_deref().unwrap_or("").to_lowercase()),
+                LibrarySortColumn::Duration => a.duration.total_cmp(&b.duration),
+                LibrarySortColumn::Bpm => a.bpm.total_cmp(&b.bpm),
+                LibrarySortColumn::Key => a.key.cmp(&b.key),
+                LibrarySortColumn::Energy => {
+                    energy_rank(a.energy_rating).cmp(&energy_rank(b.energy_rating))
+                }
+                LibrarySortColumn::Status => {
+                    status_rank(&a.analysis_status).cmp(&status_rank(&b.analysis_status))
+                }
+            };
+            if ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        });
+        tracks
+    }
+
+    pub(crate) fn send_intent(&mut self, method: &str, params: serde_json::Value) {
+        if self.fixture {
+            return;
+        }
+        let Some(link) = self.link.as_mut() else {
+            return;
+        };
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        if let Err(error) = link.send_request(id, method, params) {
+            self.action_error = Some(error);
+        }
+    }
+
+    pub fn import_paths(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let paths: Vec<String> = paths
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let params = serde_json::to_value(ImportLibraryRequest { paths })
+            .expect("import_library params serialize");
+        self.send_intent(IMPORT_LIBRARY_METHOD, params);
+    }
+
+    pub(crate) fn pick_import_files(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Add files".into(),
+            ..Default::default()
+        }
+        .filter(
+            "Audio and playlists",
+            &[
+                "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "m3u", "m3u8",
+            ],
+        );
+        tx.open_files(options, |state: &mut State, result, _| match result {
+            Ok(Some(paths)) => state.import_paths(paths),
+            Ok(None) => {}
+            Err(error) => state.action_error = Some(format!("File dialog unavailable: {error}")),
+        });
+    }
+
+    pub(crate) fn pick_import_folder(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: "Add folder".into(),
+            ..Default::default()
+        };
+        tx.open_folder(options, |state: &mut State, result, _| match result {
+            Ok(Some(path)) => state.import_paths(vec![path]),
+            Ok(None) => {}
+            Err(error) => state.action_error = Some(format!("Folder dialog unavailable: {error}")),
+        });
+    }
+
+    pub fn request_reanalyse(&mut self, track_id: usize) {
+        let params = serde_json::to_value(ReanalyseTracksRequest {
+            track_ids: vec![track_id],
+        })
+        .expect("reanalyse_tracks params serialize");
+        self.send_intent(REANALYSE_TRACKS_METHOD, params);
     }
 
     /// Starts the Brain link on a background thread and routes its events into `handle`.
@@ -135,6 +313,24 @@ impl State {
                 }
                 true
             }
+            BrainEvent::LibrarySnapshot(library) => {
+                if matches!(self.connection, ConnectionState::Failed { .. }) {
+                    return false;
+                }
+                self.library = library;
+                if !matches!(self.connection, ConnectionState::Connected) {
+                    self.connection = ConnectionState::Connected;
+                }
+                true
+            }
+            BrainEvent::Response(Ok(_)) => {
+                self.action_error = None;
+                false
+            }
+            BrainEvent::Response(Err(error)) => {
+                self.action_error = Some(format!("{}: {}", error.code, error.message));
+                true
+            }
             BrainEvent::Failed { code, message } => {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
@@ -164,6 +360,19 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+fn energy_rank(rating: Option<u8>) -> i16 {
+    rating.map_or(-1, i16::from)
+}
+
+fn status_rank(status: &AnalysisStatus) -> u8 {
+    match status {
+        AnalysisStatus::Unanalysed => 0,
+        AnalysisStatus::Analysing { .. } => 1,
+        AnalysisStatus::Analysed => 2,
+        AnalysisStatus::Failed { .. } => 3,
     }
 }
 

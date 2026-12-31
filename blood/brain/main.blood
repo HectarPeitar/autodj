@@ -6,7 +6,9 @@ const TICK_NS: u64 = 10_000_000u64
 @derive(std.Eq, std.Show, std.Copy)
 enum PendingKind {
     Import,
+    LibraryList,
     Analyse,
+    Reanalyse,
     StartMixPlan,
     StartPlay,
     StartArm,
@@ -17,7 +19,6 @@ enum PendingKind {
     Resume,
     Stop,
     Disarm,
-    AddToPool { track_id: u64 },
     AddToQueue { track_id: u64, position: u64 },
 }
 
@@ -117,6 +118,21 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
 
     let pending: Vec<PendingRequest> = []
     let next_engine_id = 1u64
+    let library_id = next_engine_id
+    next_engine_id += 1u64
+    let library_request = protocol.Message.Request {
+        id: library_id,
+        method: protocol.LIBRARY_LIST_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, library_request) {
+        pending.push(PendingRequest {
+            engine_id: library_id,
+            ui_id: .None,
+            kind: .LibraryList,
+            total_paths: 0u64,
+        })
+    }
     let running = true
     let exit_code = 0u8
     let shutdown_reason = "session_ended"
@@ -275,8 +291,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                         match move message {
                             .Request { id, method, params } => {
                                 logs.intent(id, method, params)
-                                if method == protocol.OPEN_POOL_METHOD {
-                                    match decode_ui_params<protocol.OpenPoolRequest>(params) {
+                                if method == protocol.IMPORT_LIBRARY_METHOD {
+                                    match decode_ui_params<protocol.ImportLibraryRequest>(params) {
                                         .Some(request) => {
                                             let import_pending = pending.find_index { pending_request => pending_request.kind == PendingKind.Import }
                                             if import_pending is .Some(_) {
@@ -285,7 +301,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                                     ok: .Unchanged,
                                                     error: .Some(protocol.ResponseError {
                                                         code: "busy",
-                                                        message: "a Pool import is already in flight",
+                                                        message: "a Library import is already in flight",
                                                     }),
                                                 }
                                                 if !send_ui_reply(mut logs, error) {
@@ -329,7 +345,45 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             }
                                         },
                                         .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid open_pool params") {
+                                            if !reply_error(mut logs, id, "invalid_request", "invalid import_library params") {
+                                                exit_code = 0u8
+                                                running = false
+                                            }
+                                        },
+                                    }
+                                } else if method == protocol.REANALYSE_TRACKS_METHOD {
+                                    match decode_ui_params<protocol.ReanalyseTracksRequest>(params) {
+                                        .Some(request) => {
+                                            match encode_params(protocol.ReanalyseRequest { track_ids: request.track_ids }) {
+                                                .Some(params) => {
+                                                    let engine_id = next_engine_id
+                                                    next_engine_id += 1u64
+                                                    let engine_request = protocol.Message.Request {
+                                                        id: engine_id,
+                                                        method: protocol.REANALYSE_METHOD,
+                                                        params: params,
+                                                    }
+                                                    if send_engine(mut logs, mut engine, engine_request) {
+                                                        pending.push(PendingRequest {
+                                                            engine_id: engine_id,
+                                                            ui_id: .Some(id),
+                                                            kind: .Reanalyse,
+                                                            total_paths: 0u64,
+                                                        })
+                                                    } else {
+                                                        exit_code = 0u8
+                                                        running = false
+                                                    }
+                                                },
+                                                .None => {
+                                                    log("failed to encode reanalyse request params")
+                                                    exit_code = 1u8
+                                                    running = false
+                                                },
+                                            }
+                                        },
+                                        .None => {
+                                            if !reply_error(mut logs, id, "invalid_request", "invalid reanalyse_tracks params") {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -363,36 +417,6 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                         },
                                         .None => {
                                             if !reply_error(mut logs, id, "invalid_request", "invalid set_order_mode params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
-                                } else if method == protocol.ADD_TO_POOL_METHOD {
-                                    match decode_ui_params<protocol.AddToPoolRequest>(params) {
-                                        .Some(request) => {
-                                            let track_id = request.track_id
-                                            let cached = (session.track_features.find_index { item => item.track_id == track_id }).is_some()
-                                            if cached {
-                                                let before_lock = session.preload_lock
-                                                let added = session.try_add_to_pool(track_id)
-                                                if added {
-                                                    log_ordering(mut logs, session, "add_to_pool")
-                                                    log_next_track(mut logs, session, "add_to_pool", .None)
-                                                    log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_pool", session.playback_position)
-                                                }
-                                                if !reply_ok_and_snapshot(mut logs, id, session) {
-                                                    exit_code = 0u8
-                                                    running = false
-                                                }
-                                            } else {
-                                                let kind = PendingKind.AddToPool { track_id: track_id }
-                                                let outcome = request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
-                                                apply_outcome(outcome, mut exit_code, mut running)
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid add_to_pool params") {
                                                 exit_code = 0u8
                                                 running = false
                                             }
@@ -746,7 +770,7 @@ fn handle_engine_response(
                                     }
                                 },
                                 .None => {
-                                    log("failed to encode open_pool response payload")
+                                    log("failed to encode import_library response payload")
                                     return .ExitError
                                 },
                             }
@@ -754,15 +778,50 @@ fn handle_engine_response(
                         if !send_snapshot(mut logs, session) {
                             return .ExitOk
                         }
-                        let track_ids = std.Vec.new<u64>()
-                        for track in import_response.tracks {
-                            let cached = session.track_features.find_index { item => item.track_id == track.track_id }
-                            if cached is .None {
-                                track_ids.push(track.track_id)
-                            }
+                        let engine_id = next_engine_id
+                        next_engine_id += 1u64
+                        let library_request = protocol.Message.Request {
+                            id: engine_id,
+                            method: protocol.LIBRARY_LIST_METHOD,
+                            params: std.json.object().finish(),
                         }
-                        if track_ids.len() > 0u64 {
-                            match encode_params(protocol.AnalyseRequest { track_ids: track_ids }) {
+                        if send_engine(mut logs, mut engine, library_request) {
+                            pending.push(PendingRequest {
+                                engine_id: engine_id,
+                                ui_id: .None,
+                                kind: .LibraryList,
+                                total_paths: 0u64,
+                            })
+                            .Continue
+                        } else {
+                            .ExitOk
+                        }
+                    },
+                    .None => malformed_payload(mut logs, line, "import response payload"),
+                }
+            }
+        },
+        .LibraryList => {
+            if error is .Some(err) {
+                session.record_error(err.code, err.message)
+                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+            } else {
+                let decoded: Option<protocol.LibraryListResponse> = decode_success_payload(move ok)
+                match move decoded {
+                    .Some(response) => {
+                        session.set_library_tracks(response.tracks)
+                        let unanalysed = session.unanalysed_library_ids()
+                        for track_id in unanalysed {
+                            let _ = session.update_library_progress(protocol.AnalysisProgress {
+                                track_id: track_id,
+                                progress: 0.0,
+                            })
+                        }
+                        if !send_library_snapshot(mut logs, session) {
+                            return .ExitOk
+                        }
+                        if unanalysed.len() > 0u64 {
+                            match encode_params(protocol.AnalyseRequest { track_ids: unanalysed }) {
                                 .Some(params) => {
                                     let engine_id = next_engine_id
                                     next_engine_id += 1u64
@@ -792,7 +851,7 @@ fn handle_engine_response(
                             .Continue
                         }
                     },
-                    .None => malformed_payload(mut logs, line, "import response payload"),
+                    .None => malformed_payload(mut logs, line, "library_list response payload"),
                 }
             }
         },
@@ -802,6 +861,41 @@ fn handle_engine_response(
                 if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
             } else {
                 .Continue
+            }
+        },
+        .Reanalyse => {
+            if error is .Some(err) {
+                session.record_error(err.code, err.message)
+                if request.ui_id is .Some(ui_id) {
+                    if !reply_error(mut logs, ui_id, err.code, err.message) {
+                        return .ExitOk
+                    }
+                }
+                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+            } else {
+                let decoded: Option<protocol.AnalyseResponse> = decode_success_payload(move ok)
+                match move decoded {
+                    .Some(response) => {
+                        for track_id in response.queued {
+                            let _ = session.update_library_progress(protocol.AnalysisProgress {
+                                track_id: track_id,
+                                progress: 0.0,
+                            })
+                        }
+                        let sent = match request.ui_id {
+                            .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                            .None => send_snapshot(mut logs, session),
+                        }
+                        if !sent {
+                            .ExitOk
+                        } else if send_library_snapshot(mut logs, session) {
+                            .Continue
+                        } else {
+                            .ExitOk
+                        }
+                    },
+                    .None => malformed_payload(mut logs, line, "reanalyse response payload"),
+                }
             }
         },
         .StartMixPlan => {
@@ -1010,46 +1104,6 @@ fn handle_engine_response(
                 .Continue
             }
         },
-        .AddToPool { track_id } => {
-            if error is .Some(err) {
-                handle_features_error(
-                    mut logs,
-                    mut engine,
-                    mut session,
-                    mut pending,
-                    mut next_engine_id,
-                    request,
-                    track_id,
-                    err,
-                    .None,
-                )
-            } else {
-                let decoded: Option<protocol.TrackFeatures> = decode_success_payload(move ok)
-                match move decoded {
-                    .Some(features) => {
-                        let before_next = session.next_track_id
-                        let before_lock = session.preload_lock
-                        let rejection = session.finish_analysis(move features)
-                        log_ordering(mut logs, session, "add_to_pool")
-                        log_next_track(mut logs, session, "add_to_pool", .None)
-                        log_lock_change(mut logs, before_lock, session.preload_lock, "add_to_pool", session.playback_position)
-                        if rejection is .Some(refused) {
-                            logs.warning(refused.code, refused.message, session.preload_lock.track_id)
-                        }
-                        let next_changed = before_next != session.next_track_id
-                        let sent = match request.ui_id {
-                            .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
-                            .None => send_snapshot(mut logs, session),
-                        }
-                        if !sent {
-                            return .ExitOk
-                        }
-                        sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, next_changed)
-                    },
-                    .None => malformed_payload(mut logs, line, "track_features response payload"),
-                }
-            }
-        },
         .AddToQueue { track_id, position } => {
             if error is .Some(err) {
                 handle_features_error(
@@ -1179,8 +1233,21 @@ fn handle_engine_event(
         let decoded: Option<protocol.AnalysisProgress> = decode_ui_params<protocol.AnalysisProgress>(data)
         match move decoded {
             .Some(progress) => {
-                session.record_analysis_progress(progress)
-                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+                let track_id = progress.track_id
+                let in_library = session.has_library_track(track_id)
+                let session_track = session.is_session_track(track_id)
+                let session_changed = session_track || !in_library
+                if session_changed {
+                    session.record_analysis_progress(progress)
+                }
+                let library_changed = session.update_library_progress(progress)
+                if session_changed {
+                    if !send_snapshot(mut logs, session) { return .ExitOk }
+                }
+                if library_changed {
+                    if !send_library_snapshot(mut logs, session) { return .ExitOk }
+                }
+                .Continue
             },
             .None => malformed_payload(mut logs, line, "analysis_progress event"),
         }
@@ -1188,18 +1255,37 @@ fn handle_engine_event(
         let decoded: Option<protocol.TrackFeatures> = decode_ui_params<protocol.TrackFeatures>(data)
         match move decoded {
             .Some(features) => {
+                let track_id = features.track_id
+                let in_library = session.has_library_track(track_id)
+                let session_track = session.is_session_track(track_id)
+                let library_changed = session.update_library_features(features)
                 let before_next = session.next_track_id
                 let before_lock = session.preload_lock
-                let rejection = session.finish_analysis(move features)
-                log_ordering(mut logs, session, "analysis_finished")
-                log_next_track(mut logs, session, "analysis_finished", .None)
-                log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_finished", session.playback_position)
-                if rejection is .Some(refused) {
-                    logs.warning(refused.code, refused.message, session.preload_lock.track_id)
+                let rejection: Option<QueueEditRejected> = if session_track || !in_library {
+                    session.finish_analysis(move features)
+                } else {
+                    .None
+                }
+                if session_track || !in_library {
+                    log_ordering(mut logs, session, "analysis_finished")
+                    log_next_track(mut logs, session, "analysis_finished", .None)
+                    log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_finished", session.playback_position)
+                    if rejection is .Some(refused) {
+                        logs.warning(refused.code, refused.message, session.preload_lock.track_id)
+                    }
                 }
                 let next_changed = before_next != session.next_track_id
-                if send_snapshot(mut logs, session) {
-                    sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, next_changed)
+                if library_changed {
+                    if !send_library_snapshot(mut logs, session) { return .ExitOk }
+                }
+                if session_track || !in_library {
+                    if send_snapshot(mut logs, session) {
+                        sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, next_changed)
+                    } else {
+                        .ExitOk
+                    }
+                } else if send_snapshot(mut logs, session) {
+                    .Continue
                 } else {
                     .ExitOk
                 }
@@ -1213,14 +1299,28 @@ fn handle_engine_event(
                 let failure_code = failure.code.clone()
                 let failure_message = failure.message.clone()
                 let failure_track = failure.track_id
+                let in_library = session.has_library_track(failure_track)
+                let session_track = session.is_session_track(failure_track)
                 logs.warning(failure_code, failure_message, .Some(failure_track))
+                let library_changed = if in_library {
+                    session.fail_library_analysis(failure)
+                } else {
+                    false
+                }
                 let before_next = session.next_track_id
                 let before_lock = session.preload_lock
-                session.fail_analysis(failure)
-                log_ordering(mut logs, session, "analysis_failed")
-                log_next_track(mut logs, session, "analysis_failed", .None)
-                log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_failed", session.playback_position)
+                if session_track || !in_library {
+                    session.fail_analysis(failure)
+                    log_ordering(mut logs, session, "analysis_failed")
+                    log_next_track(mut logs, session, "analysis_failed", .None)
+                    log_lock_change(mut logs, before_lock, session.preload_lock, "analysis_failed", session.playback_position)
+                } else {
+                    session.record_warning(failure_code, failure_message, .Some(failure_track))
+                }
                 let next_changed = before_next != session.next_track_id
+                if library_changed {
+                    if !send_library_snapshot(mut logs, session) { return .ExitOk }
+                }
                 if send_snapshot(mut logs, session) {
                     sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, next_changed)
                 } else {
@@ -2103,6 +2203,28 @@ fn send_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio
     }
     let event = protocol.Message.Event {
         event: protocol.SESSION_SNAPSHOT_EVENT,
+        data: value,
+    }
+    let sent = send_ui(event)
+    if !sent {
+        logs.ui_link_failure("write_failed", "failed to write to the UI link", .None)
+    }
+    sent
+}
+
+fn send_library_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let snapshot = Session.library_snapshot(s)
+    let encoded = std.json.encode(snapshot)
+    let value = try {
+        std.json.Value.parse(encoded)?
+    } catch {
+        std.json.Bad { .. } => {
+            log("failed to encode the Library snapshot")
+            return false
+        },
+    }
+    let event = protocol.Message.Event {
+        event: protocol.LIBRARY_SNAPSHOT_EVENT,
         data: value,
     }
     let sent = send_ui(event)

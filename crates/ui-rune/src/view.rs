@@ -1,14 +1,15 @@
 //! The dark openDJ-style shell rendered from the latest Session snapshot.
 
 use autodj_protocol::{
-    ArmMode, Diagnostic, MixPlanFallbackReason, PreloadLock, SessionSnapshot, TrackFeatures,
-    TransitionState, TransitionStatus, TransportState,
+    AnalysisStatus, ArmMode, Diagnostic, LibrarySnapshot, LibraryTrack, MixPlanFallbackReason,
+    PreloadLock, SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
 };
 use rune::{
-    Align, Color, Cx, El, FontWidth, GridTrack, ScrollSpec, TextCase, TextStyle, col, el, row, text,
+    Align, Color, Cx, El, FontWidth, GridTrack, ScrollSpec, TextCase, TextStyle, Tx, col, el, row,
+    text, text_input,
 };
 
-use crate::model::{ConnectionState, State};
+use crate::model::{ConnectionState, LibrarySortColumn, State};
 use crate::theme::Kit;
 
 const RAIL_WIDTH: f32 = 196.0;
@@ -29,7 +30,7 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(waveform_area(&k, &state.snapshot))
         .child(deck_cards(&k, &state.snapshot))
         .child(transport_row(&k, &state.snapshot))
-        .child(bottom_columns(&k, &state.snapshot))
+        .child(bottom_columns(&k, state))
 }
 
 fn top_bar(k: &Kit, state: &State) -> El {
@@ -568,7 +569,7 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .child(status)
 }
 
-fn bottom_columns(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn bottom_columns(k: &Kit, state: &State) -> El {
     let k = *k;
     el().key("bottom-columns")
         .w_full()
@@ -582,9 +583,9 @@ fn bottom_columns(k: &Kit, snapshot: &SessionSnapshot) -> El {
             GridTrack::fixed(340.0),
         ])
         .gaps(0.0, 8.0)
-        .child(library_rail(&k, snapshot))
-        .child(song_list(&k, snapshot))
-        .child(queue_panel(&k, snapshot))
+        .child(library_rail(&k, state))
+        .child(song_list(&k, state))
+        .child(queue_panel(&k, &state.snapshot))
 }
 
 fn panel(k: Kit) -> El {
@@ -597,12 +598,14 @@ fn panel(k: Kit) -> El {
         .border(1.0, k.border_soft)
 }
 
-fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn library_rail(k: &Kit, state: &State) -> El {
     let k = *k;
+    let snapshot = &state.snapshot;
+    let track_count = state.library.tracks.len();
     let all_tracks = row()
         .key("rail-all-tracks")
         .role("button")
-        .label("All tracks")
+        .label(format!("All tracks ({track_count})"))
         .h(28.0)
         .px(8.0)
         .gap(7.0)
@@ -613,18 +616,22 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .child(library_mark(k.accent))
         .child(text("All tracks").font(k.body()).color(k.text).grow(1.0))
         .child(
-            text(snapshot.track_features.len().to_string())
+            text(track_count.to_string())
                 .font(k.numeric_small())
                 .color(k.accent),
         );
 
     let imports = row().gap(5.0).children([
-        small_placeholder_button(k, "import-files", "+ Add files"),
-        small_placeholder_button(k, "import-folder", "+ Add folder"),
+        small_action_button(k, "import-files", "+ Add files", |s, tx| {
+            s.pick_import_files(tx)
+        }),
+        small_action_button(k, "import-folder", "+ Add folder", |s, tx| {
+            s.pick_import_folder(tx)
+        }),
     ]);
 
     let mut rail_children: Vec<El> = vec![all_tracks, imports];
-    for progress in progress_entries(snapshot) {
+    for progress in progress_entries(snapshot, &state.library) {
         rail_children.push(analysis_card(k, progress));
     }
     rail_children.push(row().w_full().px(2.0).pt(12.0).child(section(k, "Crates")));
@@ -652,7 +659,7 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
     );
     rail_children.push(el().grow(1.0).min_h(0.0));
 
-    let diagnostics = collect_diagnostics(snapshot);
+    let diagnostics = collect_diagnostics(snapshot, state);
     let warning_count = diagnostics
         .iter()
         .filter(|entry| entry.severity == Severity::Warning)
@@ -725,7 +732,7 @@ struct ProgressEntry {
     fraction: f32,
 }
 
-fn progress_entries(snapshot: &SessionSnapshot) -> Vec<ProgressEntry> {
+fn progress_entries(snapshot: &SessionSnapshot, library: &LibrarySnapshot) -> Vec<ProgressEntry> {
     let mut entries = Vec::new();
     if let Some(progress) = &snapshot.import_progress
         && progress.completed_paths < progress.total_paths
@@ -744,7 +751,26 @@ fn progress_entries(snapshot: &SessionSnapshot) -> Vec<ProgressEntry> {
             fraction,
         });
     }
-    if !snapshot.analysis_progress.is_empty() {
+    let analysing: Vec<f64> = library
+        .tracks
+        .iter()
+        .filter_map(|track| match &track.analysis_status {
+            AnalysisStatus::Analysing { progress } => Some(progress.clamp(0.0, 1.0)),
+            _ => None,
+        })
+        .collect();
+    if !analysing.is_empty() {
+        let count = analysing.len();
+        let average = analysing.iter().sum::<f64>() / count as f64;
+        entries.push(ProgressEntry {
+            key: "analysis-tracks",
+            label: format!(
+                "Analysing {count} track{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            fraction: average as f32,
+        });
+    } else if !snapshot.analysis_progress.is_empty() {
         let count = snapshot.analysis_progress.len();
         let average = snapshot
             .analysis_progress
@@ -803,8 +829,24 @@ fn analysis_card(k: Kit, entry: ProgressEntry) -> El {
         )
 }
 
-fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn song_list(k: &Kit, state: &State) -> El {
     let k = *k;
+    let snapshot = &state.snapshot;
+    let visible = state.visible_library_tracks();
+    let track_count = state.library.tracks.len();
+    let search = text_input(&state.search, TextStyle::new(11.0, 400.0))
+        .key("library-search")
+        .role("searchbox")
+        .label("Search title or artist")
+        .single_line()
+        .h(26.0)
+        .w(174.0)
+        .px(8.0)
+        .align_y(Align::Center)
+        .radius(3.0)
+        .color(k.text)
+        .placeholder("Search title or artist", k.dim)
+        .on_edit(|state: &mut State| &mut state.search);
     let header = row()
         .key("song-list-header")
         .w_full()
@@ -826,37 +868,16 @@ fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
                 .child(
                     text(format!(
                         "{} track{}",
-                        snapshot.track_features.len(),
-                        if snapshot.track_features.len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
+                        track_count,
+                        if track_count == 1 { "" } else { "s" }
                     ))
                     .font(k.small())
                     .color(k.dim),
                 ),
         )
-        .child(
-            row()
-                .role("searchbox")
-                .label("Search title or artist")
-                .h(26.0)
-                .w(164.0)
-                .px(8.0)
-                .items_center()
-                .radius(3.0)
-                .fill(k.panel_deep)
-                .border(1.0, k.border)
-                .child(
-                    text("Search title or artist")
-                        .font(TextStyle::new(10.5, 400.0))
-                        .color(k.dim)
-                        .truncate(),
-                ),
-        );
+        .child(search);
 
-    let diagnostics = diagnostics_list(k, snapshot);
+    let diagnostics = diagnostics_list(k, state);
     let col_head = row()
         .w_full()
         .px(10.0)
@@ -864,13 +885,13 @@ fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .gaps(0.0, 4.0)
         .items_center()
         .grid_columns(&song_columns())
-        .child(column_title(k, "Title", false))
-        .child(column_title(k, "Artist", false))
-        .child(column_title(k, "Length", true))
-        .child(column_title(k, "BPM", true))
-        .child(column_title(k, "Key", true))
-        .child(column_title(k, "Energy", false))
-        .child(column_title(k, "Status", false));
+        .child(column_title(k, state, LibrarySortColumn::Title, false))
+        .child(column_title(k, state, LibrarySortColumn::Artist, false))
+        .child(column_title(k, state, LibrarySortColumn::Duration, true))
+        .child(column_title(k, state, LibrarySortColumn::Bpm, true))
+        .child(column_title(k, state, LibrarySortColumn::Key, true))
+        .child(column_title(k, state, LibrarySortColumn::Energy, false))
+        .child(column_title(k, state, LibrarySortColumn::Status, false));
 
     let mut rows = col()
         .key("song-rows")
@@ -878,17 +899,21 @@ fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default());
-    if snapshot.track_features.is_empty() {
+    if visible.is_empty() {
         rows = rows.child(
             col().w_full().py(24.0).center().child(
-                text("No tracks in the Library yet")
-                    .font(k.small())
-                    .color(k.dim),
+                text(if state.library.tracks.is_empty() {
+                    "No tracks in the Library yet"
+                } else {
+                    "No tracks match the search"
+                })
+                .font(k.small())
+                .color(k.dim),
             ),
         );
     } else {
-        for (index, features) in snapshot.track_features.iter().enumerate() {
-            rows = rows.child(track_row(k, snapshot, features, index));
+        for (index, track) in visible.iter().enumerate() {
+            rows = rows.child(track_row(k, snapshot, track, index));
         }
     }
 
@@ -902,8 +927,8 @@ fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .child(rows)
 }
 
-fn diagnostics_list(k: Kit, snapshot: &SessionSnapshot) -> Option<El> {
-    let diagnostics = collect_diagnostics(snapshot);
+fn diagnostics_list(k: Kit, state: &State) -> Option<El> {
+    let diagnostics = collect_diagnostics(&state.snapshot, state);
     if diagnostics.is_empty() {
         return None;
     }
@@ -957,7 +982,7 @@ struct DiagnosticEntry {
     message: String,
 }
 
-fn collect_diagnostics(snapshot: &SessionSnapshot) -> Vec<DiagnosticEntry> {
+fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<DiagnosticEntry> {
     let mut out: Vec<DiagnosticEntry> = snapshot
         .warnings
         .iter()
@@ -983,26 +1008,61 @@ fn collect_diagnostics(snapshot: &SessionSnapshot) -> Vec<DiagnosticEntry> {
             message: message.clone(),
         });
     }
+    if let Some(message) = &state.action_error {
+        out.push(DiagnosticEntry {
+            severity: Severity::Error,
+            message: message.clone(),
+        });
+    }
     out
 }
 
-fn track_row(k: Kit, snapshot: &SessionSnapshot, features: &TrackFeatures, index: usize) -> El {
-    let queued = snapshot.queue.contains(&features.track_id);
+fn track_row(k: Kit, snapshot: &SessionSnapshot, track: &LibraryTrack, index: usize) -> El {
+    let queued = snapshot.queue.contains(&track.track_id);
     let row_bg = if index % 2 == 1 { k.row_alt } else { k.panel };
-    let (status_text, status_color) = if let Some(progress) = snapshot
-        .analysis_progress
-        .iter()
-        .find(|progress| progress.track_id == features.track_id)
-    {
-        (
-            format!("Analysing {:.0}%", progress.progress * 100.0),
+    let (status_text, status_color, can_reanalyse) = match &track.analysis_status {
+        AnalysisStatus::Unanalysed => ("Unanalysed".to_string(), k.dim, true),
+        AnalysisStatus::Analysing { progress } => (
+            format!("Analysing {:.0}%", progress * 100.0),
             k.amber,
-        )
-    } else {
-        ("Analysed".to_string(), k.green)
+            false,
+        ),
+        AnalysisStatus::Analysed => ("Analysed".to_string(), k.green, false),
+        AnalysisStatus::Failed { .. } => ("Failed".to_string(), k.red, true),
     };
-    let row_el = row()
-        .key(format!("track-row-{}", features.track_id))
+    let mut status_cell = row()
+        .items_center()
+        .gap(5.0)
+        .child(el().size(5.0, 5.0).radius(2.5).fill(status_color))
+        .child(
+            text(status_text)
+                .font(TextStyle::new(10.0, 500.0))
+                .color(status_color)
+                .truncate(),
+        );
+    if can_reanalyse {
+        let track_id = track.track_id;
+        status_cell = status_cell.child(
+            el().key(format!("reanalyse-track-{track_id}"))
+                .role("button")
+                .label(format!("Re-analyse track {track_id}"))
+                .h(20.0)
+                .px(6.0)
+                .items_center()
+                .justify_center()
+                .radius(3.0)
+                .fill(k.button)
+                .border(1.0, k.button_border)
+                .on_press(move |state: &mut State| state.request_reanalyse(track_id))
+                .child(
+                    text("Re-analyse")
+                        .font(TextStyle::new(9.5, 600.0))
+                        .color(k.text_soft),
+                ),
+        );
+    }
+    row()
+        .key(format!("track-row-{}", track.track_id))
         .w_full()
         .px(10.0)
         .h(30.0)
@@ -1012,48 +1072,36 @@ fn track_row(k: Kit, snapshot: &SessionSnapshot, features: &TrackFeatures, index
         .grid_columns(&song_columns())
         .opacity(if queued { 0.55 } else { 1.0 })
         .child(
-            text(format!("Track {}", features.track_id))
+            text(track.title.clone())
                 .font(TextStyle::new(11.5, 500.0))
                 .color(k.text)
                 .truncate(),
         )
         .child(
-            text(features.artist.clone().unwrap_or_else(|| "—".to_string()))
+            text(track.artist.clone().unwrap_or_else(|| "—".to_string()))
                 .font(k.small())
                 .color(k.muted)
                 .truncate(),
         )
-        .child(table_value(k, format_time(features.duration), true))
-        .child(table_value(k, format_bpm(features.bpm), true))
+        .child(table_value(k, format_time(track.duration), true))
+        .child(table_value(k, format_bpm(track.bpm), true))
         .child(table_value(
             k,
-            if features.key.is_empty() {
+            if track.key.is_empty() {
                 "—".to_string()
             } else {
-                features.key.clone()
+                track.key.clone()
             },
             true,
         ))
         .child(table_value(
             k,
-            features
+            track
                 .energy_rating
                 .map_or_else(|| "—".to_string(), |rating| format!("E{rating}")),
             false,
         ))
-        .child(
-            row()
-                .items_center()
-                .gap(5.0)
-                .child(el().size(5.0, 5.0).radius(2.5).fill(status_color))
-                .child(
-                    text(status_text)
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(status_color)
-                        .truncate(),
-                ),
-        );
-    row_el
+        .child(status_cell)
 }
 
 fn song_columns() -> [GridTrack; 7] {
@@ -1064,20 +1112,31 @@ fn song_columns() -> [GridTrack; 7] {
         GridTrack::fixed(48.0),
         GridTrack::fixed(50.0),
         GridTrack::fixed(64.0),
-        GridTrack::fixed(116.0),
+        GridTrack::fixed(154.0),
     ]
 }
 
-fn column_title(k: Kit, label: &str, right: bool) -> El {
+fn column_title(k: Kit, state: &State, column: LibrarySortColumn, right: bool) -> El {
+    let active = state.sort_column == column;
+    let mut label = column.label().to_string();
+    if active {
+        label.push_str(if state.sort_ascending { " ▲" } else { " ▼" });
+    }
     let mut t = text(label)
         .font(k.section())
-        .color(k.dim)
+        .color(if active { k.text } else { k.dim })
         .font_width(FontWidth::CONDENSED)
         .text_case(TextCase::Uppercase);
     if right {
         t = t.align(Align::End);
     }
-    t
+    row()
+        .key(format!("sort-{}", column.key()))
+        .role("button")
+        .label(format!("Sort by {}", column.label()))
+        .items_center()
+        .on_press(move |state: &mut State| state.toggle_sort(column))
+        .child(t)
 }
 
 fn table_value(k: Kit, value: String, numeric: bool) -> El {
@@ -1381,12 +1440,16 @@ fn badge(label: &str, bg: Color, fg: Color, border: Color) -> El {
         )
 }
 
-fn small_placeholder_button(k: Kit, key: &str, label: &str) -> El {
+fn small_action_button(
+    k: Kit,
+    key: &'static str,
+    label: &str,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
         .label(label)
-        .aria_disabled(true)
         .h(25.0)
         .grow(1.0)
         .justify_center()
@@ -1394,6 +1457,7 @@ fn small_placeholder_button(k: Kit, key: &str, label: &str) -> El {
         .radius(3.0)
         .fill(k.button)
         .border(1.0, k.button_border)
+        .on_press(on_press)
         .child(text(label).font(k.small()).color(k.text_soft))
 }
 
@@ -1523,9 +1587,15 @@ fn track_title(track_id: Option<usize>, track: Option<&TrackFeatures>, is_curren
 }
 
 fn track_label(id: usize, features: &TrackFeatures) -> String {
+    let base = features
+        .title
+        .as_deref()
+        .filter(|title| !title.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Track {id}"));
     match features.artist.as_deref() {
-        Some(artist) if !artist.is_empty() => format!("Track {id} — {artist}"),
-        _ => format!("Track {id}"),
+        Some(artist) if !artist.is_empty() => format!("{base} — {artist}"),
+        _ => base,
     }
 }
 
@@ -1806,5 +1876,104 @@ mod tests {
         assert!(texts.contains("Music stopped"));
         assert!(texts.contains("Malformed message from the Brain"));
         assert!(texts.contains("protocol_error · ui ↔ brain"));
+    }
+    #[test]
+    fn library_list_shows_metadata_and_statuses_with_reanalyse_actions() {
+        let rt = render(scene_state("playing"));
+        let texts = all_text(&rt);
+        for expected in [
+            "Title 1000000",
+            "Title 1000001",
+            "Title 1000002",
+            "Title 1000003",
+            "Title 1000004",
+            "Analysed",
+            "Analysing 75%",
+            "Failed",
+            "Unanalysed",
+            "5 tracks",
+            "Re-analyse",
+        ] {
+            assert!(texts.contains(expected), "missing {expected:?}: {texts}");
+        }
+        assert!(has_key(&rt, "reanalyse-track-1000002"));
+        assert!(has_key(&rt, "reanalyse-track-1000004"));
+        assert!(!has_key(&rt, "reanalyse-track-1000000"));
+        assert!(has_key(&rt, "library-search"));
+        assert!(has_key(&rt, "sort-title"));
+        assert!(has_key(&rt, "sort-bpm"));
+    }
+
+    #[test]
+    fn search_filters_the_song_list_by_title_or_artist() {
+        let mut state = scene_state("playing");
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(has_key(&rt, "track-row-1000000"));
+        rt.update(|state, tx| {
+            state.set_search("artist-b");
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!has_key(&rt, "track-row-1000000"));
+        assert!(has_key(&rt, "track-row-1000002"));
+        rt.update(|state, tx| {
+            state.set_search("1000004");
+            tx.instant();
+        });
+        rt.frame(2.0 / 60.0);
+        assert!(!has_key(&rt, "track-row-1000002"));
+        assert!(has_key(&rt, "track-row-1000004"));
+        rt.update(|state, tx| {
+            state.set_search("no-such-track");
+            tx.instant();
+        });
+        rt.frame(3.0 / 60.0);
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("No tracks match the search"),
+            "texts: {texts}"
+        );
+        state = rt.state;
+        assert_eq!(state.library.tracks.len(), 5);
+    }
+
+    #[test]
+    fn clicking_a_header_sorts_the_song_list() {
+        let state = scene_state("playing");
+        assert_eq!(
+            state
+                .visible_library_tracks()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Title 1000000",
+                "Title 1000001",
+                "Title 1000002",
+                "Title 1000003",
+                "Title 1000004"
+            ]
+        );
+        let mut rt = render(state);
+        let (x, y) = rt.find("sort-title").expect("sort title header");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.sort_ascending);
+        assert_eq!(
+            rt.state
+                .visible_library_tracks()
+                .iter()
+                .map(|track| track.title.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "Title 1000004",
+                "Title 1000003",
+                "Title 1000002",
+                "Title 1000001",
+                "Title 1000000"
+            ]
+        );
     }
 }

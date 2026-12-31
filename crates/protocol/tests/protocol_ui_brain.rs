@@ -2,14 +2,13 @@ mod common;
 use common::fixture_lines;
 
 use autodj_protocol::{
-    ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, AddToPoolRequest, AddToQueueRequest, ArmMode,
-    Diagnostic, ImportProgress, ImportResponse, MOVE_QUEUE_ENTRY_METHOD, Message,
-    MoveQueueEntryRequest,
-    NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode, PAUSE_METHOD, PreloadLock,
-    REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT,
-    SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot,
-    SetOrderModeRequest, SetPlannedLengthRequest, TransitionState, TransitionStatus,
-    TransportState,
+    ADD_TO_QUEUE_METHOD, AddToQueueRequest, ArmMode, Diagnostic, IMPORT_LIBRARY_METHOD,
+    ImportLibraryRequest, ImportProgress, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
+    MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD,
+    PreloadLock, REANALYSE_TRACKS_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
+    ReanalyseTracksRequest, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
+    SetPlannedLengthRequest, TransitionState, TransitionStatus, TransportState,
 };
 use serde_json::Value;
 
@@ -54,7 +53,9 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         })
         .expect("UI handshake sample");
     assert_eq!(handshake.sender.name, "autodj-ui-rune");
-    handshake.check_compatible().expect("UI handshake is compatible");
+    handshake
+        .check_compatible()
+        .expect("UI handshake is compatible");
 
     let requests = requests();
     let methods: Vec<&str> = requests
@@ -62,8 +63,8 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         .map(|request| request.method.as_str())
         .collect();
     for method in [
-        OPEN_POOL_METHOD,
-        ADD_TO_POOL_METHOD,
+        IMPORT_LIBRARY_METHOD,
+        REANALYSE_TRACKS_METHOD,
         ADD_TO_QUEUE_METHOD,
         MOVE_QUEUE_ENTRY_METHOD,
         REMOVE_QUEUE_ENTRY_METHOD,
@@ -82,13 +83,13 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
 #[test]
 fn ui_intent_fixture_params_decode_to_typed_requests() {
     assert_eq!(
-        request_params::<OpenPoolRequest>(OPEN_POOL_METHOD, 0).paths,
+        request_params::<ImportLibraryRequest>(IMPORT_LIBRARY_METHOD, 0).paths,
         ["/music/set", "/music/list.m3u8", "/music/a.wav"]
     );
     assert_eq!(
-        request_params::<AddToPoolRequest>(ADD_TO_POOL_METHOD, 0),
-        AddToPoolRequest {
-            track_id: 1_000_002
+        request_params::<ReanalyseTracksRequest>(REANALYSE_TRACKS_METHOD, 0),
+        ReanalyseTracksRequest {
+            track_ids: vec![1_000_002]
         }
     );
     assert_eq!(
@@ -187,10 +188,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.pins, [0]);
     assert_eq!(active.track_features.len(), 2);
     assert_eq!(active.track_features[0].track_id, 1_000_000);
-    assert_eq!(
-        active.track_features[0].artist.as_deref(),
-        Some("artist-a")
-    );
+    assert_eq!(active.track_features[0].artist.as_deref(), Some("artist-a"));
     assert_eq!(active.track_features[1].track_id, 1_000_001);
     assert_eq!(active.track_features[1].artist, None);
     assert_eq!(active.track_features[1].beat_grid.start, Some(0.0));
@@ -251,6 +249,18 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
         }]
     );
     assert_eq!(active.log_directory.as_deref(), Some("logs/session-1"));
+
+    let library_event = ui_fixture()
+        .into_iter()
+        .find_map(|message| match message {
+            Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => Some(event),
+            _ => None,
+        })
+        .expect("library_snapshot fixture event");
+    let library: autodj_protocol::LibrarySnapshot =
+        serde_json::from_value(library_event.data).expect("library snapshot payload");
+    assert_eq!(library.tracks.len(), 5);
+    assert_eq!(library.tracks[0].title, "Title 1000000");
 }
 
 #[test]
@@ -264,7 +274,7 @@ fn ui_response_fixtures_keep_ok_and_error_envelopes() {
         })
         .expect("ok response fixture");
     let payload: ImportResponse = serde_json::from_value(ok.ok.clone().expect("ok payload"))
-        .expect("open_pool response payload");
+        .expect("import_library response payload");
     assert_eq!(payload.tracks.len(), 2);
     assert_eq!(payload.tracks[1].track_id, 1_000_001);
     assert!(payload.errors.is_empty());

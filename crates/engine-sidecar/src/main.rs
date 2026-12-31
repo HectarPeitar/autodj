@@ -9,6 +9,7 @@ use opendj_library::Library;
 mod control;
 mod features;
 mod import;
+mod library;
 mod mix_plan;
 mod playback;
 mod transition;

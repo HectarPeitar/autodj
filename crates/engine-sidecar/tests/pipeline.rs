@@ -18,7 +18,7 @@ fn engine_pipeline_matches_opendj_loader_and_warms_analysis_cache() {
     let engine_track = scan::read_track(0, &engine_wav);
     let oracle_track = scan::read_track(0, &oracle_wav);
 
-    let analysed = pipeline::analyse_track(&engine_track, |_| {}).expect("engine analysis");
+    let analysed = pipeline::analyse_track(&engine_track, false, |_| {}).expect("engine analysis");
     let oracle =
         opendj_engine::loader::analyse_file(&oracle_track, false).expect("openDJ analysis");
 

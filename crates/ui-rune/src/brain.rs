@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use autodj_protocol::{Message, SESSION_SNAPSHOT_EVENT, SessionSnapshot};
+use autodj_protocol::{
+    LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, SESSION_SNAPSHOT_EVENT, SessionSnapshot,
+};
 
 pub const BRAIN_BINARY_NAME: &str = "autodj-brain";
 pub const UI_SENDER_NAME: &str = "autodj-ui-rune";
@@ -17,6 +19,8 @@ pub const UI_SENDER_NAME: &str = "autodj-ui-rune";
 pub enum BrainEvent {
     Connected,
     Snapshot(SessionSnapshot),
+    LibrarySnapshot(LibrarySnapshot),
+    Response(Result<serde_json::Value, autodj_protocol::ResponseError>),
     Failed { code: &'static str, message: String },
 }
 
@@ -70,6 +74,22 @@ impl BrainLink {
             reader: Some(thread),
             shutting_down,
         })
+    }
+
+    /// Writes one UI intent request to the Brain.
+    pub fn send_request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<(), String> {
+        let Some(writer) = self.stdin.as_mut() else {
+            return Err("the Brain link is closed".into());
+        };
+        Message::request(id, method, params)
+            .write_to(writer)
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("failed to write to the Brain: {error}"))
     }
 
     /// Closes the Brain link and reaps the child, killing it if it does not exit promptly.
@@ -239,6 +259,18 @@ fn read_brain(stdout: std::process::ChildStdout, sink: EventSink, shutting_down:
                             }
                         }
                     }
+                    Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
+                        match serde_json::from_value::<LibrarySnapshot>(event.data) {
+                            Ok(snapshot) => sink(BrainEvent::LibrarySnapshot(snapshot)),
+                            Err(error) => {
+                                failure = Some((
+                                    "protocol_error",
+                                    format!("Invalid Library snapshot from the Brain: {error}"),
+                                ));
+                                break;
+                            }
+                        }
+                    }
                     Message::Event(event) => {
                         failure = Some((
                             "protocol_error",
@@ -246,6 +278,17 @@ fn read_brain(stdout: std::process::ChildStdout, sink: EventSink, shutting_down:
                         ));
                         break;
                     }
+                    Message::Response(response) => match (response.ok, response.error) {
+                        (Some(ok), None) => sink(BrainEvent::Response(Ok(ok))),
+                        (_, Some(error)) => sink(BrainEvent::Response(Err(error))),
+                        _ => {
+                            failure = Some((
+                                "protocol_error",
+                                format!("Response carries neither ok nor error: {trimmed:?}"),
+                            ));
+                            break;
+                        }
+                    },
                     _ => {
                         failure = Some((
                             "protocol_error",

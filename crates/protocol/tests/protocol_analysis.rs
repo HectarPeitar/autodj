@@ -11,9 +11,11 @@ use autodj_protocol::{
 fn sample_features() -> TrackFeatures {
     TrackFeatures {
         track_id: 1_000_000,
+        title: Some("title-a".into()),
         bpm: 120.0,
         key: "8B".into(),
         artist: Some("artist-a".into()),
+        album: Some("album-a".into()),
         energy_rating: Some(6),
         energy_score: Some(0.55),
         energy_curve: vec![4, 5, 6, 6, 5],
@@ -105,6 +107,8 @@ fn feature_record_and_analysis_events_round_trip() {
     assert_eq!(encoded["bpm"], 120.0);
     assert_eq!(encoded["key"], "8B");
     assert_eq!(encoded["artist"], "artist-a");
+    assert_eq!(encoded["title"], "title-a");
+    assert_eq!(encoded["album"], "album-a");
     assert_eq!(encoded["energy_rating"], 6);
     assert_eq!(encoded["energy_curve"], serde_json::json!([4, 5, 6, 6, 5]));
     assert_eq!(encoded["duration"], 40.0);
@@ -152,12 +156,17 @@ fn feature_record_and_analysis_events_round_trip() {
 }
 
 #[test]
-fn feature_record_without_artist_decodes_as_unknown() {
+fn feature_record_without_metadata_decodes_as_unknown() {
     let mut encoded = serde_json::to_value(sample_features()).expect("encode features");
-    encoded.as_object_mut().expect("object").remove("artist");
+    let object = encoded.as_object_mut().expect("object");
+    object.remove("artist");
+    object.remove("title");
+    object.remove("album");
     let decoded: TrackFeatures =
-        serde_json::from_value(encoded).expect("decode features without artist");
+        serde_json::from_value(encoded).expect("decode features without metadata");
     assert_eq!(decoded.artist, None);
+    assert_eq!(decoded.title, None);
+    assert_eq!(decoded.album, None);
 }
 
 #[test]

@@ -4,11 +4,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_POOL_METHOD, ADD_TO_QUEUE_METHOD, AddToPoolRequest, AddToQueueRequest, ArmMode,
-    ArmResponse, Event, MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse,
-    MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OPEN_POOL_METHOD, OpenPoolRequest, OrderMode,
-    PAUSE_METHOD, PhraseFeatures, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
-    RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus, ArmMode, ArmResponse, Event,
+    IMPORT_LIBRARY_METHOD, ImportLibraryRequest, MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason,
+    MixPlanResponse, MixPlanStart, MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD,
+    PhraseFeatures, REANALYSE_TRACKS_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RESUME_METHOD,
+    ReanalyseTracksRequest, RemoveQueueEntryRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
     SetPlannedLengthRequest, TransportState,
 };
@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Import(Vec<String>),
+    LibraryList,
     Analyse(Vec<usize>),
+    Reanalyse(Vec<usize>),
     MixPlan(usize, usize),
     Arm(usize),
     ArmPlan(usize, usize),
@@ -66,9 +68,19 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             }
             Ok(Command::Import(args[1..].to_vec()))
         }
-        "analyse" => {
+        "library_list" => {
+            if args.len() != 1 {
+                return Err(usage("library_list"));
+            }
+            Ok(Command::LibraryList)
+        }
+        "analyse" | "reanalyse" => {
             if args.len() < 2 {
-                return Err(usage("analyse <track-id>..."));
+                return Err(usage(if name == "analyse" {
+                    "analyse <track-id>..."
+                } else {
+                    "reanalyse <track-id>..."
+                }));
             }
             let track_ids = args[1..]
                 .iter()
@@ -77,7 +89,11 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                         .map_err(|error| format!("invalid track id {id:?}: {error}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(Command::Analyse(track_ids))
+            Ok(if name == "analyse" {
+                Command::Analyse(track_ids)
+            } else {
+                Command::Reanalyse(track_ids)
+            })
         }
         "mix_plan" => {
             if args.len() != 3 {
@@ -277,10 +293,40 @@ fn execute_command(client: &mut EngineClient, command: &Command) -> Result<bool,
                 ))
             }
         }
-        Command::Analyse(track_ids) => {
-            let run = client
-                .analyse(track_ids)
-                .map_err(|error| error.to_string())?;
+        Command::LibraryList => {
+            let listed = client.library_list().map_err(|error| error.to_string())?;
+            for track in &listed.tracks {
+                let status = match &track.analysis_status {
+                    AnalysisStatus::Unanalysed => "unanalysed".to_string(),
+                    AnalysisStatus::Analysing { progress } => {
+                        format!("analysing {:.0}%", progress * 100.0)
+                    }
+                    AnalysisStatus::Analysed => "analysed".to_string(),
+                    AnalysisStatus::Failed { message } => format!("failed: {message}"),
+                };
+                let artist = track.artist.as_deref().unwrap_or("unknown artist");
+                println!(
+                    "Library track {}: {} — {} [{}] (BPM {:.2}, key {}, energy {})",
+                    track.track_id,
+                    track.title,
+                    artist,
+                    status,
+                    track.bpm,
+                    track.key,
+                    track
+                        .energy_rating
+                        .map_or_else(|| "unknown".to_string(), |rating| format!("{rating}/10"))
+                );
+            }
+            Ok(false)
+        }
+        Command::Analyse(track_ids) | Command::Reanalyse(track_ids) => {
+            let run = if matches!(command, Command::Reanalyse(_)) {
+                client.reanalyse(track_ids)
+            } else {
+                client.analyse(track_ids)
+            }
+            .map_err(|error| error.to_string())?;
             let mut failures = 0;
             for event in &run.events {
                 match event {
@@ -579,8 +625,10 @@ fn brain_session() -> Result<(), ClientError> {
                     event.event
                 )));
             }
-            let snapshot: SessionSnapshot = serde_json::from_value(event.data.clone())
-                .map_err(|error| ClientError::Protocol(format!("invalid initial snapshot: {error}")))?;
+            let snapshot: SessionSnapshot =
+                serde_json::from_value(event.data.clone()).map_err(|error| {
+                    ClientError::Protocol(format!("invalid initial snapshot: {error}"))
+                })?;
             print_event(&event);
             if let Some(directory) = &snapshot.log_directory {
                 println!("Log directory: {directory}");
@@ -691,17 +739,20 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         "pause" if args.len() == 1 => Ok(no_params(PAUSE_METHOD)),
         "resume" if args.len() == 1 => Ok(no_params(RESUME_METHOD)),
         "next" if args.len() == 1 => Ok(no_params(NEXT_METHOD)),
-        "open_pool" if args.len() >= 2 => {
+        "import_library" if args.len() >= 2 => {
             let paths = args[1..].to_vec();
-            let params = serde_json::to_value(OpenPoolRequest { paths })
-                .map_err(|error| format!("invalid open_pool params: {error}"))?;
-            Ok(to_params(OPEN_POOL_METHOD, params))
+            let params = serde_json::to_value(ImportLibraryRequest { paths })
+                .map_err(|error| format!("invalid import_library params: {error}"))?;
+            Ok(to_params(IMPORT_LIBRARY_METHOD, params))
         }
-        "add_to_pool" if args.len() == 2 => {
-            let track_id = parse_id("track id", &args[1])?;
-            let params = serde_json::to_value(AddToPoolRequest { track_id })
-                .map_err(|error| format!("invalid add_to_pool params: {error}"))?;
-            Ok(to_params(ADD_TO_POOL_METHOD, params))
+        "reanalyse_tracks" if args.len() >= 2 => {
+            let track_ids = args[1..]
+                .iter()
+                .map(|id| parse_id("track id", id))
+                .collect::<Result<Vec<_>, _>>()?;
+            let params = serde_json::to_value(ReanalyseTracksRequest { track_ids })
+                .map_err(|error| format!("invalid reanalyse_tracks params: {error}"))?;
+            Ok(to_params(REANALYSE_TRACKS_METHOD, params))
         }
         "add_to_queue" if args.len() == 3 => {
             let track_id = parse_id("track id", &args[1])?;
@@ -758,8 +809,8 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         "stop" | "start" | "pause" | "resume" | "next" => {
             Err(usage("<command> takes no arguments"))
         }
-        "open_pool" => Err(usage("open_pool <path>...")),
-        "add_to_pool" => Err(usage("add_to_pool <track-id>")),
+        "import_library" => Err(usage("import_library <path>...")),
+        "reanalyse_tracks" => Err(usage("reanalyse_tracks <track-id>...")),
         "add_to_queue" => Err(usage("add_to_queue <track-id> <position>")),
         "move_queue_entry" => Err(usage("move_queue_entry <from-position> <to-position>")),
         "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),

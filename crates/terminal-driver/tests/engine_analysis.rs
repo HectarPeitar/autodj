@@ -92,3 +92,57 @@ fn terminal_driver_analyse_unknown_track_reports_engine_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("track_not_found"), "stderr: {stderr}");
 }
+
+#[test]
+fn terminal_driver_lists_library_and_reanalyses_a_track() {
+    let temp = TempDir::new("library-list");
+    let root = temp.path();
+    let wav = root.join("listed.wav");
+    write_pulse_wav(&wav);
+    let library = root.join("library.sqlite");
+
+    let wav_arg = wav.to_string_lossy().into_owned();
+    let imported = run_driver(root, &library, &["import", &wav_arg]);
+    assert!(
+        imported.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    let track_id = imported_track_ids(&String::from_utf8_lossy(&imported.stdout))[0];
+    let id_arg = track_id.to_string();
+
+    let listed = run_driver(root, &library, &["library_list"]);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.status.success(), "stdout: {stdout}");
+    assert!(
+        stdout.contains(&format!("Library track {track_id}: listed")),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("[unanalysed]"), "stdout: {stdout}");
+
+    let analysed = run_driver(root, &library, &["analyse", &id_arg]);
+    assert!(
+        analysed.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&analysed.stderr)
+    );
+    let reanalysed = run_driver(root, &library, &["reanalyse", &id_arg]);
+    let stdout = String::from_utf8_lossy(&reanalysed.stdout);
+    assert!(
+        reanalysed.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&reanalysed.stderr)
+    );
+    assert!(
+        stdout.contains(&format!("Analysis progress track {track_id}:")),
+        "reanalyse should report progress: {stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Analysed track {track_id}:")),
+        "stdout: {stdout}"
+    );
+
+    let listed = run_driver(root, &library, &["library_list"]);
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    assert!(stdout.contains("[analysed]"), "stdout: {stdout}");
+}
