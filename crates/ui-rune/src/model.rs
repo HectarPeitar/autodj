@@ -128,6 +128,12 @@ pub(crate) struct OrderingDialog {
     pub(crate) order_request: Option<RequestId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StartSeed {
+    pub(crate) request: RequestId,
+    pub(crate) response_ok: bool,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -144,6 +150,7 @@ pub struct State {
     pub(crate) queue_drop_hint: Option<(usize, bool)>,
     pub(crate) crate_dialog: Option<CrateDialog>,
     pub(crate) ordering_dialog: Option<OrderingDialog>,
+    pub(crate) start_seed: Option<StartSeed>,
     pub(crate) dialog_name: TextEdit,
     pub(crate) start_warning: Option<String>,
     pub(crate) action_error: Option<String>,
@@ -176,6 +183,7 @@ impl Default for State {
             queue_drop_hint: None,
             crate_dialog: None,
             ordering_dialog: None,
+            start_seed: None,
             dialog_name: TextEdit::new(""),
             start_warning: None,
             action_error: None,
@@ -664,13 +672,32 @@ impl State {
         if self.start_warning.take().is_some() {
             self.sync_notices();
         }
+        if self.start_seed.is_some() {
+            return;
+        }
         if self.snapshot.queue.is_empty() {
-            if matches!(self.library_view, LibraryView::All) {
-                // shortcut: empty Queue with an open Crate stays stopped; #50 seeds the Queue before Start.
+            let LibraryView::Crate(crate_id) = self.library_view else {
                 self.refuse_start(START_EMPTY_QUEUE_WARNING);
+                return;
+            };
+            if self.current_crate().is_none() {
+                self.refuse_start(START_EMPTY_QUEUE_WARNING);
+                return;
+            }
+            let params = serde_json::to_value(QueueCrateRequest { crate_id })
+                .expect("queue_crate params serialize");
+            if let Some(request) = self.send_intent_with_id(QUEUE_CRATE_METHOD, params) {
+                self.start_seed = Some(StartSeed {
+                    request,
+                    response_ok: false,
+                });
             }
             return;
         }
+        self.start_current_queue();
+    }
+
+    fn start_current_queue(&mut self) {
         let analysed = self.analysed_queued_count();
         if analysed < 2 {
             let message =
@@ -1004,10 +1031,16 @@ impl State {
                 self.snapshot = snapshot;
                 if playing {
                     self.ordering_dialog = None;
+                    self.start_seed = None;
                 } else if ordered && let Some(dialog) = self.ordering_dialog.as_mut() {
                     dialog.ordered = true;
                 }
+                let seeded = self.start_seed.is_some_and(|seed| seed.response_ok);
                 self.sync_notices();
+                if seeded {
+                    self.start_seed = None;
+                    self.start_current_queue();
+                }
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
@@ -1025,6 +1058,16 @@ impl State {
                 true
             }
             BrainEvent::Response { id, result } => {
+                if self.start_seed.is_some_and(|seed| seed.request == id) {
+                    if result.is_ok() {
+                        // The Brain sends the seeded snapshot after the response.
+                        if let Some(seed) = self.start_seed.as_mut() {
+                            seed.response_ok = true;
+                        }
+                        return false;
+                    }
+                    self.start_seed = None;
+                }
                 let cleared_local = self.action_error.take().is_some();
                 let mut cancelled_dialog = false;
                 let changed = match result {
@@ -1053,6 +1096,8 @@ impl State {
                     return false;
                 }
                 self.retire_link();
+                self.start_seed = None;
+                self.ordering_dialog = None;
                 self.connection = ConnectionState::Failed { code, message };
                 true
             }
@@ -1268,6 +1313,44 @@ mod tests {
         assert_eq!(state.snapshot.queue, vec![21, 20]);
         assert_eq!(state.snapshot.next_track_id, Some(21));
         assert_eq!(state.snapshot.pins, vec![0]);
+    }
+
+    #[test]
+    fn crate_library_edits_never_change_the_existing_queue() {
+        let mut state = State::default();
+        let mut session = empty_snapshot();
+        session.queue = vec![1_000_001, 1_000_000];
+        session.pool = vec![1_000_000, 1_000_001];
+        session.queue_ordered = true;
+        state.apply_event(BrainEvent::Snapshot(session.clone()));
+        let mut library = LibrarySnapshot::default();
+        library.crates.push(Crate {
+            crate_id: 7,
+            name: "Warm-up".into(),
+            track_ids: vec![1_000_002, 1_000_003],
+        });
+        state.apply_event(BrainEvent::LibrarySnapshot(library.clone()));
+        library.crates[0].track_ids.push(1_000_004);
+        state.apply_event(BrainEvent::LibrarySnapshot(library));
+        assert_eq!(state.snapshot.queue, session.queue);
+        assert_eq!(state.snapshot.pool, session.pool);
+        assert!(state.snapshot.queue_ordered);
+    }
+
+    #[test]
+    fn start_seed_error_clears_pending_seed_and_surfaces_notice() {
+        let mut state = State::default();
+        state.start_seed = Some(StartSeed {
+            request: 7,
+            response_ok: false,
+        });
+        assert!(state.apply_event(response_error(
+            7,
+            "busy",
+            "a Crate is already being queued",
+        )));
+        assert!(state.start_seed.is_none());
+        assert!(state.notice_visible(&NoticeKey::Request(7)));
     }
 
     #[test]
