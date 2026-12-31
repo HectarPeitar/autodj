@@ -27,7 +27,7 @@ jobs:
         run: |
           curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.27
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.99.1
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked -j1
 
