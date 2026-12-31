@@ -17,7 +17,7 @@ use autodj_protocol::{
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetPlannedLengthRequest,
     TransportState,
 };
-use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
+use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
 
@@ -152,6 +152,7 @@ pub struct State {
     pub(crate) crate_dialog: Option<CrateDialog>,
     pub(crate) ordering_dialog: Option<OrderingDialog>,
     pub(crate) stop_confirmation: bool,
+    pub(crate) close_confirmation: bool,
     pub(crate) planned_length_menu_open: bool,
     pub(crate) planned_length_dialog_open: bool,
     pub(crate) planned_length_input: TextEdit,
@@ -189,6 +190,7 @@ impl Default for State {
             crate_dialog: None,
             ordering_dialog: None,
             stop_confirmation: false,
+            close_confirmation: false,
             planned_length_menu_open: false,
             planned_length_dialog_open: false,
             planned_length_input: TextEdit::new(""),
@@ -755,6 +757,30 @@ impl State {
         }
     }
 
+    pub(crate) fn session_active(&self) -> bool {
+        self.snapshot.playback_state != TransportState::Stopped
+            || self.snapshot.current_track_id.is_some()
+    }
+
+    pub(crate) fn request_window_close(&mut self) -> CloseResponse {
+        if self.session_active() {
+            self.close_confirmation = true;
+            CloseResponse::Defer
+        } else {
+            CloseResponse::Close
+        }
+    }
+
+    pub fn cancel_close(&mut self) {
+        self.close_confirmation = false;
+    }
+
+    pub fn confirm_close(&mut self, tx: &mut Tx) {
+        self.close_confirmation = false;
+        self.shutdown();
+        tx.close_window();
+    }
+
     pub fn cancel_stop(&mut self) {
         self.stop_confirmation = false;
     }
@@ -1115,6 +1141,7 @@ impl State {
                     || snapshot.current_track_id.is_some();
                 if snapshot.playback_state == TransportState::Stopped {
                     self.stop_confirmation = false;
+                    self.close_confirmation = false;
                 }
                 self.snapshot = snapshot;
                 if playing {

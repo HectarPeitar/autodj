@@ -56,6 +56,9 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
     if state.stop_confirmation {
         root = root.child(stop_dialog_overlay(&k));
     }
+    if state.close_confirmation {
+        root = root.child(close_dialog_overlay(&k));
+    }
     if state.order_queue_in_progress() {
         root = root.child(ordering_dialog_overlay(&k));
     }
@@ -1531,6 +1534,74 @@ fn stop_dialog_overlay(k: &Kit) -> El {
         .child(panel)
 }
 
+fn close_dialog_overlay(k: &Kit) -> El {
+    let k = *k;
+    let cancel = row()
+        .key("close-cancel")
+        .role("button")
+        .label("Cancel")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(|state: &mut State| state.cancel_close())
+        .child(text("Cancel").font(k.small()).color(k.text));
+    let confirm = row()
+        .key("close-confirm")
+        .role("button")
+        .label("Close window")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(Color::srgb(0xd94c4f))
+        .border(1.0, Color::srgb(0xe26669))
+        .on_press(|state: &mut State, tx: &mut Tx| state.confirm_close(tx))
+        .child(text("Close window").font(k.small()).color(Color::WHITE));
+    let panel = col()
+        .key("close-dialog")
+        .role("dialog")
+        .label("Stop music and close?")
+        .modal(true, |state: &mut State| state.cancel_close())
+        .w(340.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text("Stop music and close?")
+                .key("close-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text("Closing the window stops playback and ends the session.")
+                .key("close-dialog-body")
+                .font(k.small())
+                .color(k.muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(6.0)
+                .child(cancel)
+                .child(confirm),
+        );
+    el().key("close-dialog-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .center()
+        .child(panel)
+}
+
 fn small_bar_button(
     k: Kit,
     key: &'static str,
@@ -2133,9 +2204,21 @@ fn queue_row(
                         .grow(1.0)
                         .truncate(),
                 )
-                .children(is_next.then(|| badge("Next", k.panel_3, k.muted, k.border)))
-                .children(pinned.then(|| badge("Pin", k.panel_3, k.accent, k.accent_line)))
-                .children(locked.then(|| badge("Lock", k.accent_soft, k.accent, k.accent_line))),
+                .children(
+                    is_next
+                        .then(|| badge("Next", k.panel_3, k.muted, k.border))
+                        .map(|badge| badge.key(format!("queue-next-{index}"))),
+                )
+                .children(
+                    pinned
+                        .then(|| badge("Pin", k.panel_3, k.accent, k.accent_line))
+                        .map(|badge| badge.key(format!("queue-pin-{index}"))),
+                )
+                .children(
+                    locked
+                        .then(|| badge("Lock", k.accent_soft, k.accent, k.accent_line))
+                        .map(|badge| badge.key(format!("queue-lock-{index}"))),
+                ),
         );
     let initial = title
         .chars()
@@ -3242,6 +3325,8 @@ mod tests {
         assert!(texts.contains("Track 1000001"));
         assert!(texts.contains("Phrase plan · In progress"));
         assert!(texts.contains("Preload lock active · Track 1000001 locked"));
+        assert!(has_key(&rt, "queue-lock-0"), "locked row should show its lock marker");
+        assert!(has_key(&rt, "queue-next-0"), "next row should show its Next marker");
         assert!(texts.contains("next track is locked by the Preload lock"));
         assert!(texts.contains("path does not exist"));
         assert!(texts.contains("Analysing 1 track"));
@@ -3261,6 +3346,39 @@ mod tests {
         );
         assert!(has_key(&rt, "log-folder"));
         assert!(texts.contains("logs/session-1"));
+    }
+
+    #[test]
+    fn fallback_fixture_surfaces_fallback_reason_warnings_and_errors() {
+        let rt = render(scene_state("fallback"));
+        assert_shell_regions(&rt);
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("fallback: missing features"),
+            "fallback reason missing: {texts}"
+        );
+        assert!(
+            texts.contains("track 1000001 has not been analysed; using Default fade"),
+            "fallback warning missing: {texts}"
+        );
+        assert!(texts.contains("path does not exist"), "snapshot error missing: {texts}");
+        assert!(texts.contains("2 warnings · 1 error"), "texts: {texts}");
+    }
+
+    #[test]
+    fn close_confirmation_dialog_offers_cancel_and_close_window() {
+        let mut state = scene_state("playing");
+        state.close_confirmation = true;
+        let mut rt = render(state);
+        assert!(has_key(&rt, "close-dialog"));
+        let texts = all_text(&rt);
+        assert!(texts.contains("Stop music and close?"));
+        assert!(texts.contains("Closing the window stops playback and ends the session."));
+        assert!(texts.contains("Close window"));
+        assert!(texts.contains("Cancel"));
+        click_key(&mut rt, "close-cancel", Mods::NONE);
+        assert!(!has_key(&rt, "close-dialog"));
+        assert!(!rt.state.close_confirmation);
     }
 
     #[test]

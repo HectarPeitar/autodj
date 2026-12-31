@@ -3,8 +3,9 @@
 use std::sync::OnceLock;
 
 use autodj_protocol::{
-    Diagnostic, ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, PreloadLock,
-    SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
+    ArmMode, Diagnostic, ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message,
+    MixPlanFallbackReason, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransitionState,
+    TransportState,
 };
 
 use crate::model::{ConnectionState, LibraryView, OrderingDialog, State, empty_snapshot};
@@ -73,6 +74,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("ordered", scene_ordered),
     ("ordering", scene_ordering),
     ("playing", scene_playing),
+    ("fallback", scene_fallback),
     ("error", scene_error),
 ];
 
@@ -163,6 +165,25 @@ fn scene_playing(state: &mut State) {
     state.snapshot = active_snapshot();
     state.library = library_snapshot();
     state.shutdown();
+}
+
+fn scene_fallback(state: &mut State) {
+    scene_playing(state);
+    let transition = state
+        .snapshot
+        .transition
+        .as_mut()
+        .expect("active snapshot has a transition");
+    transition.mode = ArmMode::DefaultFade;
+    transition.state = TransitionState::Armed;
+    transition.fallback_reason = Some(MixPlanFallbackReason::MissingFeatures);
+    transition.warning = Some("track 1000001 has not been analysed; using Default fade".to_string());
+    state.snapshot.warnings.push(Diagnostic {
+        code: "transition_fallback".to_string(),
+        message: "track 1000001 has not been analysed; using Default fade".to_string(),
+        track_id: Some(1_000_001),
+        path: None,
+    });
 }
 
 fn scene_error(state: &mut State) {

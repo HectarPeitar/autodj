@@ -1,6 +1,6 @@
 //! Builds the Rune application and wires the Brain link lifecycle.
 
-use rune::{App, AppSpec, CloseResponse};
+use rune::{App, AppSpec};
 
 use crate::fixtures;
 use crate::model::State;
@@ -25,8 +25,7 @@ pub fn build() -> App<State> {
             }
         });
     })
-    // shortcut: close confirmation while playing lands with the transport ticket; closing still ends the Brain link.
-    .on_close_request(|_, _| CloseResponse::Close)
+    .on_close_request(|state, _| state.request_window_close())
     .on_close(|state, _| state.shutdown())
 }
 
@@ -38,7 +37,7 @@ mod tests {
         AnalysisStatus, Diagnostic, LIBRARY_SNAPSHOT_EVENT, Message, PreloadLock,
         SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransportState,
     };
-    use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
+    use rune::{CloseResponse, Env, Key, KeyEvent, Mods, PhysicalInput};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -161,6 +160,15 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn close_after_test(rt: &mut rune::Runtime<State>) {
+        if rt.request_close() == CloseResponse::Defer {
+            rt.frame(1.0 / 60.0);
+            click_element(rt, "close-confirm");
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[cfg(unix)]
     fn wait_for_intent(intents: &Path, needle: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut captured = String::new();
@@ -240,7 +248,18 @@ mod tests {
             "handshake: {handshake:?}"
         );
 
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        assert_eq!(rt.request_close(), CloseResponse::Defer);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.find("close-dialog").is_some(),
+            "close confirmation should open"
+        );
+        click_element(&mut rt, "close-confirm");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && rt.state.link.is_some() {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(
             exited_file.exists(),
             "fake Brain should exit when the window closes"
@@ -448,7 +467,7 @@ mod tests {
             captured.contains("\"method\":\"reanalyse_tracks\"") && captured.contains("1000002"),
             "captured intents: {captured}"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -574,7 +593,7 @@ mod tests {
             by_method("remove_queue_entry")[0]["params"],
             serde_json::json!({"position": 0})
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -680,7 +699,7 @@ mod tests {
             moves[0]["params"],
             serde_json::json!({"from_position": 2, "to_position": 0})
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -756,7 +775,7 @@ mod tests {
                 && captured.contains("1000000"),
             "double-click should queue the track: {captured}"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -954,7 +973,7 @@ mod tests {
         let deletes = by_method("delete_crate");
         assert_eq!(deletes.len(), 1, "captured: {captured}");
         assert_eq!(deletes[0]["params"]["crate_id"], 7);
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -989,7 +1008,7 @@ mod tests {
             .collect();
         assert_eq!(requests[0]["method"], "start");
         assert_eq!(requests[0]["params"], serde_json::json!({}));
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1056,7 +1075,7 @@ mod tests {
             rt.find("ordering-dialog").is_none(),
             "dialog closes when ordering completes and playback starts"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1099,7 +1118,7 @@ mod tests {
             TransportState::Stopped,
             "Cancel leaves the Session stopped"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1157,7 +1176,7 @@ mod tests {
         for request in &requests {
             assert_eq!(request["params"], serde_json::json!({}));
         }
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1197,7 +1216,7 @@ mod tests {
             !captured.contains("\"method\":\"pause\""),
             "captured: {captured}"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1273,7 +1292,7 @@ mod tests {
             ],
             "captured: {captured}"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
     #[cfg(unix)]
     #[test]
@@ -1428,7 +1447,7 @@ mod tests {
         assert_eq!(rt.state.snapshot.next_track_id, rt.state.snapshot.queue.first().copied());
         assert!(rt.state.ordering_dialog.is_none());
         assert!(rt.find("ordering-dialog").is_none());
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1542,7 +1561,7 @@ mod tests {
             rt.find("ordering-dialog").is_none(),
             "dialog closes when ordering completes and playback starts"
         );
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1581,7 +1600,7 @@ mod tests {
         assert!(!captured.contains("add_to_queue"), "captured: {captured}");
         assert!(!captured.contains("\"method\":\"start\""), "captured: {captured}");
         assert_eq!(rt.state.snapshot.queue, queue);
-        assert_eq!(rt.request_close(), CloseResponse::Close);
+        close_after_test(&mut rt);
     }
 
     #[cfg(unix)]
@@ -1637,6 +1656,151 @@ mod tests {
         );
         assert!(!captured.contains("order_queue"), "captured: {captured}");
         assert!(!captured.contains("\"method\":\"start\""), "captured: {captured}");
+        close_after_test(&mut rt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locked_next_track_remove_sends_intent_and_surfaces_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("locked-remove");
+        let intents = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.queue = vec![1_000_001, 1_000_000];
+        session.pins = vec![0];
+        session.queue_ordered = true;
+        let snapshot = snapshot_line(&session);
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
+                   printf '{{\"type\":\"response\",\"id\":%s,\"error\":{{\"code\":\"preload_lock\",\"message\":\"next track is locked by the Preload lock\"}}}}\\n' \"$id\"\n\
+                 done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+                && rt.state.snapshot.queue.len() == 2
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            rt.find("queue-lock-0").is_some(),
+            "locked row should show its lock marker"
+        );
+        click_element(&mut rt, "queue-remove-0");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && rt.state.response_errors.is_empty() {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(
+            requests
+                .iter()
+                .find(|request| request["method"] == "remove_queue_entry")
+                .map(|request| request["params"].clone()),
+            Some(serde_json::json!({"position": 0})),
+            "captured: {captured}"
+        );
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            texts.contains("preload_lock: next track is locked by the Preload lock"),
+            "refusal should be visible: {texts}"
+        );
+        assert_eq!(
+            rt.state.snapshot.queue,
+            vec![1_000_001, 1_000_000],
+            "refused removal leaves the locked next track in place"
+        );
+        assert!(rt.state.snapshot.preload_lock.active);
+        close_after_test(&mut rt);
+    }
+
+    #[test]
+    fn close_while_playing_asks_confirmation_and_cancel_keeps_playing() {
+        let state = fixtures::scene_state("playing");
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Playing);
+
+        assert_eq!(rt.request_close(), CloseResponse::Defer);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("close-dialog").is_some());
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(texts.contains("Stop music and close?"), "texts: {texts}");
+        assert!(rt.take_shell_request().is_none());
+
+        click_element(&mut rt, "close-cancel");
+        assert!(rt.find("close-dialog").is_none());
+        assert!(!rt.state.close_confirmation);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Playing);
+        assert!(rt.take_shell_request().is_none());
+        assert!(!rt.window_closed());
+
+        assert_eq!(rt.request_close(), CloseResponse::Defer);
+        rt.frame(1.0 / 60.0);
+        click_element(&mut rt, "close-confirm");
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.close_confirmation);
+        assert_eq!(rt.take_shell_request(), Some(rune::Shell::Close));
+    }
+
+    #[test]
+    fn close_while_stopped_skips_confirmation() {
+        let state = fixtures::scene_state("ordered");
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Stopped);
         assert_eq!(rt.request_close(), CloseResponse::Close);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("close-dialog").is_none());
+        assert!(rt.window_closed());
     }
 }

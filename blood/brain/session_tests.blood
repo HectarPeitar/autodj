@@ -1558,6 +1558,27 @@ test "during the Preload lock the locked next track is protected while other Que
     assert after_remove.pins.len() == 0u64
 }
 
+test "Order queue during the Preload lock keeps the locked next track at the Queue head" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(5u8)))
+    session.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(7u8)))
+    session.finish_analysis(sample_features_with_energy(12u64, 122.0, .Some(3u8)))
+    session.pool = [10u64, 11u64, 12u64]
+    session.queue = [10u64, 11u64, 12u64]
+    session.queue_ordered = true
+    let _ = session.begin_start()?
+    arm_locked_default_fade(mut session, 11u64)
+    let before = Session.snapshot(session)
+    assert before.preload_lock == protocol.PreloadLock { active: true, track_id: .Some(11u64) }
+    let transition_before = before.transition.clone()
+    let _ = session.order_queue()?
+    let after = Session.snapshot(session)
+    assert after.queue[0u64] == 11u64
+    assert after.next_track_id == .Some(11u64)
+    assert after.preload_lock == before.preload_lock
+    assert after.transition == transition_before
+}
+
 test "unlocked Queue edits change next and clear the stale transition" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
     session.apply_mix_plan(.Planned {

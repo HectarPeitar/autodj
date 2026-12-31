@@ -592,6 +592,7 @@ pub fn Session.order_queue(mut s: Session) -> () fails { QueueEditRejected } {
         previous_track_id: s.current_track_id,
         pins: s.pins.clone(),
         old_queue: s.queue.clone(),
+        pin_active_head: s.preload_lock.active,
         mixing: ordering.Mixing.Harmonic,
     }
     let plan = ordering.order_after_latest_pin(s.track_features, input)
