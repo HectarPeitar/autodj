@@ -82,6 +82,22 @@ reference for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   to the transport when a planned length is set. Updated from `session_live`;
   in Repeat mode it counts until the current pass's Queue drains.
 
+### Manual crossover adjustment (v1)
+
+- Applies to phrase plans while a transition is armed and before it starts;
+  Default fade adjustment is deferred to Phase 5.5 and is not part of v1.
+- The outgoing track is the fixed, running reference and is never moved. The
+  operator drags the overlap block or either marker edge to move/resize the
+  transition window, or drags the incoming lane to slide the incoming track
+  relative to outgoing (changing the incoming cue point and alignment).
+- Phrase-plan adjustments snap to whole outgoing bars and clamp to track
+  bounds, a minimum overlap and the current playback position.
+- Custom state replaces the chip's plan wording with `Custom`, shows
+  `manual override` in the transition status and reveals `Reset` to restore
+  the automatic phrase plan. Brain validates and re-arms Engine with the
+  adjusted `MixPlan`, logs the override, and clears it on Reset, Next, re-plan
+  or a new pair.
+
 ## 2. UI layout
 
 One dark window, roughly 1280×800 (min ~1100×720), openDJ-inspired: near-black
@@ -93,9 +109,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
 ```text
 ┌ top bar ──────────────────────────────────────────────────────────────┐
 │ ⚙                         autodj                 MASTER [gain] VU L/R │
-├ two full-width waveform strips ───────────────────────────────────────┤
-│ current track overview waveform (3-band colour, phrases, playhead)    │
-│ next track overview waveform                                          │
+├ waveform area ────────────────────────────────────────────────────────┤
+│ stopped: current + next full-track overview strips                    │
+│ armed: outgoing + incoming aligned crossover preview (shared timeline)│
 ├ deck cards ───────────────────────────────────────────────────────────┤
 │ [art] Title — Artist      -03:12   124 BPM   8A   [mini waveform]     │
 │ [art] Title — Artist      -03:45   128 BPM   9A   [mini waveform]     │
@@ -115,9 +131,21 @@ section titles. Built from a small `Kit` derived from that palette on top of
 - **Top bar**: settings gear opens a minimal Settings dialog (Queue end
   behaviour Repeat/Stop, log folder, audio/engine status, versions). Centered
   app name. MASTER has real `[Master] gain` control and stereo L/R VU meter.
-- **Big waveforms**: two full-track overviews, current on top and next below,
-  openDJ 3-band colours, phrase bands, playhead and mix markers (not scrolling
-  zoom).
+- **Big waveforms**: when no transition is armed, two full-track overview
+  strips (current and next preview) with openDJ 3-band colours, phrase bands,
+  playhead and mix markers. While playing with an armed transition, they become
+  one aligned crossover preview: outgoing (top, fixed reference) and incoming
+  (bottom) share a zoomed timeline around the transition (±8 bars), so the
+  outgoing Mix point lines up vertically with the incoming Mix in. It shows
+  phrase bands, the shaded overlap column between the two marker lines, ghosted
+  pre-load/faded-out waveform regions and a centred overlap chip (`Overlap ·
+  8 bars · 0:16` or `Default fade · 0:15`).
+- **Crossover adjustment**: while a phrase-plan transition is armed, the
+  outgoing lane is fixed; drag the shaded overlap block or its edge grips to
+  move/resize the transition window, or drag the incoming lane to slide the
+  incoming track relative to outgoing. Phrase-plan edits snap to outgoing bars;
+  `Custom` and `Reset` appear on the overlap chip. Default fade has no drag
+  handles in v1; free (non-snapping) adjustment is Phase 5.5.
 - **Deck cards** (current and next): album art (real cover or placeholder),
   title/artist, remaining time (current live; next from its Mix in when armed,
   else full length), native analysed BPM between remaining time and key,
@@ -159,9 +187,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
   playback when ordering completes; Cancel cancels the Play and remains
   stopped.
 - **Other**: close confirmation while playing; link-loss error screen ("Music
-  stopped: …"); warnings/errors/fallback reason surfaced from snapshots; headless
-  Rune fixtures for idle, analysing, ordered/unordered, ordering dialog,
-  playing/locked and error states.
+  stopped: …"); warnings/errors/fallback reason surfaced from snapshots;
+  headless Rune fixtures for idle, analysing, ordered/unordered, ordering
+  dialog, playing/locked, custom override and error states.
 
 ## 3. Tempo, key and transitions
 
@@ -176,8 +204,12 @@ section titles. Built from a small `Kit` derived from that palette on top of
   load resets the deck's rate to 0%.
 - **Displayed BPM** on deck cards and lists is the native analysed BPM.
 - Mix markers come from the armed transition status, which now carries both
-  the outgoing window (`mix_point`, `mix_end`) and the incoming window
-  (`in_point`, incoming overlap end).
+  the outgoing window (`mix_point`, `mix_end`), the incoming window
+  (`in_point`, incoming overlap end) and whether a manual override is active.
+- **Manual crossover adjustment (v1)**: phrase plans only. The outgoing track
+  is the fixed reference; edits snap to outgoing bars, Brain validates/clamps
+  and re-arms Engine with an adjusted `MixPlan`. Default fade adjustment is
+  Phase 5.5 and is free (no bar snapping).
 
 ## 4. Protocol additions
 
@@ -205,6 +237,8 @@ internal to the Brain for tests).
 | `set_planned_length` | `planned_length_seconds` | Editable before/during Session; marks Queue unordered when stopped. |
 | `set_queue_end_behavior` | `repeat` / `stop` | Persisted by Brain. |
 | `set_master_gain` | `gain` | Forwards to Engine `[Master] gain`. |
+| `set_transition_override` | `mix_point`, `mix_end`, `in_point` | Manual crossover for the armed phrase plan; Brain clamps and bar-snaps, then re-arms Engine. Default fade override is Phase 5.5. |
+| `reset_transition_override` | — | Clear the override and restore the automatic plan. |
 | `get_track_waveform` | `track_id` | Returns downsampled waveform summary (cached by UI). |
 | `get_track_art` | `track_id` | Returns cover image bytes (cached by UI). |
 
@@ -212,7 +246,8 @@ internal to the Brain for tests).
 
 - `session_snapshot`: as today plus `queue_ordered`, `queue_end_behavior`,
   `master_gain`, Session `pool`, and transition status with incoming
-  `in_point` / incoming overlap end. `track_features` include title/artist.
+  `in_point` / incoming overlap end and a manual-override (`custom`) flag.
+  `track_features` include title/artist.
 - `library_snapshot`: `LibraryTrack` records (track id, title, artist, album,
   duration, bpm, key, energy rating, analysis status) and `Crate` summaries
   (id, name, track ids); sent at startup and after imports, analysis changes,
@@ -228,6 +263,8 @@ internal to the Brain for tests).
   stored features without decoding when present) and `reanalyse`,
   `track_waveform`, `track_art`, `set_master_gain`, plus existing import,
   track features, mix plan, play/preload/arm/pause/resume/next/stop requests.
+  `arm` accepts an explicit `MixPlan` so Brain can re-arm a manual override;
+  Phase 5.5 extends it to an explicit manual Default fade window and cue.
 - Engine events: existing analysis progress/finished/failed, playback/position
   state, transition progress/finished, track finished, audio errors; add
   `master_levels` (L/R, ~20 Hz) and incoming mix-window fields in arm/transition
@@ -247,7 +284,8 @@ internal to the Brain for tests).
 - openDJ's engine analysis cache continues to hold the full analysis; the
   sidecar's stored feature record lets restart skip re-analysis.
 - The Brain persists only the Queue-end behaviour setting in a small settings
-  file under the app config; no Session file exists.
+  file under the app config; no Session file exists. Manual transition
+  overrides are Session state only and are not persisted.
 
 ## 5. Verification
 
@@ -255,10 +293,16 @@ internal to the Brain for tests).
   mirrors.
 - Engine tests: stored-feature reuse (no re-analysis), Library/crate CRUD and
   persistence, waveform summary and cover retrieval, master gain/levels,
-  Keylock + Tempo reset controls.
+  Keylock + Tempo reset controls, arm accepting an explicit `MixPlan` override
+  and validating/falling back on bad bounds.
 - Brain tests: insertion below latest Pin, Pin/reorder suffix rules, opener pin,
   ordered/unordered invalidation, Play gating and seeding, crates decoupled from
-  Queue, Queue-end Repeat/Stop, runout estimate.
+  Queue, Queue-end Repeat/Stop, runout estimate, manual phrase-plan override
+  (bar snapping, clamps/minimum overlap/playback-position guard, re-arm, custom
+  snapshot flag, Reset/clear rules, logs).
 - Rune headless snapshots from fixture snapshots/library/live events for all
-  listed UI states; Rune spike still required for drag/reorder and full-width
-  waveform rendering performance.
+  listed UI states, including a custom override state; Rune spike still
+  required for drag/reorder, crossover drag input and full-width waveform
+  rendering performance.
+- Default fade manual adjustment tests (free movement, explicit fade window in
+  Engine) land with Phase 5.5.
