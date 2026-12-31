@@ -401,18 +401,7 @@ fn pins_after_insert(pins: Vec<u64>, position: u64) -> Vec<u64> {
 }
 
 pub fn Session.next_queue_position(s: Session) -> u64 {
-    let latest: Option<u64> = .None
-    for pin in s.pins {
-        match latest {
-            .Some(current) => {
-                if pin > current {
-                    latest = .Some(pin)
-                }
-            },
-            .None => latest = .Some(pin),
-        }
-    }
-    match latest {
+    match ordering.latest_pin(s.pins) {
         .Some(position) => position + 1u64,
         .None => s.queue.len(),
     }
@@ -733,6 +722,20 @@ pub fn Session.move_queue_entry(
         let rejection = s.record_preload_lock_refusal()
         fail rejection
     }
+    let active_session = s.current_track_id.is_some()
+    if active_session {
+        match ordering.latest_pin(s.pins) {
+            .Some(latest) => {
+                if from_position <= latest || to_position <= latest {
+                    fail QueueEditRejected {
+                        code: "invalid_request",
+                        message: "only Queue rows after the latest Pin can be reordered",
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
     let track_id = s.queue[from_position]
     let removed: Option<u64> = std.Vec.try_remove(mut s.queue, from_position)
     if removed is .None {
@@ -747,7 +750,20 @@ pub fn Session.move_queue_entry(
     if !inserted {
         fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
     }
-    s.pins = pins_after_move(std.mem.take(mut s.pins), from_position, to_position)
+    if active_session {
+        s.pins = pins_after_move(std.mem.take(mut s.pins), from_position, to_position)
+    } else if to_position == 0u64 {
+        s.pins = [0u64]
+    } else {
+        let mapped = std.Vec.new<u64>()
+        for pin in std.mem.take(mut s.pins) {
+            let moved = map_pin_move(pin, from_position, to_position)
+            if moved == 0u64 {
+                mapped.push(0u64)
+            }
+        }
+        s.pins = mapped
+    }
     s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
     QueueEditOutcome { next_changed: next_changed }

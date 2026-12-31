@@ -9,19 +9,20 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cx, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover, PayloadHoverPhase,
-    Phase, PointerEvent, ScrollPos, ScrollSpec, TextCase, TextStyle, Tx, col, el, row, text,
-    text_input,
+    Align, Color, Cursor, Cx, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
+    PayloadHoverPhase, Phase, PointerEvent, ScrollPos, ScrollSpec, TextCase, TextStyle, Tx, col, el,
+    row, text, text_input,
 };
 
 use crate::model::{
     ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey,
-    State,
+    QueueDrag, State,
 };
 use crate::theme::Kit;
 
 const RAIL_WIDTH: f32 = 196.0;
 const QUEUE_WIDTH: f32 = 380.0;
+const QUEUE_ROW_HEIGHT: f32 = 61.0;
 const RAIL_PADDING: f32 = 8.0;
 const ANALYSIS_CARD_PADDING: f32 = 8.0;
 
@@ -1780,6 +1781,10 @@ fn queue_row(
     let locked = snapshot.preload_lock.active && snapshot.preload_lock.track_id == Some(track_id);
     let pinned = snapshot.pins.contains(&index);
     let is_next = snapshot.next_track_id == Some(track_id);
+    let (drop_before, drop_after) = match state.queue_drop_hint {
+        Some((target_id, after)) if target_id == track_id => (!after, after),
+        _ => (false, false),
+    };
     let feature_text = |value: Option<&str>| {
         value
             .map(str::trim)
@@ -1901,11 +1906,24 @@ fn queue_row(
     row()
         .key(format!("queue-row-{index}"))
         .w_full()
+        .h(QUEUE_ROW_HEIGHT)
         .px(10.0)
         .py(8.0)
         .gap(9.0)
         .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], k.border_soft)
+        .border_sides(
+            [
+                if drop_before { 2.0 } else { 0.0 },
+                0.0,
+                if drop_after { 2.0 } else { 1.0 },
+                0.0,
+            ],
+            if drop_before || drop_after {
+                k.accent
+            } else {
+                k.border_soft
+            },
+        )
         .fill(if locked {
             k.accent_soft
         } else if index % 2 == 1 {
@@ -1913,6 +1931,51 @@ fn queue_row(
         } else {
             Color::TRANSPARENT
         })
+        .cursor(Cursor::Grab)
+        .on_drag_payload(move |state: &State| {
+            state
+                .snapshot
+                .queue
+                .contains(&track_id)
+                .then(|| DragPayload::new(QueueDrag { track_id }))
+        })
+        .drag_preview_label("queue row")
+        .on_payload_drag_start(|state: &mut State, _, _| state.queue_drop_hint = None)
+        .on_payload_drag_end(|state: &mut State, _, _| state.queue_drop_hint = None)
+        .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<QueueDrag>())
+        .on_payload_hover(move |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| {
+            match hover.phase() {
+                PayloadHoverPhase::Enter | PayloadHoverPhase::Over => {
+                    let after = hover
+                        .point()
+                        .is_some_and(|point| point.y >= QUEUE_ROW_HEIGHT * 0.5);
+                    let dragged = hover
+                        .downcast_ref::<QueueDrag>()
+                        .map(|drag| drag.track_id);
+                    if dragged == Some(track_id) {
+                        state.queue_drop_hint = None;
+                    } else {
+                        state.queue_drop_hint = Some((track_id, after));
+                    }
+                }
+                PayloadHoverPhase::Leave => {
+                    if state
+                        .queue_drop_hint
+                        .is_some_and(|(target, _)| target == track_id)
+                    {
+                        state.queue_drop_hint = None;
+                    }
+                }
+            }
+        })
+        .on_payload_drop(
+            move |state: &mut State, payload: &DragPayload, point: PointerEvent, _tx: &mut Tx| {
+                if let Some(drag) = payload.downcast_ref::<QueueDrag>() {
+                    let after = point.y >= QUEUE_ROW_HEIGHT * 0.5;
+                    state.drop_queue_entry(drag.track_id, track_id, after);
+                }
+            },
+        )
         .child(
             text(format!("{}", index + 1))
                 .font(k.tiny())
@@ -2808,6 +2871,10 @@ mod tests {
             "queue row should show the track title and artist: {texts}"
         );
         assert!(has_key(&rt, "queue-order-badge"));
+        assert!(
+            texts.contains("Pin"),
+            "pinned Queue row should show its Pin marker: {texts}"
+        );
         assert!(has_key(&rt, "log-folder"));
         assert!(texts.contains("logs/session-1"));
     }
@@ -3114,6 +3181,36 @@ mod tests {
         assert!(has_key(&rt, "crate-menu-item-8"));
         click_key(&mut rt, "crate-menu-item-8", Mods::NONE);
         assert!(!rt.state.crate_menu_open);
+    }
+
+    #[test]
+    fn queue_rows_drag_reorder_with_a_drop_hint() {
+        let mut state = scene_state("playing");
+        state.snapshot.queue = vec![1_000_001, 1_000_003, 1_000_004];
+        let mut rt = render(state);
+        let (source, _) = rt.presented("queue-row-2").expect("source row");
+        let (target, _) = rt.presented("queue-row-0").expect("target row");
+        let from = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
+        let to = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.2);
+
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(from.0 + 12.0, from.1 + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "Queue row drag should start");
+        rt.pointer_move(to.0, to.1);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.queue_drop_hint, Some((1_000_001, false)));
+        assert_eq!(rt.app_drag_hovered().as_deref(), Some("queue-row-0"));
+        rt.pointer_up(to.0, to.1);
+        rt.frame(3.0 / 60.0);
+
+        assert!(rt.state.queue_drop_hint.is_none());
+        assert_eq!(
+            rt.state.snapshot.queue,
+            vec![1_000_001, 1_000_003, 1_000_004],
+            "the UI sends a move intent instead of reordering locally"
+        );
     }
 
     #[test]

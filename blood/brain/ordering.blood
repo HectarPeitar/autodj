@@ -1776,6 +1776,21 @@ pub fn add_pin_sorted(pins: Vec<u64>, pin: u64) -> Vec<u64> {
     out
 }
 
+pub fn latest_pin(pins: [u64]) -> Option<u64> {
+    let latest: Option<u64> = .None
+    for pin in pins {
+        match latest {
+            .Some(current) => {
+                if pin > current {
+                    latest = .Some(pin)
+                }
+            },
+            .None => latest = .Some(pin),
+        }
+    }
+    latest
+}
+
 priv fn apply_pins_to_order(
     features: [autodj.brain.protocol.TrackFeatures],
     pins: Vec<u64>,
@@ -1788,11 +1803,18 @@ priv fn apply_pins_to_order(
     let pinned_ids = std.Vec.new<u64>()
     let pinned_positions = std.Vec.new<u64>()
     let pinned_explicit = std.Vec.new<bool>()
+    let boundary: Option<u64> = match latest_pin(pins) {
+        .Some(pin) => .Some(pin),
+        .None => if pin_active_head && old_queue.len() > 0u64 { .Some(0u64) } else { .None },
+    }
     let i = 0u64
     while i < old_queue.len() {
         let explicit = pins.contains(i)
-        let implicit = pin_active_head && i == 0u64
-        if explicit || implicit {
+        let protected = match boundary {
+            .Some(latest) => i <= latest,
+            .None => false,
+        }
+        if protected {
             let id = old_queue[i]
             let still_present = ordered.contains(id)
             let already = pinned_ids.contains(id)

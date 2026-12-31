@@ -907,6 +907,173 @@ test "moving and removing Queue entries remap existing Pins" {
     assert bad_remove == "queue position out of range"
 }
 
+test "stopped Queue moves below position 0 reorder without pinning" {
+    let session = Session.new()
+    for track_id in [10u64, 11u64, 12u64, 13u64] {
+        session.finish_analysis(sample_features_with(track_id, 119.0 + track_id.to_f64(), "8A"))
+        let _ = session.add_to_queue(track_id)?
+    }
+
+    let moved = session.move_queue_entry(2u64, 1u64)?
+    assert !moved.next_changed
+    let after = Session.snapshot(session)
+    assert after.queue == [10u64, 12u64, 11u64, 13u64]
+    assert after.pins.len() == 0u64
+
+    let moved_again = session.move_queue_entry(3u64, 1u64)?
+    assert !moved_again.next_changed
+    let after_again = Session.snapshot(session)
+    assert after_again.queue == [10u64, 13u64, 12u64, 11u64]
+    assert after_again.pins.len() == 0u64
+}
+
+test "dragging a track to position 0 before Play pins the opener and replaces an earlier opener" {
+    let session = Session.new()
+    for track_id in [10u64, 11u64, 12u64] {
+        session.finish_analysis(sample_features_with(track_id, 119.0 + track_id.to_f64(), "8A"))
+        let _ = session.add_to_queue(track_id)?
+    }
+
+    let _ = session.move_queue_entry(2u64, 0u64)?
+    let opener = Session.snapshot(session)
+    assert opener.queue == [12u64, 10u64, 11u64]
+    assert opener.pins == [0u64]
+
+    let _ = session.move_queue_entry(2u64, 0u64)?
+    let replaced = Session.snapshot(session)
+    assert replaced.queue == [11u64, 12u64, 10u64]
+    assert replaced.pins == [0u64]
+
+    let _ = session.move_queue_entry(0u64, 2u64)?
+    let unpinned = Session.snapshot(session)
+    assert unpinned.queue == [12u64, 10u64, 11u64]
+    assert unpinned.pins.len() == 0u64
+}
+
+test "playing Queue moves pin the row and protect rows up to the latest Pin" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64, 14u64, 15u64])
+    assert Session.snapshot(session).queue == [11u64, 12u64, 13u64, 14u64, 15u64]
+
+    let first = session.move_queue_entry(3u64, 2u64)?
+    assert !first.next_changed
+    let pinned = Session.snapshot(session)
+    assert pinned.queue == [11u64, 12u64, 14u64, 13u64, 15u64]
+    assert pinned.pins == [2u64]
+
+    let protected_source = try {
+        let _ = session.move_queue_entry(1u64, 4u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert protected_source.contains("latest Pin")
+    let protected_target = try {
+        let _ = session.move_queue_entry(4u64, 1u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert protected_target.contains("latest Pin")
+    let protected_pin = try {
+        let _ = session.move_queue_entry(2u64, 4u64)?
+        ""
+    } catch {
+        QueueEditRejected { code, message } => {
+            assert code == "invalid_request"
+            message
+        },
+    }
+    assert protected_pin.contains("latest Pin")
+    assert Session.snapshot(session).queue == [11u64, 12u64, 14u64, 13u64, 15u64]
+
+    let second = session.move_queue_entry(4u64, 3u64)?
+    assert !second.next_changed
+    let repinned = Session.snapshot(session)
+    assert repinned.queue == [11u64, 12u64, 14u64, 15u64, 13u64]
+    assert repinned.pins == [2u64, 3u64]
+
+    session.finish_analysis(sample_features_with(16u64, 124.0, "8A"))
+    let inserted = session.add_to_queue(16u64)?
+    assert !inserted.next_changed
+    let after_insert = Session.snapshot(session)
+    assert after_insert.queue == [11u64, 12u64, 14u64, 15u64, 16u64, 13u64]
+    assert after_insert.pins == [2u64, 3u64]
+
+    let removed_unpinned = session.remove_queue_entry(1u64)?
+    assert !removed_unpinned.next_changed
+    let after_unpinned = Session.snapshot(session)
+    assert after_unpinned.queue == [11u64, 14u64, 15u64, 16u64, 13u64]
+    assert after_unpinned.pins == [1u64, 2u64]
+
+    let removed_pinned = session.remove_queue_entry(1u64)?
+    assert !removed_pinned.next_changed
+    let after_pinned = Session.snapshot(session)
+    assert after_pinned.queue == [11u64, 15u64, 16u64, 13u64]
+    assert after_pinned.pins == [1u64]
+
+    let removed_last = session.remove_queue_entry(1u64)?
+    assert !removed_last.next_changed
+    let after_last = Session.snapshot(session)
+    assert after_last.queue == [11u64, 16u64, 13u64]
+    assert after_last.pins.len() == 0u64
+}
+
+test "latest Pin protects rows up to it during Energy aware re-planning" {
+    let session = Session.new()
+    let energies: [u8; 6] = [7u8, 3u8, 9u8, 5u8, 3u8, 8u8]
+    for i in 0..6u64 {
+        queue_analysed(mut session, sample_features_with_energy(
+            10u64 + i,
+            120.0 + i.to_f64(),
+            .Some(energies[i]),
+        ))
+    }
+    session.replan()
+    let energy_order = Session.snapshot(session).queue.clone()
+    assert energy_order != [10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+
+    session.queue = [10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+    session.pins = [2u64]
+    session.replan()
+    let protected = Session.snapshot(session)
+    assert protected.pins == [2u64]
+    assert protected.queue[0u64] == 10u64
+    assert protected.queue[1u64] == 11u64
+    assert protected.queue[2u64] == 12u64
+    let expected_suffix = std.Vec.new<u64>()
+    for id in energy_order {
+        if id != 10u64 && id != 11u64 && id != 12u64 {
+            expected_suffix.push(id)
+        }
+    }
+    for i in 0..3u64 {
+        assert protected.queue[i + 3u64] == expected_suffix[i]
+    }
+    assert protected.queue[3u64] != 13u64 || protected.queue[4u64] != 14u64 || protected.queue[5u64] != 15u64
+
+    session.queue = [10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+    session.pins = [0u64]
+    session.replan()
+    let opener = Session.snapshot(session)
+    assert opener.pins == [0u64]
+    assert opener.queue[0u64] == 10u64
+    let expected_after_opener = std.Vec.new<u64>()
+    for id in energy_order.clone() {
+        if id != 10u64 {
+            expected_after_opener.push(id)
+        }
+    }
+    for i in 0..5u64 {
+        assert opener.queue[i + 1u64] == expected_after_opener[i]
+    }
+}
+
 test "analysis does not enter the Pool and later queue additions insert below Pins" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
     let moved = session.move_queue_entry(2u64, 1u64)?
@@ -1565,14 +1732,14 @@ test "Session ordering records missing and narrow rating explanations" {
     assert placements[2u64].notes.find_index { note => note.contains("large energy jump") } is .Some(_)
 }
 
-test "multi-Pin re-planning keeps every pinned track at its position" {
+test "multi-Pin re-planning protects every slot up to the latest Pin" {
     let session = Session.new()
     session.pool = [13u64, 12u64, 11u64, 10u64]
     session.queue = [10u64, 11u64, 12u64, 13u64]
     session.pins = [1u64, 3u64]
     session.replan()
     let snapshot = Session.snapshot(session)
-    assert snapshot.queue == [12u64, 11u64, 10u64, 13u64]
+    assert snapshot.queue == [10u64, 11u64, 12u64, 13u64]
     assert snapshot.queue[1u64] == 11u64
     assert snapshot.queue[3u64] == 13u64
     assert snapshot.pins == [1u64, 3u64]
@@ -1748,8 +1915,7 @@ test "Pins survive Energy aware re-planning and fresh passes with artist variety
     analyse_artist_track(mut session, 11u64, .Some(3u8), .Some("artist-b"))
     analyse_artist_track(mut session, 12u64, .Some(9u8), .Some("artist-a"))
     analyse_artist_track(mut session, 13u64, .Some(5u8), .Some("artist-c"))
-    let moved = session.move_queue_entry(2u64, 1u64)?
-    assert !moved.next_changed
+    session.pins = [1u64]
     let pinned_id = Session.snapshot(session).queue[1u64]
     assert Session.snapshot(session).pins == [1u64]
 

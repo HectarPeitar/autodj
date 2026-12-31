@@ -199,7 +199,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
             _ => None,
         })
         .collect();
-    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots.len(), 3);
 
     let idle = &snapshots[0];
     assert!(idle.pool.is_empty());
@@ -293,6 +293,12 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
         }]
     );
     assert_eq!(active.log_directory.as_deref(), Some("logs/session-1"));
+
+    let opener = &snapshots[2];
+    assert_eq!(opener.playback_state, TransportState::Stopped);
+    assert_eq!(opener.current_track_id, None);
+    assert_eq!(opener.queue, [1_000_000, 1_000_001]);
+    assert_eq!(opener.pins, [0]);
 
     let library_event = ui_fixture()
         .into_iter()

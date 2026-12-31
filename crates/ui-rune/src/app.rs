@@ -446,6 +446,104 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn queue_row_drag_sends_move_queue_entry_intent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use autodj_protocol::LIBRARY_SNAPSHOT_EVENT;
+
+        let dir = temp_dir("queue-drag");
+        let intents_file = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.queue = vec![1_000_001, 1_000_003, 1_000_004];
+        session.pins = vec![0];
+        let snapshot = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(session).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+                && rt.state.snapshot.queue.len() == 3
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.snapshot.queue, vec![1_000_001, 1_000_003, 1_000_004]);
+
+        let (source, _) = rt.presented("queue-row-2").expect("source Queue row");
+        let (target, _) = rt.presented("queue-row-0").expect("target Queue row");
+        let from = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
+        let to = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.2);
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.pointer_move(from.0 + 12.0, from.1 + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "Queue row drag should start");
+        rt.pointer_move(to.0, to.1);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.state.queue_drop_hint, Some((1_000_001, false)));
+        rt.pointer_up(to.0, to.1);
+        rt.frame(3.0 / 60.0);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("move_queue_entry") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let moves: Vec<&serde_json::Value> = requests
+            .iter()
+            .filter(|request| request["method"] == "move_queue_entry")
+            .collect();
+        assert_eq!(moves.len(), 1, "captured: {captured}");
+        assert_eq!(
+            moves[0]["params"],
+            serde_json::json!({"from_position": 2, "to_position": 0})
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn double_click_queues_an_analysed_track() {
         use std::os::unix::fs::PermissionsExt;
 

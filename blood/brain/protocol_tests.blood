@@ -165,7 +165,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
                 _ => (),
             }
         }
-        assert snapshots.len() == 2u64
+        assert snapshots.len() == 3u64
         let idle = snapshots[0u64].clone()
         assert idle.pool.len() == 0u64 && idle.queue.len() == 0u64
         assert idle.track_features.len() == 0u64
@@ -223,6 +223,12 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.errors[0u64].code == "not_found"
         assert active.errors[0u64].path == .Some("/music/missing.wav")
         assert active.log_directory == .Some("logs/session-1")
+
+        let opener = snapshots[2u64].clone()
+        assert opener.playback_state == TransportState.Stopped
+        assert opener.current_track_id is .None
+        assert opener.queue == [1000000u64, 1000001u64]
+        assert opener.pins == [0u64]
     }
 }
 

@@ -10,10 +10,10 @@ use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
     CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
     DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
-    LibraryTrack, OrderMode, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
-    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
-    RENAME_CRATE_METHOD, ReanalyseTracksRequest, RemoveQueueEntryRequest, RenameCrateRequest,
-    RequestId, SessionSnapshot, TransportState,
+    LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, OrderMode, PreloadLock,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
+    RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SessionSnapshot, TransportState,
 };
 use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
 
@@ -112,6 +112,11 @@ pub(crate) struct CrateDrag {
     pub crate_id: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct QueueDrag {
+    pub track_id: usize,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -125,6 +130,7 @@ pub struct State {
     pub(crate) crate_menu_open: bool,
     pub(crate) crate_drop_hover: Option<usize>,
     pub(crate) queue_drop_hover: bool,
+    pub(crate) queue_drop_hint: Option<(usize, bool)>,
     pub(crate) crate_dialog: Option<CrateDialog>,
     pub(crate) dialog_name: TextEdit,
     pub(crate) action_error: Option<String>,
@@ -154,6 +160,7 @@ impl Default for State {
             crate_menu_open: false,
             crate_drop_hover: None,
             queue_drop_hover: false,
+            queue_drop_hint: None,
             crate_dialog: None,
             dialog_name: TextEdit::new(""),
             action_error: None,
@@ -642,6 +649,32 @@ impl State {
         self.send_intent(QUEUE_CRATE_METHOD, params);
     }
 
+    pub fn move_queue_entry(&mut self, from_position: usize, to_position: usize) {
+        let params = serde_json::to_value(MoveQueueEntryRequest {
+            from_position,
+            to_position,
+        })
+        .expect("move_queue_entry params serialize");
+        self.send_intent(MOVE_QUEUE_ENTRY_METHOD, params);
+    }
+
+    pub(crate) fn drop_queue_entry(&mut self, moved_id: usize, target_id: usize, after: bool) {
+        self.queue_drop_hint = None;
+        let Some(from) = self.snapshot.queue.iter().position(|id| *id == moved_id) else {
+            return;
+        };
+        let Some(target) = self.snapshot.queue.iter().position(|id| *id == target_id) else {
+            return;
+        };
+        if from == target {
+            return;
+        }
+        let to = queue_reorder_position(from, target, after);
+        if to != from {
+            self.move_queue_entry(from, to);
+        }
+    }
+
     pub fn remove_queue_entry(&mut self, position: usize) {
         let params = serde_json::to_value(RemoveQueueEntryRequest { position })
             .expect("remove_queue_entry params serialize");
@@ -926,6 +959,16 @@ impl Drop for State {
     }
 }
 
+pub(crate) fn queue_reorder_position(from: usize, target: usize, after: bool) -> usize {
+    if target < from {
+        target + usize::from(after)
+    } else if target > from {
+        target - 1 + usize::from(after)
+    } else {
+        from
+    }
+}
+
 fn energy_rank(rating: Option<u8>) -> i16 {
     rating.map_or(-1, i16::from)
 }
@@ -1012,6 +1055,17 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(empty_snapshot()));
         state.apply_event(BrainEvent::Snapshot(first));
         assert!(state.notice_visible(&NoticeKey::Message("bad import".into())));
+    }
+
+    #[test]
+    fn queue_reorder_position_matches_remove_then_insert() {
+        assert_eq!(queue_reorder_position(0, 3, true), 3);
+        assert_eq!(queue_reorder_position(0, 2, false), 1);
+        assert_eq!(queue_reorder_position(3, 0, true), 1);
+        assert_eq!(queue_reorder_position(3, 1, false), 1);
+        assert_eq!(queue_reorder_position(1, 2, true), 2);
+        assert_eq!(queue_reorder_position(1, 0, false), 0);
+        assert_eq!(queue_reorder_position(2, 2, false), 2);
     }
 
     #[test]
