@@ -334,6 +334,15 @@ impl State {
             .count()
     }
 
+    pub(crate) fn view_total_duration(&self) -> f64 {
+        self.library
+            .tracks
+            .iter()
+            .filter(|track| self.track_in_view(track.track_id))
+            .map(|track| track.duration)
+            .sum()
+    }
+
     /// Library tracks in the active view after the title/artist search filter, in header sort order.
     pub fn visible_library_tracks(&self) -> Vec<&LibraryTrack> {
         let query = self.search.text.trim().to_lowercase();

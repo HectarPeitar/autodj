@@ -21,6 +21,7 @@ use crate::model::{
 use crate::theme::Kit;
 
 const RAIL_WIDTH: f32 = 196.0;
+const QUEUE_WIDTH: f32 = 380.0;
 const RAIL_PADDING: f32 = 8.0;
 const ANALYSIS_CARD_PADDING: f32 = 8.0;
 
@@ -608,7 +609,7 @@ fn bottom_columns(k: &Kit, state: &State) -> El {
         .grid_columns(&[
             GridTrack::fixed(RAIL_WIDTH),
             GridTrack::new(0.0, 1.0),
-            GridTrack::fixed(340.0),
+            GridTrack::fixed(QUEUE_WIDTH),
         ])
         .gaps(0.0, 8.0)
         .grid_rows(&[GridTrack::fr(1.0)])
@@ -1069,6 +1070,7 @@ fn song_list(k: &Kit, state: &State) -> El {
     let k = *k;
     let visible = state.visible_library_tracks();
     let track_count = state.view_track_count();
+    let total_duration = state.view_total_duration();
     let view_name = match state.library_view {
         LibraryView::All => "All tracks".to_string(),
         LibraryView::Crate(crate_id) => state
@@ -1115,10 +1117,12 @@ fn song_list(k: &Kit, state: &State) -> El {
                 )
                 .child(
                     text(format!(
-                        "{} track{}",
+                        "{} · {} track{}",
+                        format_total_time(total_duration),
                         track_count,
                         if track_count == 1 { "" } else { "s" }
                     ))
+                    .key("song-list-total")
                     .font(k.small())
                     .color(k.dim),
                 ),
@@ -1438,7 +1442,7 @@ fn track_row(
             k.amber,
             false,
         ),
-        AnalysisStatus::Analysed => ("Analysed".to_string(), k.green, false),
+        AnalysisStatus::Analysed => ("Analysed".to_string(), k.green, true),
         AnalysisStatus::Failed { .. } => ("Failed".to_string(), k.red, true),
     };
     let mut status_cell = row()
@@ -1640,50 +1644,44 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         false,
         snapshot.queue.len() >= 2,
     );
-    let header = col()
+    let header = row()
         .w_full()
         .px(10.0)
         .pt(8.0)
         .pb(6.0)
-        .gap(5.0)
+        .gap(7.0)
+        .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.border_soft)
         .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(7.0)
-                .child(
-                    text("Queue")
-                        .font(TextStyle::new(12.5, 600.0))
-                        .color(k.text),
-                )
-                .child(
-                    row()
-                        .key("queue-order-badge")
-                        // Placeholder until the Phase 4 Session snapshot carries queue_ordered.
-                        .label("Queue order state pending")
-                        .h(18.0)
-                        .px(5.0)
-                        .items_center()
-                        .radius(2.0)
-                        .fill(k.panel_3)
-                        .border(1.0, k.border)
-                        .child(text("—").font(TextStyle::new(8.5, 700.0)).color(k.muted)),
-                )
-                .child(el().grow(1.0))
-                .child(order_button),
+            text("Queue")
+                .font(TextStyle::new(12.5, 600.0))
+                .color(k.text),
         )
         .child(
             text(format!(
-                "Ends in {} · {} track{}",
-                format_runout_placeholder(),
+                "{} track{}",
                 snapshot.queue.len(),
                 if snapshot.queue.len() == 1 { "" } else { "s" }
             ))
-            .key("queue-runout")
+            .key("queue-count")
             .font(k.small())
             .color(k.muted),
-        );
+        )
+        .child(
+            row()
+                .key("queue-order-badge")
+                // Placeholder until the Phase 4 Session snapshot carries queue_ordered.
+                .label("Queue order state pending")
+                .h(18.0)
+                .px(5.0)
+                .items_center()
+                .radius(2.0)
+                .fill(k.panel_3)
+                .border(1.0, k.border)
+                .child(text("—").font(TextStyle::new(8.5, 700.0)).color(k.muted)),
+        )
+        .child(el().grow(1.0))
+        .child(order_button);
 
     let body = if snapshot.queue.is_empty() {
         col()
@@ -1721,7 +1719,7 @@ fn queue_panel(k: &Kit, state: &State) -> El {
             .min_h(0.0)
             .scroll(ScrollSpec::default());
         for (index, track_id) in snapshot.queue.iter().copied().enumerate() {
-            rows = rows.child(queue_row(k, snapshot, index, track_id));
+            rows = rows.child(queue_row(k, state, snapshot, index, track_id));
         }
         scroll_thumb(rows, k, "queue-rows", "queue-rows-scroll-thumb")
     };
@@ -1766,83 +1764,164 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         .child(body)
 }
 
-fn queue_row(k: Kit, snapshot: &SessionSnapshot, index: usize, track_id: usize) -> El {
+fn queue_row(
+    k: Kit,
+    state: &State,
+    snapshot: &SessionSnapshot,
+    index: usize,
+    track_id: usize,
+) -> El {
     let features = find_track(snapshot, track_id);
+    let library_track = state
+        .library
+        .tracks
+        .iter()
+        .find(|track| track.track_id == track_id);
     let locked = snapshot.preload_lock.active && snapshot.preload_lock.track_id == Some(track_id);
     let pinned = snapshot.pins.contains(&index);
     let is_next = snapshot.next_track_id == Some(track_id);
-    let title = format!("Track {track_id}");
-    let sub = match features {
-        Some(features) => format!(
-            "{} · {} BPM · {} · E{}",
-            features.artist.as_deref().unwrap_or("—"),
-            format_bpm(features.bpm),
-            if features.key.is_empty() {
-                "—"
-            } else {
-                &features.key
-            },
-            features
-                .energy_rating
-                .map_or_else(|| "—".to_string(), |rating| rating.to_string()),
-        ),
-        None => "Not in Session features".to_string(),
+    let feature_text = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
     };
-    let mut info = col()
+    let title = feature_text(features.and_then(|features| features.title.as_deref()))
+        .or_else(|| library_track.map(|track| track.title.clone()))
+        .unwrap_or_else(|| format!("Track {track_id}"));
+    let artist = feature_text(features.and_then(|features| features.artist.as_deref()))
+        .or_else(|| {
+            library_track
+                .and_then(|track| track.artist.clone())
+                .and_then(|artist| feature_text(Some(&artist)))
+        })
+        .unwrap_or_else(|| "Unknown artist".to_string());
+    let bpm = features
+        .map(|features| features.bpm)
+        .or_else(|| library_track.map(|track| track.bpm))
+        .unwrap_or(0.0);
+    let bpm_text = if bpm.is_finite() && bpm > 0.0 {
+        format!("{} BPM", format_bpm(bpm))
+    } else {
+        "— BPM".to_string()
+    };
+    let key = feature_text(features.map(|features| features.key.as_str()))
+        .or_else(|| library_track.and_then(|track| feature_text(Some(&track.key))))
+        .unwrap_or_else(|| "—".to_string());
+    let duration = features
+        .map(|features| features.duration)
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .or_else(|| {
+            library_track
+                .map(|track| track.duration)
+                .filter(|duration| duration.is_finite() && *duration > 0.0)
+        });
+    let duration_text = duration
+        .map(format_time)
+        .unwrap_or_else(|| "—".to_string());
+    let energy = features
+        .and_then(|features| features.energy_rating)
+        .or_else(|| library_track.and_then(|track| track.energy_rating));
+    let info = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(1.0)
+        .gap(2.0)
+        .child(
+            text(title.clone())
+                .font(TextStyle::new(13.0, 600.0))
+                .color(if locked { k.text } else { k.text_soft })
+                .truncate(),
+        )
         .child(
             row()
                 .items_center()
                 .gap(5.0)
                 .child(
-                    text(title)
-                        .font(TextStyle::new(11.5, 500.0))
-                        .color(if locked { k.text } else { k.text_soft })
+                    text(artist)
+                        .font(TextStyle::new(10.5, 400.0))
+                        .color(k.muted)
+                        .grow(1.0)
                         .truncate(),
                 )
                 .children(is_next.then(|| badge("Next", k.panel_3, k.muted, k.border)))
                 .children(pinned.then(|| badge("Pin", k.panel_3, k.accent, k.accent_line)))
                 .children(locked.then(|| badge("Lock", k.accent_soft, k.accent, k.accent_line))),
+        );
+    let initial = title
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    let artwork = el()
+        .key(format!("queue-art-{index}"))
+        .size(44.0, 44.0)
+        .radius(4.0)
+        .center()
+        .fill(k.panel_3)
+        .border(1.0, k.border_soft)
+        .child(
+            text(initial)
+                .font(TextStyle::new(16.0, 600.0))
+                .color(k.dim),
+        );
+    let key_known = key != "—";
+    let metadata = col()
+        .items_end()
+        .gap(2.0)
+        .shrink()
+        .child(
+            text(bpm_text)
+                .font(TextStyle::new(10.5, 600.0))
+                .color(if bpm.is_finite() && bpm > 0.0 {
+                    k.text
+                } else {
+                    k.dim
+                }),
         )
         .child(
-            text(sub)
-                .font(TextStyle::new(9.5, 400.0))
-                .color(k.muted)
-                .truncate(),
+            row()
+                .items_center()
+                .gap(5.0)
+                .child(
+                    text(key)
+                        .font(k.numeric_small())
+                        .color(if key_known { k.accent } else { k.dim }),
+                )
+                .child(
+                    text(
+                        energy
+                            .map(|rating| format!("E{rating}"))
+                            .unwrap_or_else(|| "E—".to_string()),
+                    )
+                    .font(k.tiny())
+                    .color(if energy.is_some() { k.muted } else { k.dim }),
+                )
+                .child(text(duration_text).font(k.numeric_small()).color(k.muted)),
         );
-    if locked {
-        info = info.child(
-            text("Locked by the Preload lock")
-                .font(TextStyle::new(9.0, 500.0))
-                .color(k.accent),
-        );
-    }
-    let duration = features
-        .map(|features| format_time(features.duration))
-        .unwrap_or_else(|| "—".to_string());
     row()
         .key(format!("queue-row-{index}"))
         .w_full()
         .px(10.0)
-        .py(7.0)
-        .gap(8.0)
+        .py(8.0)
+        .gap(9.0)
         .items_center()
         .border_sides([0.0, 0.0, 1.0, 0.0], k.border_soft)
         .fill(if locked {
             k.accent_soft
+        } else if index % 2 == 1 {
+            k.row_alt
         } else {
             Color::TRANSPARENT
         })
         .child(
             text(format!("{}", index + 1))
-                .font(k.numeric_small())
+                .font(k.tiny())
                 .color(k.dim)
-                .w(16.0),
+                .w(14.0),
         )
+        .child(artwork)
         .child(info)
-        .child(text(duration).font(k.numeric_small()).color(k.muted))
+        .child(metadata)
         .child(
             el().key(format!("queue-remove-{index}"))
                 .role("button")
@@ -1851,7 +1930,7 @@ fn queue_row(k: Kit, snapshot: &SessionSnapshot, index: usize, track_id: usize) 
                 .radius(3.0)
                 .center()
                 .on_press(move |state: &mut State| state.remove_queue_entry(index))
-                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.dim)),
         )
 }
 
@@ -2258,6 +2337,19 @@ fn track_label(id: usize, features: &TrackFeatures) -> String {
     }
 }
 
+fn format_total_time(seconds: f64) -> String {
+    let total = if seconds.is_finite() {
+        seconds.max(0.0).round() as u64
+    } else {
+        0
+    };
+    if total >= 3600 {
+        format!("{}:{:02}:{:02}", total / 3600, (total / 60) % 60, total % 60)
+    } else {
+        format!("{}:{:02}", total / 60, total % 60)
+    }
+}
+
 fn format_time(seconds: f64) -> String {
     let total = if seconds.is_finite() {
         seconds.max(0.0).round() as u64
@@ -2581,6 +2673,8 @@ mod tests {
         let available = by_key("queue-track-1000000");
         assert!(!available.disabled, "analysed unqueued track must be queueable");
         assert!(has_key(&rt, "queue-remove-0"));
+        assert!(has_key(&rt, "queue-count"));
+        assert!(!has_key(&rt, "queue-runout"));
         let texts = all_text(&rt);
         assert!(texts.contains("1 track"), "queue count missing: {texts}");
     }
@@ -2708,6 +2802,11 @@ mod tests {
         assert!(texts.contains("75%"));
         assert!(texts.contains("1 warning · 1 error"));
         assert!(has_key(&rt, "queue-row-0"));
+        assert!(has_key(&rt, "queue-art-0"));
+        assert!(
+            texts.contains("Title 1000001") && texts.contains("Unknown artist"),
+            "queue row should show the track title and artist: {texts}"
+        );
         assert!(has_key(&rt, "queue-order-badge"));
         assert!(has_key(&rt, "log-folder"));
         assert!(texts.contains("logs/session-1"));
@@ -2794,14 +2893,15 @@ mod tests {
             "Analysing 75%",
             "Failed",
             "Unanalysed",
-            "5 tracks",
+            "3:40 · 5 tracks",
             "Re-analyse",
         ] {
             assert!(texts.contains(expected), "missing {expected:?}: {texts}");
         }
+        assert!(has_key(&rt, "reanalyse-track-1000000"));
         assert!(has_key(&rt, "reanalyse-track-1000002"));
         assert!(has_key(&rt, "reanalyse-track-1000004"));
-        assert!(!has_key(&rt, "reanalyse-track-1000000"));
+        assert!(!has_key(&rt, "reanalyse-track-1000003"));
         assert!(has_key(&rt, "library-search"));
         assert!(has_key(&rt, "sort-title"));
         assert!(has_key(&rt, "sort-bpm"));
@@ -2898,6 +2998,7 @@ mod tests {
         assert_eq!(rt.state.library_view, LibraryView::Crate(8));
         let texts = all_text(&rt);
         assert!(texts.contains("This crate is empty"), "texts: {texts}");
+        assert!(texts.contains("0:00 · 0 tracks"), "texts: {texts}");
         for id in 1_000_000..=1_000_004 {
             assert!(!has_key(&rt, &format!("track-row-{id}")));
         }
@@ -2906,6 +3007,7 @@ mod tests {
         assert_eq!(rt.state.library_view, LibraryView::Crate(7));
         let texts = all_text(&rt);
         assert!(texts.contains("Warm-up"), "texts: {texts}");
+        assert!(texts.contains("3:40 · 2 tracks"), "texts: {texts}");
         assert!(has_key(&rt, "track-row-1000000"));
         assert!(has_key(&rt, "track-row-1000001"));
         assert!(!has_key(&rt, "track-row-1000002"));

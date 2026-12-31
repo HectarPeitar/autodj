@@ -79,9 +79,11 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   durations, minus one overlap estimate per transition (current→first queued and
   between queued pairs). The current→next transition uses the armed plan's
   actual overlap when known; every other transition uses a default 15 s. Clamp
-  at zero. Shown in the Queue header (`Ends in ~1:23:45 · 12 tracks`) and next
-  to the transport when a planned length is set. Updated from `session_live`;
-  in Repeat mode it counts until the current pass's Queue drains.
+  at zero. Shown in the main window next to the transport (`Queue ends in
+  ~1:23:45`), not duplicated in the Queue panel header; the Queue header shows
+  only the track count. When a planned length is set, the planned end sits with
+  the transport too. Updated from `session_live`; in Repeat mode it counts until
+  the current pass's Queue drains.
 
 ### Manual crossover adjustment (v1)
 
@@ -122,7 +124,7 @@ section titles. Built from a small `Kit` derived from that palette on top of
 ├ bottom: three columns ────────────────────────────────────────────────┤
 │ Library rail         │ song list (+ search)        │ Queue            │
 │ All tracks (N)       │ Title Artist Length BPM Key │ [Order queue]    │
-│ Import files/folder  │ Energy Status               │ Ends in ~… · N   │
+│ Import files/folder  │ Energy Status               │ N tracks         │
 │ Crates               │ …                           │ rows, pins, lock │
 │ + New crate          │                             │                  │
 │ Warnings / logs      │                             │                  │
@@ -167,7 +169,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
   Add folder), flat `Crates` list, `+ New crate`, session warnings/errors count
   and log folder link. Selecting All tracks or a Crate switches the middle list
   (`All tracks` is the default on launch).
-- **Bottom middle — song list**: columns Title, Artist, Length, BPM, Key,
+- **Bottom middle — song list**: header shows the active view's total
+  duration and track count (for example `47:48 · 11 tracks`, summed across the
+  crate when a Crate is open). Columns Title, Artist, Length, BPM, Key,
   Energy, Status (Analysed / Analysing n% / Failed / Unanalysed) with title
   fallback to file stem. Client-side search on title/artist and click-to-sort
   headers. Row highlight multi-select: single click selects, Ctrl/Cmd-click
@@ -178,13 +182,16 @@ section titles. Built from a small `Kit` derived from that palette on top of
   Crate row onto the Queue to queue all its analysed tracks. Row action
   `+ Queue` (double-click too) appends per the insertion rule; tracks already in
   the Queue are dimmed; unanalysed/failed rows have `+ Queue` disabled with the
-  reason text and a Re-analyse action.
-- **Bottom right — Queue panel**: header with "Queue", ordered/unordered
-  badge, runout timer, `Order queue` button. Rows show position/drag handle,
-  title/artist, BPM, key, length/energy, pin marker and lock icon for the
-  Preload-locked next track; drag to reorder/pin, ✕ to remove (locked row
-  refuses). Drag crate from the rail onto the panel to append. Empty state hint
-  explains how to add tracks.
+  reason text; Re-analyse is offered on unanalysed, analysed and failed rows
+  (hidden while a track is analysing).
+- **Bottom right — Queue panel**: header with "Queue", track count,
+  ordered/unordered badge and `Order queue` button. Rows use the openDJ
+  Automix-style layout: album art (placeholder tile until cover art is wired),
+  title/artist, BPM, key, energy and duration, with position/drag handle, pin
+  marker and lock icon for the Preload-locked next track; drag to reorder/pin,
+  ✕ to remove (locked row refuses). Drag crate from the rail onto the panel to
+  append. Empty state hint explains how to add tracks. The Queue runout timer
+  is not repeated here; it lives in the main transport row.
 - **Ordering dialog** (modal, shown when Play is pressed with an unordered
   Queue): title "Ordering the queue…", message "Energy aware ordering needs to
   finish before playback can start.", indeterminate progress bar, Cancel
