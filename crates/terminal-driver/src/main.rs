@@ -9,11 +9,11 @@ use autodj_protocol::{
     DELETE_CRATE_METHOD, DeleteCrateRequest, Event, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
     MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
     MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD, PhraseFeatures,
-    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
-    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest, RemoveQueueEntryRequest,
-    RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD,
-    START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
-    TransportState,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
+    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
+    SetPlannedLengthRequest, TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
 use serde_json::{Value, json};
@@ -887,12 +887,17 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
             .map_err(|error| format!("invalid {name} params: {error}"))?;
             Ok(to_params(method, params))
         }
-        "add_to_queue" if args.len() == 3 => {
+        "add_to_queue" if args.len() == 2 => {
             let track_id = parse_id("track id", &args[1])?;
-            let position = parse_id("queue position", &args[2])?;
-            let params = serde_json::to_value(AddToQueueRequest { track_id, position })
+            let params = serde_json::to_value(AddToQueueRequest { track_id })
                 .map_err(|error| format!("invalid add_to_queue params: {error}"))?;
             Ok(to_params(ADD_TO_QUEUE_METHOD, params))
+        }
+        "queue_crate" if args.len() == 2 => {
+            let crate_id = parse_id("crate id", &args[1])?;
+            let params = serde_json::to_value(QueueCrateRequest { crate_id })
+                .map_err(|error| format!("invalid queue_crate params: {error}"))?;
+            Ok(to_params(QUEUE_CRATE_METHOD, params))
         }
         "move_queue_entry" if args.len() == 3 => {
             let from_position = parse_id("from position", &args[1])?;
@@ -949,7 +954,8 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         "delete_crate" => Err(usage("delete_crate <crate-id>")),
         "add_to_crate" => Err(usage("add_to_crate <crate-id> <track-id>...")),
         "remove_from_crate" => Err(usage("remove_from_crate <crate-id> <track-id>...")),
-        "add_to_queue" => Err(usage("add_to_queue <track-id> <position>")),
+        "add_to_queue" => Err(usage("add_to_queue <track-id>")),
+        "queue_crate" => Err(usage("queue_crate <crate-id>")),
         "move_queue_entry" => Err(usage("move_queue_entry <from-position> <to-position>")),
         "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),
         "set_order_mode" => Err(usage("set_order_mode <mode>")),

@@ -15,7 +15,8 @@ use rune::{
 };
 
 use crate::model::{
-    ConnectionState, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey, State,
+    ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey,
+    State,
 };
 use crate::theme::Kit;
 
@@ -461,7 +462,7 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
             start_stop_label,
             !active,
             active,
-            true,
+            active,
         ))
         .child(button_placeholder(
             k,
@@ -613,7 +614,7 @@ fn bottom_columns(k: &Kit, state: &State) -> El {
         .grid_rows(&[GridTrack::fr(1.0)])
         .child(library_rail(&k, state))
         .child(song_list(&k, state))
-        .child(queue_panel(&k, &state.snapshot))
+        .child(queue_panel(&k, state))
 }
 
 fn panel(k: Kit) -> El {
@@ -896,6 +897,8 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
         .on_press(move |state: &mut State| {
             state.set_library_view(LibraryView::Crate(crate_id));
         })
+        .on_drag_payload(move |_: &State| Some(DragPayload::new(CrateDrag { crate_id })))
+        .drag_preview_label("crate")
         .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<LibraryDrag>())
         .on_payload_hover(
             move |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| match hover.phase() {
@@ -1091,7 +1094,7 @@ fn song_list(k: &Kit, state: &State) -> El {
         .color(k.text)
         .placeholder("Search title or artist", k.dim)
         .on_edit(|state: &mut State| &mut state.search);
-    let header = row()
+    let mut header = row()
         .key("song-list-header")
         .w_full()
         .items_center()
@@ -1121,6 +1124,14 @@ fn song_list(k: &Kit, state: &State) -> El {
                 ),
         )
         .child(search);
+    if let LibraryView::Crate(crate_id) = state.library_view {
+        header = header.child(small_bar_button(
+            k,
+            "queue-crate",
+            "Queue crate",
+            move |state: &mut State| state.queue_crate(crate_id),
+        ));
+    }
 
     let diagnostics = diagnostics_list(k, state);
     let selection = selection_bar(&k, state);
@@ -1475,6 +1486,38 @@ fn track_row(
             .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
         None => el().size(20.0, 20.0),
     };
+    let queue_reason = state.queue_disabled_reason(track_id);
+    let mut queue_button = el()
+        .key(format!("queue-track-{track_id}"))
+        .role("button")
+        .h(20.0)
+        .px(5.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0);
+    queue_button = match queue_reason {
+        Some(reason) => queue_button
+            .label(reason)
+            .aria_disabled(true)
+            .disabled(true)
+            .fill(k.panel_deep)
+            .border(1.0, k.border_soft)
+            .child(
+                text("+ Queue")
+                    .font(TextStyle::new(9.0, 600.0))
+                    .color(k.dim),
+            ),
+        None => queue_button
+            .label("Add to the Queue below the latest Pin")
+            .fill(k.button)
+            .border(1.0, k.button_border)
+            .on_press(move |state: &mut State| state.queue_track(track_id))
+            .child(
+                text("+ Queue")
+                    .font(TextStyle::new(9.0, 600.0))
+                    .color(k.text_soft),
+            ),
+    };
     row()
         .key(format!("track-row-{track_id}"))
         .role("option")
@@ -1490,6 +1533,9 @@ fn track_row(
         .opacity(if queued { 0.55 } else { 1.0 })
         .on_press(move |state: &mut State, tx: &mut Tx| {
             state.select_track(track_id, tx.mods());
+        })
+        .on_double_press(move |state: &mut State, _tx: &mut Tx| {
+            state.queue_track(track_id);
         })
         .on_drag_payload(move |state: &State| {
             let ids = state.drag_track_ids(track_id);
@@ -1529,7 +1575,13 @@ fn track_row(
             false,
         ))
         .child(status_cell)
-        .child(remove_from_crate)
+        .child(
+            row()
+                .items_center()
+                .gap(3.0)
+                .child(queue_button)
+                .child(remove_from_crate),
+        )
 }
 
 fn song_columns() -> [GridTrack; 8] {
@@ -1540,8 +1592,8 @@ fn song_columns() -> [GridTrack; 8] {
         GridTrack::fixed(48.0),
         GridTrack::fixed(48.0),
         GridTrack::fixed(60.0),
-        GridTrack::fixed(144.0),
-        GridTrack::fixed(22.0),
+        GridTrack::fixed(122.0),
+        GridTrack::fixed(84.0),
     ]
 }
 
@@ -1577,8 +1629,9 @@ fn table_value(k: Kit, value: String, numeric: bool) -> El {
     text(value).font(style).color(k.text_soft).truncate()
 }
 
-fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn queue_panel(k: &Kit, state: &State) -> El {
     let k = *k;
+    let snapshot = &state.snapshot;
     let order_button = button_placeholder(
         k,
         "order-queue",
@@ -1653,7 +1706,7 @@ fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
                     .color(k.text_soft),
             )
             .child(
-                text("Press + Queue on a track, drag a Crate here, or press Start Automix with a Crate open.")
+                text("Press + Queue or double-click an analysed track, or drag a Crate here.")
                     .font(TextStyle::new(10.5, 400.0))
                     .color(k.dim)
                     .wrap()
@@ -1677,6 +1730,38 @@ fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .key("queue-panel")
         .role("region")
         .label("Queue panel")
+        .fill(if state.queue_drop_hover {
+            k.panel_3
+        } else {
+            k.panel
+        })
+        .border(
+            1.0,
+            if state.queue_drop_hover {
+                k.accent
+            } else {
+                k.border_soft
+            },
+        )
+        .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<CrateDrag>())
+        .on_payload_hover(
+            |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| match hover.phase() {
+                PayloadHoverPhase::Enter | PayloadHoverPhase::Over => state.set_queue_hover(true),
+                PayloadHoverPhase::Leave => {
+                    if state.queue_drop_hover {
+                        state.set_queue_hover(false);
+                    }
+                }
+            },
+        )
+        .on_payload_drag_end(|state: &mut State, _, _| state.set_queue_hover(false))
+        .on_payload_drop(
+            |state: &mut State, payload: &DragPayload, _point: PointerEvent, _tx: &mut Tx| {
+                if let Some(drag) = payload.downcast_ref::<CrateDrag>() {
+                    state.drop_crate_on_queue(drag.crate_id);
+                }
+            },
+        )
         .child(header)
         .child(body)
 }
@@ -1758,6 +1843,16 @@ fn queue_row(k: Kit, snapshot: &SessionSnapshot, index: usize, track_id: usize) 
         )
         .child(info)
         .child(text(duration).font(k.numeric_small()).color(k.muted))
+        .child(
+            el().key(format!("queue-remove-{index}"))
+                .role("button")
+                .label(format!("Remove track {track_id} from the Queue"))
+                .size(20.0, 20.0)
+                .radius(3.0)
+                .center()
+                .on_press(move |state: &mut State| state.remove_queue_entry(index))
+                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+        )
 }
 
 fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
@@ -2462,6 +2557,46 @@ mod tests {
             after[1] > before[1],
             "crate-view thumb did not follow scroll: {before:?} -> {after:?}"
         );
+    }
+
+    #[test]
+    fn queue_controls_disable_unanalysed_and_queued_tracks() {
+        let rt = render(scene_state("playing"));
+        let elements = rt.elements();
+        let by_key = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let unanalysed = by_key("queue-track-1000002");
+        assert!(unanalysed.disabled, "failed track queue button must be disabled");
+        assert_eq!(
+            unanalysed.label.as_deref(),
+            Some("Songs need to be analysed before they can be added to the queue")
+        );
+        let queued = by_key("queue-track-1000001");
+        assert!(queued.disabled, "queued track queue button must be disabled");
+        assert_eq!(queued.label.as_deref(), Some("Already in the Queue"));
+        let available = by_key("queue-track-1000000");
+        assert!(!available.disabled, "analysed unqueued track must be queueable");
+        assert!(has_key(&rt, "queue-remove-0"));
+        let texts = all_text(&rt);
+        assert!(texts.contains("1 track"), "queue count missing: {texts}");
+    }
+
+    #[test]
+    fn crate_view_offers_queue_crate_action() {
+        let mut state = scene_state("idle");
+        state.library_view = LibraryView::Crate(7);
+        let rt = render(state);
+        assert!(has_key(&rt, "queue-crate"));
+        let start = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("transport-start-stop"))
+            .expect("start button");
+        assert!(start.disabled, "Play stays unavailable until the ordering ticket");
     }
 
     #[test]

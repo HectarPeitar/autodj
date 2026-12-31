@@ -2,7 +2,8 @@
 {"type":"request","id":30,"method":"import_library","params":{"paths":["/music/set","/music/list.m3u8","/music/a.wav"]}}
 {"type":"response","id":30,"ok":{"tracks":[{"track_id":1000000},{"track_id":1000001}],"errors":[]}}
 {"type":"request","id":31,"method":"reanalyse_tracks","params":{"track_ids":[1000002]}}
-{"type":"request","id":32,"method":"add_to_queue","params":{"track_id":1000002,"position":1}}
+{"type":"request","id":32,"method":"add_to_queue","params":{"track_id":1000000}}
+{"type":"request","id":48,"method":"queue_crate","params":{"crate_id":7}}
 {"type":"request","id":33,"method":"move_queue_entry","params":{"from_position":2,"to_position":0}}
 {"type":"request","id":34,"method":"remove_queue_entry","params":{"position":1}}
 {"type":"request","id":35,"method":"start","params":{}}

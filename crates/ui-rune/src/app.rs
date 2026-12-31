@@ -332,6 +332,196 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn queue_controls_send_add_queue_crate_drag_remove_and_double_click_intents() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use autodj_protocol::LIBRARY_SNAPSHOT_EVENT;
+
+        let dir = temp_dir("queue-intents");
+        let intents_file = dir.join("intents.jsonl");
+        let snapshot = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::active_snapshot()).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rt.state.library.tracks.len(), 5);
+
+        let click_at = |rt: &mut rune::Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click_at(&mut rt, "queue-track-1000000");
+        click_at(&mut rt, "queue-remove-0");
+        click_at(&mut rt, "crate-row-7");
+        rt.frame(1.0 / 60.0);
+        click_at(&mut rt, "queue-crate");
+        let (from_x, from_y) = rt.find("crate-row-7").expect("crate row");
+        let (to_x, to_y) = rt.find("queue-panel").expect("queue panel");
+        rt.pointer_move(from_x, from_y);
+        rt.pointer_down(from_x, from_y);
+        rt.pointer_move(from_x + 12.0, from_y + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "crate drag should start");
+        rt.pointer_move(to_x, to_y);
+        rt.frame(2.0 / 60.0);
+        rt.pointer_up(to_x, to_y);
+        rt.frame(3.0 / 60.0);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("queue_crate") && captured.contains("remove_queue_entry") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let by_method = |method: &str| -> Vec<&serde_json::Value> {
+            requests
+                .iter()
+                .filter(|request| request["method"] == method)
+                .collect()
+        };
+        assert_eq!(by_method("add_to_queue").len(), 1, "captured: {captured}");
+        assert_eq!(
+            by_method("add_to_queue")[0]["params"],
+            serde_json::json!({"track_id": 1_000_000})
+        );
+        assert_eq!(by_method("queue_crate").len(), 2, "captured: {captured}");
+        for request in by_method("queue_crate") {
+            assert_eq!(request["params"], serde_json::json!({"crate_id": 7}));
+        }
+        assert_eq!(by_method("remove_queue_entry").len(), 1, "captured: {captured}");
+        assert_eq!(
+            by_method("remove_queue_entry")[0]["params"],
+            serde_json::json!({"position": 0})
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn double_click_queues_an_analysed_track() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use autodj_protocol::LIBRARY_SNAPSHOT_EVENT;
+
+        let dir = temp_dir("double-click");
+        let intents_file = dir.join("intents.jsonl");
+        let snapshot = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::idle_snapshot()).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.library.tracks.len() == 5
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (x, y) = rt.find("track-row-1000000").expect("track row");
+        for _ in 0..2 {
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 30.0);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("add_to_queue") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            captured.contains("\"method\":\"add_to_queue\"")
+                && captured.contains("1000000"),
+            "double-click should queue the track: {captured}"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn crate_management_controls_send_create_rename_delete_and_membership_intents() {
         use std::os::unix::fs::PermissionsExt;
 

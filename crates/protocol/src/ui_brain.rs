@@ -11,6 +11,7 @@ use crate::{
 pub const IMPORT_LIBRARY_METHOD: &str = "import_library";
 pub const REANALYSE_TRACKS_METHOD: &str = "reanalyse_tracks";
 pub const ADD_TO_QUEUE_METHOD: &str = "add_to_queue";
+pub const QUEUE_CRATE_METHOD: &str = "queue_crate";
 pub const MOVE_QUEUE_ENTRY_METHOD: &str = "move_queue_entry";
 pub const REMOVE_QUEUE_ENTRY_METHOD: &str = "remove_queue_entry";
 pub const START_METHOD: &str = "start";
@@ -28,11 +29,16 @@ pub type ImportLibraryRequest = ImportRequest;
 /// Parameters of a [`REANALYSE_TRACKS_METHOD`] intent.
 pub type ReanalyseTracksRequest = ReanalyseRequest;
 
-/// Parameters of an [`ADD_TO_QUEUE_METHOD`] intent; `position` is the Queue insertion index.
+/// Parameters of an [`ADD_TO_QUEUE_METHOD`] intent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddToQueueRequest {
     pub track_id: usize,
-    pub position: usize,
+}
+
+/// Parameters of a [`QUEUE_CRATE_METHOD`] intent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueCrateRequest {
+    pub crate_id: usize,
 }
 
 /// Parameters of a [`MOVE_QUEUE_ENTRY_METHOD`] intent.

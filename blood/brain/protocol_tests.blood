@@ -58,7 +58,10 @@ test "ui_brain fixtures decode to every typed intent" {
                         assert request.track_ids[0u64] == 1000002u64
                     } else if method == ADD_TO_QUEUE_METHOD {
                         let request = params_of<AddToQueueRequest>(params)?
-                        assert request.track_id == 1000002u64 && request.position == 1u64
+                        assert request.track_id == 1000000u64
+                    } else if method == QUEUE_CRATE_METHOD {
+                        let request = params_of<QueueCrateRequest>(params)?
+                        assert request.crate_id == 7u64
                     } else if method == MOVE_QUEUE_ENTRY_METHOD {
                         let request = params_of<MoveQueueEntryRequest>(params)?
                         assert request.from_position == 2u64 && request.to_position == 0u64
@@ -122,6 +125,7 @@ test "ui_brain fixtures decode to every typed intent" {
             IMPORT_LIBRARY_METHOD,
             REANALYSE_TRACKS_METHOD,
             ADD_TO_QUEUE_METHOD,
+            QUEUE_CRATE_METHOD,
             MOVE_QUEUE_ENTRY_METHOD,
             REMOVE_QUEUE_ENTRY_METHOD,
             START_METHOD,

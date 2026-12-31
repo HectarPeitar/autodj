@@ -344,11 +344,10 @@ pub fn handle_add_to_queue_intent(
     match decode_ui_params<protocol.AddToQueueRequest>(params) {
         .Some(request) => {
             let track_id = request.track_id
-            let position = request.position
             let cached = (session.track_features.find_index { item => item.track_id == track_id }).is_some()
             if cached {
                 let before_lock = session.preload_lock
-                let result: Result<QueueEditOutcome, QueueEditRejected> = try session.add_to_queue(track_id, position)
+                let result: Result<QueueEditOutcome, QueueEditRejected> = try session.add_to_queue(track_id)
                 match result {
                     .Ok(outcome) => finish_queue_edit(
                         mut logs, mut engine, mut session, mut pending, mut next_engine_id,
@@ -360,11 +359,11 @@ pub fn handle_add_to_queue_intent(
                     ),
                 }
             } else {
-                let validation: Result<(), QueueEditRejected> = try session.validate_add_to_queue(track_id, position)
+                let validation: Result<(), QueueEditRejected> = try session.validate_add_to_queue(track_id)
                 match validation {
                     .Ok(()) => {
-                        let kind = PendingKind.AddToQueue { track_id: track_id, position: position }
-                        request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
+                        let kind = PendingKind.AddToQueue { track_id: track_id }
+                        request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, .Some(id), kind, track_id)
                     },
                     .Err(rejection) => {
                         let before_lock = session.preload_lock
@@ -378,6 +377,99 @@ pub fn handle_add_to_queue_intent(
         },
         .None => {
             if reply_error(mut logs, id, "invalid_request", "invalid add_to_queue params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_queue_crate_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.QueueCrateRequest>(params) {
+        .Some(request) => {
+            if session.pending_crate_queue is .Some(_) {
+                if reply_error(mut logs, id, "busy", "a Crate is already being queued") {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            } else {
+                match session.select_crate_tracks(request.crate_id) {
+                    .None => {
+                        if reply_error(mut logs, id, "not_found", "crate ${request.crate_id} not found") {
+                            .Continue
+                        } else {
+                            .ExitOk
+                        }
+                    },
+                    .Some(selection) => {
+                        session.clear_warning_code("queue_skipped")
+                        let start_position = session.next_queue_position()
+                        let remaining = selection.tracks.len()
+                        if remaining == 0u64 {
+                            match queue_skip_message(selection.crate_name, selection.skipped_unanalysed, selection.skipped_duplicate) {
+                                .Some(message) => {
+                                    session.record_warning("queue_skipped", message, .None)
+                                    logs.warning("queue_skipped", message, .None)
+                                },
+                                .None => (),
+                            }
+                            if reply_ok_and_snapshot(mut logs, id, session) { .Continue } else { .ExitOk }
+                        } else {
+                            session.pending_crate_queue = .Some(PendingCrateQueue {
+                                ui_id: id,
+                                crate_name: selection.crate_name.clone(),
+                                next_position: start_position,
+                                remaining: remaining,
+                                added: 0u64,
+                                skipped_unanalysed: selection.skipped_unanalysed,
+                                skipped_duplicate: selection.skipped_duplicate,
+                            })
+                            let outcome = Outcome.Continue
+                            for track_id in selection.tracks {
+                                match encode_params(protocol.TrackFeaturesRequest { track_id: track_id }) {
+                                    .Some(engine_params) => {
+                                        let engine_id = next_engine_id
+                                        next_engine_id += 1u64
+                                        let request_message = protocol.Message.Request {
+                                            id: engine_id,
+                                            method: protocol.TRACK_FEATURES_METHOD,
+                                            params: engine_params,
+                                        }
+                                        if send_engine(mut logs, mut engine, request_message) {
+                                            pending.push(PendingRequest {
+                                                engine_id: engine_id,
+                                                ui_id: .None,
+                                                kind: .QueueCrateFeature,
+                                                total_paths: 0u64,
+                                            })
+                                        } else {
+                                            outcome = Outcome.ExitOk
+                                        }
+                                    },
+                                    .None => {
+                                        log("failed to encode track_features request params")
+                                        outcome = Outcome.ExitError
+                                    },
+                                }
+                            }
+                            outcome
+                        }
+                    },
+                }
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid queue_crate params") {
                 .Continue
             } else {
                 .ExitOk

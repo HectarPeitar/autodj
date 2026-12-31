@@ -19,7 +19,8 @@ enum PendingKind {
     Resume,
     Stop,
     Disarm,
-    AddToQueue { track_id: u64, position: u64 },
+    AddToQueue { track_id: u64 },
+    QueueCrateFeature,
     CrateCreate,
     CrateRename,
     CrateDelete { crate_id: u64 },
@@ -44,6 +45,7 @@ pub fn PendingKind.is_transport_control(kind: PendingKind) -> bool {
         .Analyse => false,
         .Reanalyse => false,
         .AddToQueue { .. } => false,
+        .QueueCrateFeature => false,
         .CrateCreate => false,
         .CrateRename => false,
         .CrateDelete { .. } => false,
@@ -328,6 +330,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     handle_set_order_mode_intent(mut logs, mut session, id, params)
                                 } else if method == protocol.ADD_TO_QUEUE_METHOD {
                                     handle_add_to_queue_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
+                                } else if method == protocol.QUEUE_CRATE_METHOD {
+                                    handle_queue_crate_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.MOVE_QUEUE_ENTRY_METHOD {
                                     handle_move_queue_entry_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.REMOVE_QUEUE_ENTRY_METHOD {
@@ -915,7 +919,7 @@ fn request_track_features(
     mut engine: std.sys.IoChild,
     mut pending: Vec<PendingRequest>,
     mut next_engine_id: u64,
-    ui_id: u64,
+    ui_id: Option<u64>,
     kind: PendingKind,
     track_id: u64,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
@@ -931,7 +935,7 @@ fn request_track_features(
             if send_engine(mut logs, mut engine, request) {
                 pending.push(PendingRequest {
                     engine_id: engine_id,
-                    ui_id: .Some(ui_id),
+                    ui_id: ui_id,
                     kind: kind,
                     total_paths: 0u64,
                 })

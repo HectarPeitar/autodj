@@ -30,7 +30,7 @@ pub struct Session {
     pub pending_fallback_reason: Option<protocol.MixPlanFallbackReason>,
     pub pending_fallback_message: Option<str>,
     pub played_tracks: Vec<u64>,
-    pub pending_queue_inserts: Vec<PendingQueueInsert>,
+    pub pending_crate_queue: Option<PendingCrateQueue>,
     pub log_directory: Option<str>,
     pub last_arm_plan: Option<protocol.MixPlan>,
     pub last_audio_error: Option<str>,
@@ -39,10 +39,23 @@ pub struct Session {
     pub head_preserved: bool,
 }
 
-@derive(std.Eq, std.Show, Copy)
-pub struct PendingQueueInsert {
-    pub track_id: u64,
-    pub position: u64,
+@derive(std.Eq, std.Show)
+pub struct PendingCrateQueue {
+    pub ui_id: u64,
+    pub crate_name: str,
+    pub next_position: u64,
+    pub remaining: u64,
+    pub added: u64,
+    pub skipped_unanalysed: u64,
+    pub skipped_duplicate: u64,
+}
+
+@derive(std.Show)
+pub struct CrateSelection {
+    pub crate_name: str,
+    pub tracks: Vec<u64>,
+    pub skipped_unanalysed: u64,
+    pub skipped_duplicate: u64,
 }
 
 @derive(std.Show, Copy)
@@ -104,7 +117,7 @@ pub fn Session.new() -> Session {
         pending_fallback_reason: .None,
         pending_fallback_message: .None,
         played_tracks: [],
-        pending_queue_inserts: [],
+        pending_crate_queue: .None,
         log_directory: .None,
         last_arm_plan: .None,
         last_audio_error: .None,
@@ -176,6 +189,14 @@ pub fn Session.has_library_track(s: Session, track_id: u64) -> bool {
     (s.library_tracks.find_index { item => item.track_id == track_id }).is_some()
 }
 
+pub fn Session.track_is_analysed(s: Session, track_id: u64) -> bool {
+    let index = s.library_tracks.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => s.library_tracks[i].analysis_status == protocol.AnalysisStatus.Analysed,
+        .None => (s.track_features.find_index { item => item.track_id == track_id }).is_some(),
+    }
+}
+
 pub fn Session.is_session_track(s: Session, track_id: u64) -> bool {
     if (s.pool.find_index { item => item == track_id }).is_some() {
         return true
@@ -186,10 +207,7 @@ pub fn Session.is_session_track(s: Session, track_id: u64) -> bool {
     if s.current_track_id == .Some(track_id) || s.next_track_id == .Some(track_id) {
         return true
     }
-    if (s.track_features.find_index { item => item.track_id == track_id }).is_some() {
-        return true
-    }
-    (s.pending_queue_inserts.find_index { item => item.track_id == track_id }).is_some()
+    false
 }
 
 pub fn Session.unanalysed_library_ids(s: Session) -> Vec<u64> {
@@ -376,7 +394,68 @@ fn pins_after_insert(pins: Vec<u64>, position: u64) -> Vec<u64> {
             shifted.push(pin)
         }
     }
-    ordering.add_pin_sorted(shifted, position)
+    shifted
+}
+
+pub fn Session.next_queue_position(s: Session) -> u64 {
+    let latest: Option<u64> = .None
+    for pin in s.pins {
+        match latest {
+            .Some(current) => {
+                if pin > current {
+                    latest = .Some(pin)
+                }
+            },
+            .None => latest = .Some(pin),
+        }
+    }
+    match latest {
+        .Some(position) => position + 1u64,
+        .None => s.queue.len(),
+    }
+}
+
+pub fn Session.select_crate_tracks(s: Session, crate_id: u64) -> Option<CrateSelection> {
+    let index = s.crates.find_index { item => item.crate_id == crate_id }
+    match index {
+        .Some(i) => {
+            let crate_record = s.crates[i].clone()
+            let tracks = std.Vec.new<u64>()
+            let skipped_unanalysed = 0u64
+            let skipped_duplicate = 0u64
+            for track_id in crate_record.track_ids {
+                if (s.queue.find_index { item => item == track_id }).is_some()
+                    || (tracks.find_index { item => item == track_id }).is_some() {
+                    skipped_duplicate += 1u64
+                } else if s.track_is_analysed(track_id) {
+                    tracks.push(track_id)
+                } else {
+                    skipped_unanalysed += 1u64
+                }
+            }
+            .Some(CrateSelection {
+                crate_name: crate_record.name,
+                tracks: tracks,
+                skipped_unanalysed: skipped_unanalysed,
+                skipped_duplicate: skipped_duplicate,
+            })
+        },
+        .None => .None,
+    }
+}
+
+pub fn queue_skip_message(crate_name: str, unanalysed: u64, duplicate: u64) -> Option<str> {
+    let total = unanalysed + duplicate
+    if total == 0u64 {
+        return .None
+    }
+    if unanalysed > 0u64 && duplicate > 0u64 {
+        .Some("Skipped ${total} tracks from crate ${crate_name}: ${unanalysed} unanalysed, ${duplicate} already in the Queue")
+    } else if unanalysed > 0u64 {
+        .Some("Skipped ${unanalysed} unanalysed tracks from crate ${crate_name}")
+    } else {
+        .Some("Skipped ${duplicate} tracks already in the Queue from crate ${crate_name}")
+    }
 }
 
 fn pins_after_move(pins: Vec<u64>, from_position: u64, to_position: u64) -> Vec<u64> {
@@ -395,20 +474,6 @@ fn Session.clear_track_warning(mut s: Session, code: str, track_id: u64) -> () {
         }
     }
     s.warnings = kept
-}
-
-fn Session.remove_pending_insert(mut s: Session, track_id: u64) -> () {
-    let kept = std.Vec.new<PendingQueueInsert>()
-    for pending in move std.mem.take(mut s.pending_queue_inserts) {
-        if pending.track_id != track_id {
-            kept.push(pending)
-        }
-    }
-    s.pending_queue_inserts = kept
-}
-
-fn Session.remove_all_pending_inserts(mut s: Session) -> () {
-    s.pending_queue_inserts = []
 }
 
 fn Session.sync_next_and_clear_pair(mut s: Session) -> bool {
@@ -450,7 +515,6 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
     }
     s.track_features = kept_features
 
-    s.remove_pending_insert(track_id)
     let removing = true
     while removing {
         let position = s.queue.find_index { item => item == track_id }
@@ -590,14 +654,17 @@ fn Session.store_features(mut s: Session, move features: protocol.TrackFeatures)
 pub fn Session.validate_add_to_queue(
     mut s: Session,
     track_id: u64,
-    position: u64,
 ) -> () fails { QueueEditRejected } {
-    if position > s.queue.len() {
-        fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
-    }
     if (s.queue.find_index { item => item == track_id }).is_some() {
         fail QueueEditRejected { code: "invalid_request", message: "track ${track_id} is already in the Queue" }
     }
+    if s.has_library_track(track_id) && !s.track_is_analysed(track_id) {
+        fail QueueEditRejected {
+            code: "not_analysed",
+            message: "Songs need to be analysed before they can be added to the queue",
+        }
+    }
+    let position = s.next_queue_position()
     if s.preload_lock.active && position == 0u64 {
         let rejection = s.record_preload_lock_refusal()
         fail rejection
@@ -607,11 +674,11 @@ pub fn Session.validate_add_to_queue(
 pub fn Session.add_to_queue(
     mut s: Session,
     track_id: u64,
-    position: u64,
 ) -> QueueEditOutcome fails { QueueEditRejected } {
-    s.validate_add_to_queue(track_id, position)?
+    s.validate_add_to_queue(track_id)?
     s.clear_track_warning("missing_analysis", track_id)
     s.ensure_pooled(track_id)
+    let position = s.next_queue_position()
     let next_changed = s.insert_queue_track(track_id, position)
     QueueEditOutcome { next_changed: next_changed }
 }
@@ -619,16 +686,35 @@ pub fn Session.add_to_queue(
 pub fn Session.add_analysed_to_queue(
     mut s: Session,
     move features: protocol.TrackFeatures,
-    position: u64,
 ) -> QueueEditOutcome fails { QueueEditRejected } {
     let track_id = features.track_id
-    s.validate_add_to_queue(track_id, position)?
+    s.validate_add_to_queue(track_id)?
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
     s.store_features(move features)
     s.ensure_pooled(track_id)
+    let position = s.next_queue_position()
     let next_changed = s.insert_queue_track(track_id, position)
     QueueEditOutcome { next_changed: next_changed }
+}
+
+pub fn Session.queue_crate_feature(
+    mut s: Session,
+    move features: protocol.TrackFeatures,
+    position: u64,
+) -> bool {
+    let track_id = features.track_id
+    if (s.queue.find_index { item => item == track_id }).is_some() {
+        return false
+    }
+    s.clear_analysis_progress(track_id)
+    s.clear_track_warning("missing_analysis", track_id)
+    s.store_features(move features)
+    s.ensure_pooled(track_id)
+    let before_len = s.queue.len()
+    let target = std.num.min(position, s.queue.len())
+    let _ = s.insert_queue_track(track_id, target)
+    s.queue.len() > before_len
 }
 
 pub fn Session.move_queue_entry(
@@ -690,52 +776,13 @@ pub fn Session.remove_queue_entry(
     QueueEditOutcome { next_changed: next_changed }
 }
 
-pub fn Session.queue_pending_insert(mut s: Session, track_id: u64, position: u64) -> () {
-    let pending = PendingQueueInsert { track_id: track_id, position: position }
-    let existing = s.pending_queue_inserts.find_index { item => item.track_id == track_id }
-    if existing is .Some(i) {
-        s.pending_queue_inserts[i] = pending
-    } else {
-        s.pending_queue_inserts.push(pending)
-    }
-}
-
-fn Session.place_pending_insert(mut s: Session, track_id: u64) -> Option<QueueEditRejected> {
-    let index = s.pending_queue_inserts.find_index { item => item.track_id == track_id }
-    match index {
-        .Some(i) => {
-            let pending: PendingQueueInsert = match std.Vec.try_remove(mut s.pending_queue_inserts, i) {
-                .Some(value) => value,
-                .None => return .None,
-            }
-            if (s.queue.find_index { item => item == track_id }).is_some() {
-                s.replan()
-                return .None
-            }
-            let position = std.num.min(pending.position, s.queue.len())
-            if s.preload_lock.active && position == 0u64 {
-                let rejection = s.record_preload_lock_refusal()
-                s.replan()
-                return .Some(rejection)
-            }
-            let _ = s.insert_queue_track(track_id, position)
-            .None
-        },
-        .None => {
-            s.replan()
-            .None
-        },
-    }
-}
-
 pub fn Session.finish_analysis(mut s: Session, move features: protocol.TrackFeatures) -> Option<QueueEditRejected> {
     let track_id = features.track_id
     s.clear_analysis_progress(track_id)
     s.clear_track_warning("missing_analysis", track_id)
     s.clear_track_warning("analysis_failed", track_id)
     s.store_features(move features)
-    s.ensure_pooled(track_id)
-    s.place_pending_insert(track_id)
+    .None
 }
 
 pub fn Session.fail_analysis(mut s: Session, failure: protocol.AnalysisFailure) -> () {
@@ -946,6 +993,9 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
         let message = "the Session is already playing"
         s.record_warning("already_playing", message, .None)
         fail StartRejected { code: "already_playing", message: message }
+    }
+    for track_id in s.queue.clone() {
+        s.ensure_pooled(track_id)
     }
     if s.pool.len() < 2u64 {
         let message = "Start needs at least two analysed Pool tracks; ${s.pool.len()} analysed"
@@ -1207,7 +1257,7 @@ pub fn Session.apply_stop(mut s: Session) -> () {
     s.head_preserved = false
     s.started_at_seconds = .None
     s.last_audio_error = .None
-    s.remove_all_pending_inserts()
+    s.pending_crate_queue = .None
 }
 
 pub fn Session.clear_start_pending(mut s: Session) -> () {

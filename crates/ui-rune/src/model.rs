@@ -7,11 +7,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_CRATE_METHOD, AnalysisStatus, CREATE_CRATE_METHOD, Crate, CrateTracksRequest,
-    CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD,
-    ImportLibraryRequest, LibrarySnapshot, LibraryTrack, OrderMode, PreloadLock,
-    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
-    RenameCrateRequest, RequestId, SessionSnapshot, TransportState,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
+    CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
+    DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
+    LibraryTrack, OrderMode, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
+    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
+    RENAME_CRATE_METHOD, ReanalyseTracksRequest, RemoveQueueEntryRequest, RenameCrateRequest,
+    RequestId, SessionSnapshot, TransportState,
 };
 use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
 
@@ -103,6 +105,11 @@ pub(crate) struct LibraryDrag {
     pub ids: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CrateDrag {
+    pub crate_id: usize,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -115,6 +122,7 @@ pub struct State {
     pub(crate) library_view: LibraryView,
     pub(crate) crate_menu_open: bool,
     pub(crate) crate_drop_hover: Option<usize>,
+    pub(crate) queue_drop_hover: bool,
     pub(crate) crate_dialog: Option<CrateDialog>,
     pub(crate) dialog_name: TextEdit,
     pub(crate) action_error: Option<String>,
@@ -143,6 +151,7 @@ impl Default for State {
             library_view: LibraryView::All,
             crate_menu_open: false,
             crate_drop_hover: None,
+            queue_drop_hover: false,
             crate_dialog: None,
             dialog_name: TextEdit::new(""),
             action_error: None,
@@ -582,6 +591,58 @@ impl State {
         let params = serde_json::to_value(DeleteCrateRequest { crate_id })
             .expect("delete_crate params serialize");
         self.send_intent(DELETE_CRATE_METHOD, params);
+    }
+
+    pub(crate) fn queue_disabled_reason(&self, track_id: usize) -> Option<&'static str> {
+        let Some(track) = self.library.tracks.iter().find(|track| track.track_id == track_id)
+        else {
+            return Some("Songs need to be analysed before they can be added to the queue");
+        };
+        if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
+            return Some("Songs need to be analysed before they can be added to the queue");
+        }
+        if self.snapshot.queue.contains(&track_id) {
+            return Some("Already in the Queue");
+        }
+        None
+    }
+
+    pub fn queue_track(&mut self, track_id: usize) {
+        if self.queue_disabled_reason(track_id).is_some() {
+            return;
+        }
+        let params = serde_json::to_value(AddToQueueRequest { track_id })
+            .expect("add_to_queue params serialize");
+        self.send_intent(ADD_TO_QUEUE_METHOD, params);
+    }
+
+    pub fn queue_crate(&mut self, crate_id: usize) {
+        if !self
+            .library
+            .crates
+            .iter()
+            .any(|crate_record| crate_record.crate_id == crate_id)
+        {
+            return;
+        }
+        let params = serde_json::to_value(QueueCrateRequest { crate_id })
+            .expect("queue_crate params serialize");
+        self.send_intent(QUEUE_CRATE_METHOD, params);
+    }
+
+    pub fn remove_queue_entry(&mut self, position: usize) {
+        let params = serde_json::to_value(RemoveQueueEntryRequest { position })
+            .expect("remove_queue_entry params serialize");
+        self.send_intent(REMOVE_QUEUE_ENTRY_METHOD, params);
+    }
+
+    pub(crate) fn set_queue_hover(&mut self, hovered: bool) {
+        self.queue_drop_hover = hovered;
+    }
+
+    pub(crate) fn drop_crate_on_queue(&mut self, crate_id: usize) {
+        self.queue_drop_hover = false;
+        self.queue_crate(crate_id);
     }
 
     pub fn add_tracks_to_crate(&mut self, crate_id: usize, track_ids: &[usize]) {

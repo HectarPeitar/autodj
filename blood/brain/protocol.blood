@@ -30,6 +30,7 @@ pub const STOP_METHOD: str = "stop"
 pub const IMPORT_LIBRARY_METHOD: str = "import_library"
 pub const REANALYSE_TRACKS_METHOD: str = "reanalyse_tracks"
 pub const ADD_TO_QUEUE_METHOD: str = "add_to_queue"
+pub const QUEUE_CRATE_METHOD: str = "queue_crate"
 pub const MOVE_QUEUE_ENTRY_METHOD: str = "move_queue_entry"
 pub const REMOVE_QUEUE_ENTRY_METHOD: str = "remove_queue_entry"
 pub const START_METHOD: str = "start"
@@ -482,7 +483,11 @@ pub struct LibraryListResponse {
 @derive(std.Json, std.Eq, Copy)
 pub struct AddToQueueRequest {
     pub track_id: u64,
-    pub position: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct QueueCrateRequest {
+    pub crate_id: u64,
 }
 
 @derive(std.Json, std.Eq, Copy)

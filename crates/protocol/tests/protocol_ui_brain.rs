@@ -6,8 +6,9 @@ use autodj_protocol::{
     CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, Diagnostic,
     IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress, ImportResponse,
     LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD,
-    OrderMode, PAUSE_METHOD, PreloadLock, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
-    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
+    OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
+    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
     SetPlannedLengthRequest, TransitionState, TransitionStatus, TransportState,
@@ -68,6 +69,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         IMPORT_LIBRARY_METHOD,
         REANALYSE_TRACKS_METHOD,
         ADD_TO_QUEUE_METHOD,
+        QUEUE_CRATE_METHOD,
         MOVE_QUEUE_ENTRY_METHOD,
         REMOVE_QUEUE_ENTRY_METHOD,
         START_METHOD,
@@ -102,9 +104,12 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
     assert_eq!(
         request_params::<AddToQueueRequest>(ADD_TO_QUEUE_METHOD, 0),
         AddToQueueRequest {
-            track_id: 1_000_002,
-            position: 1
+            track_id: 1_000_000
         }
+    );
+    assert_eq!(
+        request_params::<QueueCrateRequest>(QUEUE_CRATE_METHOD, 0),
+        QueueCrateRequest { crate_id: 7 }
     );
     assert_eq!(
         request_params::<MoveQueueEntryRequest>(MOVE_QUEUE_ENTRY_METHOD, 0),
