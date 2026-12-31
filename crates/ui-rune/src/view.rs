@@ -84,10 +84,11 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .color(k.muted),
         );
 
-    let gain_fill = el().w(70.0).h(4.0).radius(2.0).fill(k.accent);
+    let gain_fill = el().w(70.0).h(4.0).radius(2.0).fill(k.dim);
     let master = row()
         .key("master-controls")
-        .label("Master")
+        .label("Master placeholder")
+        .aria_disabled(true)
         .gap(8.0)
         .items_center()
         .child(section(k, "Master"))
@@ -98,7 +99,22 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .fill(k.track)
                 .child(gain_fill),
         )
-        .child(text("80%").font(k.numeric_small()).color(k.muted))
+        .child(text("80%").font(k.numeric_small()).color(k.dim))
+        .child(
+            row()
+                .key("master-placeholder")
+                .h(17.0)
+                .px(5.0)
+                .items_center()
+                .radius(2.0)
+                .fill(k.panel_deep)
+                .border(1.0, k.border)
+                .child(
+                    text("Placeholder")
+                        .font(TextStyle::new(8.5, 600.0))
+                        .color(k.muted),
+                ),
+        )
         .child(vu_placeholder(k));
 
     row()
@@ -131,7 +147,7 @@ fn vu_placeholder(k: Kit) -> El {
     let channel = |name: &str| {
         let mut segments = row().gap(1.5).items_center();
         for _ in 0..8 {
-            segments = segments.child(el().size(4.0, 5.0).radius(1.0).fill(k.track));
+            segments = segments.child(el().size(4.0, 5.0).radius(1.0).fill(k.border));
         }
         row()
             .gap(4.0)
@@ -141,7 +157,7 @@ fn vu_placeholder(k: Kit) -> El {
     };
     col()
         .key("master-vu")
-        .label("Master stereo level")
+        .label("Master stereo level placeholder")
         .gap(3.0)
         .child(channel("L"))
         .child(channel("R"))
@@ -216,14 +232,7 @@ fn waveform_strip(
         )
         .child(text(right_text).font(k.numeric_small()).color(k.text_soft));
 
-    let body = if let Some(features) = track {
-        let bars = waveform_bars(
-            k,
-            features.track_id,
-            40.0,
-            64,
-            if is_current { k.teal } else { k.accent },
-        );
+    let body = if track.is_some() {
         col()
             .w_full()
             .h_full()
@@ -231,7 +240,7 @@ fn waveform_strip(
             .px(8.0)
             .py(6.0)
             .child(overlay)
-            .child(bars)
+            .child(waveform_pending(k, format!("{key}-pending"), 40.0))
     } else {
         col()
             .w_full()
@@ -308,7 +317,7 @@ fn deck_card(
     };
     let title_text = track_title(track_id, track, is_current);
     let time_text = track
-        .map(|features| format!("-{}", format_time(features.duration)))
+        .map(|features| format_time(features.duration))
         .unwrap_or_else(|| "—".to_string());
     let head = row()
         .w_full()
@@ -324,6 +333,7 @@ fn deck_card(
         )
         .child(
             text(time_text)
+                .key(format!("{key}-time"))
                 .font(k.deck_time())
                 .color(if track.is_some() { k.text } else { k.dim }),
         );
@@ -351,10 +361,8 @@ fn deck_card(
                 .truncate(),
         );
 
-    let wave = if let Some(features) = track {
-        waveform_bars(k, features.track_id + 17, 32.0, 48, k.teal)
-            .h(34.0)
-            .px(2.0)
+    let wave = if track.is_some() {
+        waveform_pending(k, format!("{key}-pending"), 34.0)
     } else {
         el().h(34.0).w_full().center().child(
             text(if is_current {
@@ -1555,37 +1563,16 @@ fn track_facts(k: Kit, features: &TrackFeatures) -> El {
         )
 }
 
-fn waveform_bars(k: Kit, seed: usize, height: f32, count: usize, color: Color) -> El {
-    let mut bars = row().w_full().h(height).items_center().gap(2.0);
-    for index in 0..count {
-        let unit = hash_unit(seed, index);
-        let bar_height = ((height - 6.0) * (0.22 + 0.78 * unit)).max(2.0);
-        let bar_color = if unit > 0.78 {
-            k.orange
-        } else if unit > 0.5 {
-            color
-        } else {
-            k.teal.mix(color, 0.4)
-        };
-        bars = bars.child(
-            el().grow(1.0)
-                .h(bar_height)
-                .radius(1.0)
-                .fill(bar_color.alpha(0.85)),
-        );
-    }
-    bars
-}
-
-fn hash_unit(seed: usize, index: usize) -> f32 {
-    let mut x = (seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        ^ (index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x ^= x >> 30;
-    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x ^= x >> 27;
-    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^= x >> 31;
-    (x & 0xffff) as f32 / 65535.0
+fn waveform_pending(k: Kit, key: String, height: f32) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .h(height)
+        .items_center()
+        .justify_center()
+        .gap(5.0)
+        .child(el().size(6.0, 6.0).radius(3.0).border(1.5, k.dim))
+        .child(text("Waveform pending").font(k.tiny()).color(k.dim))
 }
 
 fn find_track(snapshot: &SessionSnapshot, id: usize) -> Option<&TrackFeatures> {
@@ -1804,6 +1791,67 @@ mod tests {
             "diagnostics summary missing"
         );
         assert!(!has_key(&rt, "error-screen"));
+    }
+
+    #[test]
+    fn playing_deck_cards_show_full_duration_until_live_position_exists() {
+        let rt = render(scene_state("playing"));
+        let elements = rt.elements();
+        let time_for = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .and_then(|element| element.text.clone())
+                .unwrap_or_else(|| panic!("{key} missing"))
+        };
+        assert_eq!(time_for("deck-current-time"), "0:40");
+        assert_eq!(time_for("deck-next-time"), "3:00");
+    }
+
+    #[test]
+    fn track_waveforms_show_pending_placeholder_instead_of_synthetic_bars() {
+        let rt = render(scene_state("playing"));
+        for key in [
+            "waveform-current-pending",
+            "waveform-next-pending",
+            "deck-current-pending",
+            "deck-next-pending",
+        ] {
+            assert!(has_key(&rt, key), "missing pending waveform {key}");
+        }
+        let pending = all_text(&rt)
+            .lines()
+            .filter(|line| *line == "Waveform pending")
+            .count();
+        assert_eq!(pending, 4, "expected four pending waveforms");
+    }
+
+    #[test]
+    fn master_gain_and_vu_are_disabled_and_marked_placeholder() {
+        let rt = render(scene_state("playing"));
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("Placeholder"),
+            "master placeholder marker missing: {texts}"
+        );
+        let elements = rt.elements();
+        let master = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("master-controls"))
+            .expect("master controls");
+        assert!(master.disabled, "master controls should be disabled");
+        let vu = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("master-vu"))
+            .expect("master VU");
+        assert!(vu.disabled, "master VU should be disabled");
+        assert!(
+            vu.label
+                .as_deref()
+                .is_some_and(|label| label.to_lowercase().contains("placeholder")),
+            "master VU label should mark the placeholder: {:?}",
+            vu.label
+        );
     }
 
     #[test]
