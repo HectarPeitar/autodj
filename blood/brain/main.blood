@@ -280,378 +280,30 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                         match move message {
                             .Request { id, method, params } => {
                                 logs.intent(id, method, params)
-                                if method == protocol.IMPORT_LIBRARY_METHOD {
-                                    match decode_ui_params<protocol.ImportLibraryRequest>(params) {
-                                        .Some(request) => {
-                                            let import_pending = pending.find_index { pending_request => pending_request.kind == PendingKind.Import }
-                                            if import_pending is .Some(_) {
-                                                let error = protocol.Message.Response {
-                                                    id: id,
-                                                    ok: .Unchanged,
-                                                    error: .Some(protocol.ResponseError {
-                                                        code: "busy",
-                                                        message: "a Library import is already in flight",
-                                                    }),
-                                                }
-                                                if !send_ui_reply(mut logs, error) {
-                                                    exit_code = 0u8
-                                                    running = false
-                                                }
-                                            } else {
-                                                let total_paths = request.paths.len()
-                                                match encode_params(protocol.ImportRequest { paths: request.paths }) {
-                                                    .Some(params) => {
-                                                        session.begin_import(total_paths)
-                                                        let engine_id = next_engine_id
-                                                        next_engine_id += 1u64
-                                                        let engine_request = protocol.Message.Request {
-                                                            id: engine_id,
-                                                            method: protocol.IMPORT_METHOD,
-                                                            params: params,
-                                                        }
-                                                        if send_engine(mut logs, mut engine, engine_request) {
-                                                            pending.push(PendingRequest {
-                                                                engine_id: engine_id,
-                                                                ui_id: .Some(id),
-                                                                kind: .Import,
-                                                                total_paths: total_paths,
-                                                            })
-                                                            if !send_snapshot(mut logs, session) {
-                                                                exit_code = 0u8
-                                                                running = false
-                                                            }
-                                                        } else {
-                                                            exit_code = 0u8
-                                                            running = false
-                                                        }
-                                                    },
-                                                    .None => {
-                                                        log("failed to encode import request params")
-                                                        exit_code = 1u8
-                                                        running = false
-                                                    },
-                                                }
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid import_library params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                let outcome: Outcome = if method == protocol.IMPORT_LIBRARY_METHOD {
+                                    handle_import_library_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.REANALYSE_TRACKS_METHOD {
-                                    match decode_ui_params<protocol.ReanalyseTracksRequest>(params) {
-                                        .Some(request) => {
-                                            match encode_params(protocol.ReanalyseRequest { track_ids: request.track_ids }) {
-                                                .Some(params) => {
-                                                    let engine_id = next_engine_id
-                                                    next_engine_id += 1u64
-                                                    let engine_request = protocol.Message.Request {
-                                                        id: engine_id,
-                                                        method: protocol.REANALYSE_METHOD,
-                                                        params: params,
-                                                    }
-                                                    if send_engine(mut logs, mut engine, engine_request) {
-                                                        pending.push(PendingRequest {
-                                                            engine_id: engine_id,
-                                                            ui_id: .Some(id),
-                                                            kind: .Reanalyse,
-                                                            total_paths: 0u64,
-                                                        })
-                                                    } else {
-                                                        exit_code = 0u8
-                                                        running = false
-                                                    }
-                                                },
-                                                .None => {
-                                                    log("failed to encode reanalyse request params")
-                                                    exit_code = 1u8
-                                                    running = false
-                                                },
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid reanalyse_tracks params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_reanalyse_tracks_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.SET_ORDER_MODE_METHOD {
-                                    match decode_ui_params<protocol.SetOrderModeRequest>(params) {
-                                        .Some(request) => {
-                                            let rejected: Option<str> = try {
-                                                session.set_order_mode(request.order_mode)?
-                                                .None
-                                            } catch {
-                                                UnsupportedOrderMode { .. } => .Some("order mode is not implemented yet"),
-                                            }
-                                            match rejected {
-                                                .Some(message) => {
-                                                    if !reply_error(mut logs, id, "not_implemented", message) {
-                                                        exit_code = 0u8
-                                                        running = false
-                                                    }
-                                                },
-                                                .None => {
-                                                    log_ordering(mut logs, session, "set_order_mode")
-                                                    log_next_track(mut logs, session, "set_order_mode", .None)
-                                                    if !reply_ok_and_snapshot(mut logs, id, session) {
-                                                        exit_code = 0u8
-                                                        running = false
-                                                    }
-                                                },
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid set_order_mode params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_set_order_mode_intent(mut logs, mut session, id, params)
                                 } else if method == protocol.ADD_TO_QUEUE_METHOD {
-                                    match decode_ui_params<protocol.AddToQueueRequest>(params) {
-                                        .Some(request) => {
-                                            let track_id = request.track_id
-                                            let position = request.position
-                                            let cached = (session.track_features.find_index { item => item.track_id == track_id }).is_some()
-                                            if cached {
-                                                let before_lock = session.preload_lock
-                                                let result: Result<QueueEditOutcome, QueueEditRejected> = try session.add_to_queue(track_id, position)
-                                                match result {
-                                                    .Ok(outcome) => {
-                                                        let outcome = finish_queue_edit(
-                                                            mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                            .Some(id), "add_to_queue", before_lock, .None, outcome.next_changed,
-                                                        )
-                                                        apply_outcome(outcome, mut exit_code, mut running)
-                                                    },
-                                                    .Err(rejection) => {
-                                                        let outcome = finish_queue_edit(
-                                                            mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                            .Some(id), "add_to_queue", before_lock, .Some(rejection), false,
-                                                        )
-                                                        apply_outcome(outcome, mut exit_code, mut running)
-                                                    },
-                                                }
-                                            } else {
-                                                let validation: Result<(), QueueEditRejected> = try session.validate_add_to_queue(track_id, position)
-                                                match validation {
-                                                    .Ok(()) => {
-                                                        let kind = PendingKind.AddToQueue { track_id: track_id, position: position }
-                                                        let outcome = request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
-                                                        apply_outcome(outcome, mut exit_code, mut running)
-                                                    },
-                                                    .Err(rejection) => {
-                                                        let before_lock = session.preload_lock
-                                                        let outcome = finish_queue_edit(
-                                                            mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                            .Some(id), "add_to_queue", before_lock, .Some(rejection), false,
-                                                        )
-                                                        apply_outcome(outcome, mut exit_code, mut running)
-                                                    },
-                                                }
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid add_to_queue params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_add_to_queue_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.MOVE_QUEUE_ENTRY_METHOD {
-                                    match decode_ui_params<protocol.MoveQueueEntryRequest>(params) {
-                                        .Some(request) => {
-                                            let before_lock = session.preload_lock
-                                            let result: Result<QueueEditOutcome, QueueEditRejected> = try session.move_queue_entry(request.from_position, request.to_position)
-                                            match result {
-                                                .Ok(outcome) => {
-                                                    let outcome = finish_queue_edit(
-                                                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                        .Some(id), "move_queue_entry", before_lock, .None, outcome.next_changed,
-                                                    )
-                                                    apply_outcome(outcome, mut exit_code, mut running)
-                                                },
-                                                .Err(rejection) => {
-                                                    let outcome = finish_queue_edit(
-                                                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                        .Some(id), "move_queue_entry", before_lock, .Some(rejection), false,
-                                                    )
-                                                    apply_outcome(outcome, mut exit_code, mut running)
-                                                },
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid move_queue_entry params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_move_queue_entry_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.REMOVE_QUEUE_ENTRY_METHOD {
-                                    match decode_ui_params<protocol.RemoveQueueEntryRequest>(params) {
-                                        .Some(request) => {
-                                            let before_lock = session.preload_lock
-                                            let result: Result<QueueEditOutcome, QueueEditRejected> = try session.remove_queue_entry(request.position)
-                                            match result {
-                                                .Ok(outcome) => {
-                                                    let outcome = finish_queue_edit(
-                                                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                        .Some(id), "remove_queue_entry", before_lock, .None, outcome.next_changed,
-                                                    )
-                                                    apply_outcome(outcome, mut exit_code, mut running)
-                                                },
-                                                .Err(rejection) => {
-                                                    let outcome = finish_queue_edit(
-                                                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
-                                                        .Some(id), "remove_queue_entry", before_lock, .Some(rejection), false,
-                                                    )
-                                                    apply_outcome(outcome, mut exit_code, mut running)
-                                                },
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid remove_queue_entry params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_remove_queue_entry_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
                                 } else if method == protocol.SET_PLANNED_LENGTH_METHOD {
-                                    match decode_ui_params<protocol.SetPlannedLengthRequest>(params) {
-                                        .Some(request) => {
-                                            let rejected = try {
-                                                let _ = session.set_planned_length(request.planned_length_seconds)?
-                                                false
-                                            } catch {
-                                                InvalidPlannedLength { .. } => true,
-                                            }
-                                            if rejected {
-                                                if !reply_error(mut logs, id, "invalid_request", "planned length must be a finite non-negative number") {
-                                                    exit_code = 0u8
-                                                    running = false
-                                                }
-                                            } else {
-                                                let elapsed = session.elapsed_seconds(clock_seconds())
-                                                log_ordering(mut logs, session, "planned_length_set")
-                                                log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
-                                                if !reply_ok_and_snapshot(mut logs, id, session) {
-                                                    exit_code = 0u8
-                                                    running = false
-                                                }
-                                            }
-                                        },
-                                        .None => {
-                                            if !reply_error(mut logs, id, "invalid_request", "invalid set_planned_length params") {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                        },
-                                    }
+                                    handle_set_planned_length_intent(mut logs, mut session, id, params)
                                 } else if method == protocol.START_METHOD {
-                                    let before_lock = session.preload_lock
-                                    let start_plan: Option<StartPlan> = try {
-                                        .Some(session.begin_start()?)
-                                    } catch {
-                                        StartRejected { code, message } => {
-                                            logs.warning(code.clone(), message.clone(), .None)
-                                            if !reply_error(mut logs, id, code, message) {
-                                                exit_code = 0u8
-                                                running = false
-                                            } else if !send_snapshot(mut logs, session) {
-                                                exit_code = 0u8
-                                                running = false
-                                            }
-                                            .None
-                                        },
-                                    }
-                                    if start_plan is .Some(_) {
-                                        session.mark_started(clock_seconds())
-                                        log_ordering(mut logs, session, "start")
-                                        log_next_track(mut logs, session, "start", .None)
-                                        log_lock_change(mut logs, before_lock, session.preload_lock, "start", session.playback_position)
-                                        let outcome = begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .Some(id))
-                                        apply_outcome(outcome, mut exit_code, mut running)
-                                    }
+                                    handle_start_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.PAUSE_METHOD {
-                                    let engine_id = next_engine_id
-                                    next_engine_id += 1u64
-                                    let request = protocol.Message.Request {
-                                        id: engine_id,
-                                        method: protocol.PAUSE_METHOD,
-                                        params: std.json.object().finish(),
-                                    }
-                                    if send_engine(mut logs, mut engine, request) {
-                                        pending.push(PendingRequest {
-                                            engine_id: engine_id,
-                                            ui_id: .Some(id),
-                                            kind: .Pause,
-                                            total_paths: 0u64,
-                                        })
-                                    } else {
-                                        exit_code = 0u8
-                                        running = false
-                                    }
+                                    handle_pause_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.RESUME_METHOD {
-                                    let engine_id = next_engine_id
-                                    next_engine_id += 1u64
-                                    let request = protocol.Message.Request {
-                                        id: engine_id,
-                                        method: protocol.RESUME_METHOD,
-                                        params: std.json.object().finish(),
-                                    }
-                                    if send_engine(mut logs, mut engine, request) {
-                                        pending.push(PendingRequest {
-                                            engine_id: engine_id,
-                                            ui_id: .Some(id),
-                                            kind: .Resume,
-                                            total_paths: 0u64,
-                                        })
-                                    } else {
-                                        exit_code = 0u8
-                                        running = false
-                                    }
+                                    handle_resume_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.NEXT_METHOD {
-                                    let engine_id = next_engine_id
-                                    next_engine_id += 1u64
-                                    let request = protocol.Message.Request {
-                                        id: engine_id,
-                                        method: protocol.NEXT_METHOD,
-                                        params: std.json.object().finish(),
-                                    }
-                                    if send_engine(mut logs, mut engine, request) {
-                                        pending.push(PendingRequest {
-                                            engine_id: engine_id,
-                                            ui_id: .Some(id),
-                                            kind: .Next,
-                                            total_paths: 0u64,
-                                        })
-                                    } else {
-                                        exit_code = 0u8
-                                        running = false
-                                    }
+                                    handle_next_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.STOP_METHOD {
-                                    let engine_id = next_engine_id
-                                    next_engine_id += 1u64
-                                    let request = protocol.Message.Request {
-                                        id: engine_id,
-                                        method: protocol.STOP_METHOD,
-                                        params: std.json.object().finish(),
-                                    }
-                                    if send_engine(mut logs, mut engine, request) {
-                                        pending.push(PendingRequest {
-                                            engine_id: engine_id,
-                                            ui_id: .Some(id),
-                                            kind: .Stop,
-                                            total_paths: 0u64,
-                                        })
-                                    } else {
-                                        exit_code = 0u8
-                                        running = false
-                                    }
+                                    handle_stop_intent(mut logs, mut engine, mut pending, mut next_engine_id, id)
                                 } else {
                                     let error = protocol.Message.Response {
                                         id: id,
@@ -661,11 +313,9 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                             message: "method ${method} is not implemented",
                                         }),
                                     }
-                                    if !send_ui_reply(mut logs, error) {
-                                        exit_code = 0u8
-                                        running = false
-                                    }
+                                    if send_ui_reply(mut logs, error) { .Continue } else { .ExitOk }
                                 }
+                                apply_outcome(outcome, mut exit_code, mut running)
                             },
                             _ => {
                                 log("unexpected message from UI: offending line \"${line}\"")
