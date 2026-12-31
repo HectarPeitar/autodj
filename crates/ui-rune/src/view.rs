@@ -5,9 +5,13 @@ use autodj_protocol::{
     MixPlanFallbackReason, PreloadLock, SessionSnapshot, TrackFeatures, TransitionState,
     TransitionStatus, TransportState,
 };
+use std::cell::Cell;
+use std::rc::Rc;
+
 use rune::{
-    Align, Color, Cx, DragPayload, El, FontWidth, GridTrack, PayloadHover, PayloadHoverPhase,
-    PointerEvent, ScrollSpec, TextCase, TextStyle, Tx, col, el, row, text, text_input,
+    Align, Color, Cx, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover, PayloadHoverPhase,
+    Phase, PointerEvent, ScrollPos, ScrollSpec, TextCase, TextStyle, Tx, col, el, row, text,
+    text_input,
 };
 
 use crate::model::{
@@ -606,6 +610,7 @@ fn bottom_columns(k: &Kit, state: &State) -> El {
             GridTrack::fixed(340.0),
         ])
         .gaps(0.0, 8.0)
+        .grid_rows(&[GridTrack::fr(1.0)])
         .child(library_rail(&k, state))
         .child(song_list(&k, state))
         .child(queue_panel(&k, &state.snapshot))
@@ -617,8 +622,79 @@ fn panel(k: Kit) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .radius(4.0)
+        .clip_rounded(4.0)
         .fill(k.panel)
         .border(1.0, k.border_soft)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ScrollThumbMetrics {
+    max: f32,
+    offset: f32,
+    travel: f32,
+}
+
+fn scroll_thumb(viewport: El, k: Kit, viewport_key: &'static str, thumb_key: &'static str) -> El {
+    let thumb_rect = Live::new([0.0; 4]);
+    let metrics = Rc::new(Cell::new(ScrollThumbMetrics::default()));
+    let update = thumb_rect.clone();
+    let update_metrics = Rc::clone(&metrics);
+    let viewport = viewport.on_scroll_offset(move |pos: ScrollPos| {
+        let (rect, next) = scroll_thumb_geometry(pos);
+        update_metrics.set(next);
+        update.set(rect);
+    });
+    let (_, _, outer, viewport) = viewport.wrap_scroll_area((file!(), line!(), column!()));
+    let drag_metrics = Rc::clone(&metrics);
+    let thumb = el()
+        .key(thumb_key)
+        .absolute(0.0, 0.0)
+        .live_rect(&thumb_rect)
+        .radius(2.0)
+        .fill(k.muted.alpha(0.55))
+        .a11y_hidden()
+        .on_drag_any(move |drag, tx| {
+            let metrics = drag_metrics.get();
+            if metrics.max <= 0.0 || metrics.travel <= 0.0 {
+                return;
+            }
+            match drag.phase {
+                Phase::Down => drag.data = metrics.offset,
+                Phase::Move => {
+                    let target = (drag.data + drag.dy * metrics.max / metrics.travel)
+                        .clamp(0.0, metrics.max);
+                    tx.scroll_to_y(viewport_key, target);
+                }
+                Phase::Up => {}
+            }
+        });
+    outer.child(viewport).child(thumb)
+}
+
+fn scroll_thumb_geometry(pos: ScrollPos) -> ([f32; 4], ScrollThumbMetrics) {
+    let width = pos.viewport[0];
+    let height = pos.viewport[1];
+    let max = pos.max[1];
+    if max <= 0.0 || width <= 0.0 || height <= 0.0 {
+        return ([0.0; 4], ScrollThumbMetrics::default());
+    }
+    let pad = 4.0;
+    let track_h = (height - pad * 2.0).max(0.0);
+    if track_h <= 0.0 {
+        return ([0.0; 4], ScrollThumbMetrics::default());
+    }
+    let thumb_h = (height * height / (height + max)).clamp(22.0_f32.min(track_h), track_h);
+    let ratio = (pos.offset[1] / max).clamp(0.0, 1.0);
+    let travel = (track_h - thumb_h).max(0.0);
+    let y = pad + travel * ratio;
+    (
+        [width - 6.0, y, 4.0, thumb_h],
+        ScrollThumbMetrics {
+            max,
+            offset: pos.offset[1],
+            travel,
+        },
+    )
 }
 
 fn library_rail(k: &Kit, state: &State) -> El {
@@ -640,14 +716,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            1.0,
-            if all_active {
-                k.accent_line
-            } else {
-                Color::TRANSPARENT
-            },
-        )
+        .border(1.0, if all_active { k.accent_line } else { k.border })
         .on_press(|state: &mut State| state.set_library_view(LibraryView::All))
         .child(library_mark(if all_active { k.accent } else { k.muted }))
         .child(
@@ -675,8 +744,21 @@ fn library_rail(k: &Kit, state: &State) -> El {
     for progress in progress_entries(snapshot, &state.library) {
         rail_children.push(analysis_card(k, progress));
     }
-    rail_children.push(row().w_full().px(2.0).pt(12.0).child(section(k, "Crates")));
-    let mut crate_list = col().key("crate-list").w_full().gap(1.0);
+    rail_children.push(
+        row()
+            .w_full()
+            .px(2.0)
+            .pt(12.0)
+            .pb(6.0)
+            .child(section(k, "Crates")),
+    );
+    let mut crate_list = col()
+        .key("crate-list")
+        .w_full()
+        .gap(6.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec::default());
     if state.library.crates.is_empty() {
         crate_list = crate_list.child(
             text("No crates yet")
@@ -689,12 +771,18 @@ fn library_rail(k: &Kit, state: &State) -> El {
             crate_list = crate_list.child(crate_row(&k, state, crate_record));
         }
     }
-    rail_children.push(crate_list);
+    rail_children.push(scroll_thumb(
+        crate_list,
+        k,
+        "crate-list",
+        "crate-list-scroll-thumb",
+    ));
     rail_children.push(
         row()
             .key("new-crate")
             .role("button")
             .label("New crate")
+            .mt(6.0)
             .h(26.0)
             .px(7.0)
             .gap(5.0)
@@ -791,7 +879,7 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
     } else if active {
         k.accent_line
     } else {
-        Color::TRANSPARENT
+        k.border
     };
     row()
         .key(format!("crate-row-{crate_id}"))
@@ -834,12 +922,16 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
                 .font(k.small())
                 .color(if active { k.text } else { k.text_soft })
                 .grow(1.0)
-                .truncate(),
+                .truncate()
+                .pt(2.0),
         )
         .child(
-            text(crate_record.track_ids.len().to_string())
-                .font(k.numeric_small())
-                .color(if active { k.accent } else { k.muted }),
+            el().size(18.0, 18.0).center().child(
+                text(crate_record.track_ids.len().to_string())
+                    .font(k.numeric_small())
+                    .color(if active { k.accent } else { k.muted })
+                    .pt(2.0),
+            ),
         )
         .child(
             el().key(format!("crate-rename-{crate_id}"))
@@ -863,7 +955,7 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
                 .on_press(move |state: &mut State| {
                     state.open_delete_crate_dialog(crate_id);
                 })
-                .child(text("×").font(TextStyle::new(12.0, 500.0)).color(k.muted)),
+                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
         )
 }
 
@@ -1052,6 +1144,7 @@ fn song_list(k: &Kit, state: &State) -> El {
         .key("song-rows")
         .w_full()
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default());
     if visible.is_empty() {
@@ -1087,7 +1180,7 @@ fn song_list(k: &Kit, state: &State) -> El {
         .children(diagnostics)
         .children(selection)
         .child(col_head)
-        .child(rows)
+        .child(scroll_thumb(rows, k, "song-rows", "song-rows-scroll-thumb"))
 }
 
 fn selection_bar(k: &Kit, state: &State) -> Option<El> {
@@ -1571,12 +1664,13 @@ fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
             .key("queue-rows")
             .w_full()
             .grow(1.0)
+            .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default());
         for (index, track_id) in snapshot.queue.iter().copied().enumerate() {
             rows = rows.child(queue_row(k, snapshot, index, track_id));
         }
-        rows
+        scroll_thumb(rows, k, "queue-rows", "queue-rows-scroll-thumb")
     };
 
     panel(k)
@@ -2251,6 +2345,123 @@ mod tests {
                 "{key} has zero size: {rect:?}"
             );
         }
+    }
+
+    fn overflowing_lists_state(queue_len: usize) -> State {
+        let mut state = scene_state("idle");
+        let base_track = state.library.tracks[0].clone();
+        state.library.tracks = (0..80)
+            .map(|i| LibraryTrack {
+                track_id: 1_000_000 + i,
+                title: format!("Track {i}"),
+                ..base_track.clone()
+            })
+            .collect();
+        state.library.crates = (0..30)
+            .map(|i| Crate {
+                crate_id: 100 + i,
+                name: format!("Crate {i}"),
+                track_ids: Vec::new(),
+            })
+            .collect();
+        let mut snapshot = state.snapshot.clone();
+        snapshot.queue = (0..queue_len).map(|i| 2_000_000 + i).collect();
+        state.snapshot = snapshot;
+        state
+    }
+
+    #[test]
+    fn overflowing_panels_stay_within_window_and_show_scroll_thumbs() {
+        let baseline = render(scene_state("idle"));
+        for thumb in ["crate-list-scroll-thumb", "song-rows-scroll-thumb"] {
+            if let Some((rect, _)) = baseline.presented(thumb) {
+                assert!(
+                    rect[2] == 0.0 || rect[3] == 0.0,
+                    "{thumb} should hide when content fits: {rect:?}"
+                );
+            }
+        }
+        let mut rt = render(overflowing_lists_state(40));
+        for key in ["library-rail", "song-list", "queue-panel"] {
+            let (base, _) = baseline.presented(key).expect("baseline panel rect");
+            let (rect, _) = rt.presented(key).expect("overflow panel rect");
+            assert!(
+                (rect[1] + rect[3] - (base[1] + base[3])).abs() < 1.0,
+                "{key} stretched: {rect:?} vs baseline {base:?}"
+            );
+            assert!(
+                rect[1] + rect[3] <= 800.0,
+                "{key} leaves the window: {rect:?}"
+            );
+        }
+        for (thumb, viewport) in [
+            ("crate-list-scroll-thumb", "crate-list"),
+            ("song-rows-scroll-thumb", "song-rows"),
+            ("queue-rows-scroll-thumb", "queue-rows"),
+        ] {
+            let (thumb_rect, _) = rt
+                .presented(thumb)
+                .unwrap_or_else(|| panic!("{thumb} missing"));
+            let (view_rect, _) = rt
+                .presented(viewport)
+                .unwrap_or_else(|| panic!("{viewport} missing"));
+            assert!(
+                thumb_rect[2] > 0.0 && thumb_rect[3] > 0.0,
+                "{thumb} hidden: {thumb_rect:?}"
+            );
+            assert!(
+                thumb_rect[1] >= view_rect[1] - 0.5
+                    && thumb_rect[1] + thumb_rect[3] <= view_rect[1] + view_rect[3] + 0.5,
+                "{thumb} outside {viewport}: {thumb_rect:?} vs {view_rect:?}"
+            );
+        }
+        let (before, _) = rt.presented("song-rows-scroll-thumb").unwrap();
+        let (view, _) = rt.presented("song-rows").unwrap();
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, -200.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (after, _) = rt.presented("song-rows-scroll-thumb").unwrap();
+        assert!(
+            after[1] > before[1],
+            "thumb did not follow scroll: {before:?} -> {after:?}"
+        );
+        let thumb_x = after[0] + after[2] / 2.0;
+        let thumb_y = after[1] + after[3] / 2.0;
+        rt.pointer_move(thumb_x, thumb_y);
+        rt.pointer_down(thumb_x, thumb_y);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(thumb_x, thumb_y + 30.0);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(thumb_x, thumb_y + 30.0);
+        rt.frame(1.0 / 60.0);
+        let (dragged, _) = rt.presented("song-rows-scroll-thumb").unwrap();
+        assert!(
+            dragged[1] > after[1],
+            "thumb drag did not scroll: {after:?} -> {dragged:?}"
+        );
+
+        let mut crate_state = overflowing_lists_state(0);
+        let crate_id = crate_state.library.crates[0].crate_id;
+        crate_state.library.crates[0].track_ids = crate_state
+            .library
+            .tracks
+            .iter()
+            .map(|track| track.track_id)
+            .collect();
+        crate_state.library_view = LibraryView::Crate(crate_id);
+        let mut crate_rt = render(crate_state);
+        let (before, _) = crate_rt.presented("song-rows-scroll-thumb").unwrap();
+        let (view, _) = crate_rt.presented("song-rows").unwrap();
+        crate_rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, -200.0);
+        for _ in 0..30 {
+            crate_rt.frame(1.0 / 60.0);
+        }
+        let (after, _) = crate_rt.presented("song-rows-scroll-thumb").unwrap();
+        assert!(
+            after[1] > before[1],
+            "crate-view thumb did not follow scroll: {before:?} -> {after:?}"
+        );
     }
 
     #[test]
