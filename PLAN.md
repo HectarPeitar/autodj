@@ -311,12 +311,6 @@ Manual Default fade adjustment is deferred to Phase 5.5.
 
 Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders.
 
-#### Library and imports (#26)
-
-- [x] Import files and a folder from the UI: tracks appear in `All tracks` with analysis status and progress (`Analysing n%`, `Analysed`, `Failed`, `Unanalysed`); imports never add tracks to the Queue or Session Pool automatically.
-- [x] Song list shows title (file-stem fallback), artist, length, BPM, key, energy and status; search filters by title/artist; click-to-sort headers sort the list; import errors are clear.
-- [x] Re-analyse a failed/unanalysed row forces fresh analysis; relaunch the app and confirm the same Library tracks reappear with stored analyses reused without re-analysis.
-
 #### Crates (#27)
 
 - [ ] Create an empty crate and a crate from selected tracks, rename one, delete one with confirmation, and confirm all persist across relaunch.
