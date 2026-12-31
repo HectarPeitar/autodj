@@ -621,8 +621,8 @@ fn library_rail(k: &Kit, state: &State) -> El {
                 .color(k.accent),
         );
 
-    let imports = row().gap(5.0).children([
-        small_action_button(k, "import-files", "+ Add files", |s, tx| {
+    let imports = row().mt(6.0).gap(5.0).children([
+        small_action_button(k, "import-files", "+ Add songs", |s, tx| {
             s.pick_import_files(tx)
         }),
         small_action_button(k, "import-folder", "+ Add folder", |s, tx| {
@@ -844,6 +844,8 @@ fn song_list(k: &Kit, state: &State) -> El {
         .px(8.0)
         .align_y(Align::Center)
         .radius(3.0)
+        .fill(k.panel_deep)
+        .border(1.0, k.border)
         .color(k.text)
         .placeholder("Search title or artist", k.dim)
         .on_edit(|state: &mut State| &mut state.search);
@@ -928,7 +930,10 @@ fn song_list(k: &Kit, state: &State) -> El {
 }
 
 fn diagnostics_list(k: Kit, state: &State) -> Option<El> {
-    let diagnostics = collect_diagnostics(&state.snapshot, state);
+    let diagnostics: Vec<DiagnosticEntry> = collect_diagnostics(&state.snapshot, state)
+        .into_iter()
+        .filter(|entry| state.notice_visible(&entry.message))
+        .collect();
     if diagnostics.is_empty() {
         return None;
     }

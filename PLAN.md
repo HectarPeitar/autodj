@@ -295,6 +295,7 @@ autodj/
 Settled design: `docs/phase-4-ui.md`, ADR-0004.
 
 - [x] Rune shell connects to Brain and renders Session state (#25).
+- [x] Persistent Library import, status and re-analysis (#26).
 - [ ] Protocol/types: title/artist in features; Library snapshot (tracks + crates); crate CRUD; queue ordered state and ordering intents; Queue-end behaviour; `session_live`; master gain/levels; track waveform/art reads; incoming mix window and manual-override flag in transition status; manual transition override/reset intents; sample fixtures on both links.
 - [ ] Engine: persistent Library/Crate queries and edits via openDJ crates; skip re-analysis when stored features exist; persist title, downsampled 3-band waveform summary and cover art; serve visuals; master gain and stereo VU events; Keylock on, Tempo reset after transitions, rate reset on load; accept a caller-supplied `MixPlan` override on arm.
 - [ ] Brain: explicit Queue model (Pool as Session tracks, Pins with top-opener pin and latest-pin reorder rule, ordered/unordered state), Crate bridge and persistence, ordering on request and on queue edits, Play gating and empty-Queue + open-Crate seeding, queue runout estimate, Queue-end Repeat/Stop setting, Library and live snapshots; manual phrase-plan crossover override (validation, bar snap, clamps, re-arm, custom snapshot state, Reset/clear rules, logs); terminal driver updated.
@@ -312,9 +313,9 @@ Run these checks in the windowed Rune UI with the sibling Brain and Engine binar
 
 #### Library and imports (#26)
 
-- [ ] Import files and a folder from the UI: tracks appear in `All tracks` with analysis status and progress (`Analysing n%`, `Analysed`, `Failed`, `Unanalysed`); imports never add tracks to the Queue or Session Pool automatically.
-- [ ] Song list shows title (file-stem fallback), artist, length, BPM, key, energy and status; search filters by title/artist; click-to-sort headers sort the list; import errors are clear.
-- [ ] Re-analyse a failed/unanalysed row forces fresh analysis; relaunch the app and confirm the same Library tracks reappear with stored analyses reused without re-analysis.
+- [x] Import files and a folder from the UI: tracks appear in `All tracks` with analysis status and progress (`Analysing n%`, `Analysed`, `Failed`, `Unanalysed`); imports never add tracks to the Queue or Session Pool automatically.
+- [x] Song list shows title (file-stem fallback), artist, length, BPM, key, energy and status; search filters by title/artist; click-to-sort headers sort the list; import errors are clear.
+- [x] Re-analyse a failed/unanalysed row forces fresh analysis; relaunch the app and confirm the same Library tracks reappear with stored analyses reused without re-analysis.
 
 #### Crates (#27)
 

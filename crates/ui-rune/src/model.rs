@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     AnalysisStatus, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
@@ -12,6 +13,14 @@ use autodj_protocol::{
 use rune::{AppHandle, FileDialogOptions, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
+
+const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
+
+struct Notice {
+    message: String,
+    expires_at: Instant,
+    expired: bool,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectionState {
@@ -80,6 +89,9 @@ pub struct State {
     pub(crate) fixture: bool,
     pub(crate) brain_path: Option<PathBuf>,
     spawning: bool,
+    notices: Vec<Notice>,
+    notice_timer: bool,
+    handle: Option<AppHandle<State>>,
 }
 
 impl Default for State {
@@ -97,6 +109,9 @@ impl Default for State {
             fixture: false,
             brain_path: None,
             spawning: false,
+            notices: Vec::new(),
+            notice_timer: false,
+            handle: None,
         }
     }
 }
@@ -104,6 +119,115 @@ impl Default for State {
 impl State {
     pub fn is_fixture(&self) -> bool {
         self.fixture
+    }
+
+    /// Whether a diagnostic message is still inside its on-screen lifetime.
+    pub(crate) fn notice_visible(&self, message: &str) -> bool {
+        if self.fixture {
+            return true;
+        }
+        self.notices
+            .iter()
+            .find(|notice| notice.message == message)
+            .is_none_or(|notice| !notice.expired)
+    }
+
+    fn sync_notices(&mut self) {
+        let mut messages: Vec<String> = self
+            .snapshot
+            .warnings
+            .iter()
+            .map(|warning| warning.message.clone())
+            .collect();
+        if let Some(warning) = self
+            .snapshot
+            .transition
+            .as_ref()
+            .and_then(|transition| transition.warning.as_ref())
+            && !messages.iter().any(|message| message == warning)
+        {
+            messages.push(warning.clone());
+        }
+        messages.extend(
+            self.snapshot
+                .errors
+                .iter()
+                .map(|error| error.message.clone()),
+        );
+        if let Some(error) = &self.action_error {
+            messages.push(error.clone());
+        }
+        self.notices
+            .retain(|notice| messages.iter().any(|message| *message == notice.message));
+        let mut added = false;
+        for message in messages {
+            if !self.notices.iter().any(|notice| notice.message == message) {
+                self.notices.push(Notice {
+                    message,
+                    expires_at: Instant::now() + NOTICE_LIFETIME,
+                    expired: false,
+                });
+                added = true;
+            }
+        }
+        if added {
+            let next = self
+                .notices
+                .iter()
+                .filter(|notice| !notice.expired)
+                .map(|notice| notice.expires_at)
+                .min();
+            if let Some(deadline) = next {
+                self.schedule_notice_timer(deadline.saturating_duration_since(Instant::now()));
+            }
+        }
+    }
+
+    fn schedule_notice_timer(&mut self, wait: Duration) {
+        if self.notice_timer {
+            return;
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        self.notice_timer = true;
+        let spawned = thread::Builder::new()
+            .name("notice-timer".into())
+            .spawn(move || {
+                thread::sleep(wait);
+                handle.update(|state: &mut State, tx: &mut Tx| {
+                    state.notice_timer = false;
+                    let changed = state.expire_notices_at(Instant::now());
+                    if changed {
+                        tx.instant();
+                    }
+                    let next = state
+                        .notices
+                        .iter()
+                        .filter(|notice| !notice.expired)
+                        .map(|notice| notice.expires_at)
+                        .min();
+                    if let Some(deadline) = next {
+                        state.schedule_notice_timer(
+                            deadline.saturating_duration_since(Instant::now()),
+                        );
+                    }
+                });
+            });
+        if spawned.is_err() {
+            self.notice_timer = false;
+        }
+    }
+
+    fn expire_notices_at(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for notice in &mut self.notices {
+            if !notice.expired && notice.expires_at <= now {
+                notice.expired = true;
+                changed = true;
+            }
+        }
+        changed
     }
 
     #[allow(dead_code)] // Test helper for exercising the search filter headlessly.
@@ -176,6 +300,7 @@ impl State {
         self.next_request_id += 1;
         if let Err(error) = link.send_request(id, method, params) {
             self.action_error = Some(error);
+            self.sync_notices();
         }
     }
 
@@ -194,7 +319,7 @@ impl State {
 
     pub(crate) fn pick_import_files(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Add files".into(),
+            title: "Add songs".into(),
             ..Default::default()
         }
         .filter(
@@ -206,7 +331,10 @@ impl State {
         tx.open_files(options, |state: &mut State, result, _| match result {
             Ok(Some(paths)) => state.import_paths(paths),
             Ok(None) => {}
-            Err(error) => state.action_error = Some(format!("File dialog unavailable: {error}")),
+            Err(error) => {
+                state.action_error = Some(format!("File dialog unavailable: {error}"));
+                state.sync_notices();
+            }
         });
     }
 
@@ -218,7 +346,10 @@ impl State {
         tx.open_folder(options, |state: &mut State, result, _| match result {
             Ok(Some(path)) => state.import_paths(vec![path]),
             Ok(None) => {}
-            Err(error) => state.action_error = Some(format!("Folder dialog unavailable: {error}")),
+            Err(error) => {
+                state.action_error = Some(format!("Folder dialog unavailable: {error}"));
+                state.sync_notices();
+            }
         });
     }
 
@@ -236,6 +367,7 @@ impl State {
             return;
         }
         self.spawning = true;
+        self.handle = Some(handle.clone());
         let brain_path = self.brain_path.clone();
         let spawn_handle = handle.clone();
         let spawned = thread::Builder::new()
@@ -308,6 +440,7 @@ impl State {
                     return false;
                 }
                 self.snapshot = snapshot;
+                self.sync_notices();
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
@@ -325,10 +458,12 @@ impl State {
             }
             BrainEvent::Response(Ok(_)) => {
                 self.action_error = None;
+                self.sync_notices();
                 false
             }
             BrainEvent::Response(Err(error)) => {
                 self.action_error = Some(format!("{}: {}", error.code, error.message));
+                self.sync_notices();
                 true
             }
             BrainEvent::Failed { code, message } => {
@@ -399,5 +534,38 @@ pub fn empty_snapshot() -> SessionSnapshot {
         warnings: Vec::new(),
         errors: Vec::new(),
         log_directory: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use autodj_protocol::Diagnostic;
+
+    fn warning(message: &str) -> Diagnostic {
+        Diagnostic {
+            code: "analysis_failed".into(),
+            message: message.into(),
+            track_id: None,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn diagnostics_hide_after_their_lifetime_and_return_when_readded() {
+        let mut first = empty_snapshot();
+        first.warnings.push(warning("bad import"));
+        let mut state = State::default();
+        state.apply_event(BrainEvent::Snapshot(first.clone()));
+        assert!(state.notice_visible("bad import"));
+        let expires = state.notices[0].expires_at;
+        assert!(!state.expire_notices_at(expires - Duration::from_millis(1)));
+        assert!(state.notice_visible("bad import"));
+        assert!(state.expire_notices_at(expires));
+        assert!(!state.notice_visible("bad import"));
+
+        state.apply_event(BrainEvent::Snapshot(empty_snapshot()));
+        state.apply_event(BrainEvent::Snapshot(first));
+        assert!(state.notice_visible("bad import"));
     }
 }

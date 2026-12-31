@@ -53,7 +53,7 @@ target/debug/autodj-ui-rune
 target/debug/autodj-ui-rune --scene playing --snap target/ui-playing.png --size 1280x800
 ```
 
-Headless scenes are `idle`, `analysing`, `playing` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it.
+Headless scenes are `idle`, `analysing`, `playing` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it. On Linux/WSLg the file pickers use the XDG FileChooser portal (`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gtk`); Windows uses the native dialog.
 
 Local development resolves the sibling openDJ checkout through `.cargo/config.toml`; see `docs/agents/rust.md` and `docs/agents/blood.md` for build and test notes.
 

@@ -159,7 +159,7 @@ section titles. Built from a small `Kit` derived from that palette on top of
   disabled with the Brain's warning when gated. Planned set length dropdown
   (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) and the Queue runout timer sit
   with the transport. Stop/Start primary; Next available while playing.
-- **Bottom left — Library rail**: `All tracks (N)`, import buttons (Add files,
+- **Bottom left — Library rail**: `All tracks (N)`, import buttons (Add songs,
   Add folder), flat `Crates` list, `+ New crate`, session warnings/errors count
   and log folder link. Selecting All tracks or a Crate switches the middle list
   (`All tracks` is the default on launch).
