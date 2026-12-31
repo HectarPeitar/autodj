@@ -1,14 +1,15 @@
 //! UI-owned state: the latest Session and Library snapshots, the Brain link,
 //! local search/sort controls and failure status.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     AnalysisStatus, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
-    OrderMode, PreloadLock, REANALYSE_TRACKS_METHOD, ReanalyseTracksRequest, SessionSnapshot,
-    TransportState,
+    OrderMode, PreloadLock, REANALYSE_TRACKS_METHOD, ReanalyseTracksRequest, RequestId,
+    SessionSnapshot, TransportState,
 };
 use rune::{AppHandle, FileDialogOptions, TextEdit, Tx};
 
@@ -16,8 +17,14 @@ use crate::brain::{BrainEvent, BrainLink};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum NoticeKey {
+    Message(String),
+    Request(RequestId),
+}
+
 struct Notice {
-    message: String,
+    key: NoticeKey,
     expires_at: Instant,
     expired: bool,
 }
@@ -84,6 +91,7 @@ pub struct State {
     pub(crate) sort_column: LibrarySortColumn,
     pub(crate) sort_ascending: bool,
     pub(crate) action_error: Option<String>,
+    pub(crate) response_errors: BTreeMap<RequestId, String>,
     pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
@@ -104,6 +112,7 @@ impl Default for State {
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
             action_error: None,
+            response_errors: BTreeMap::new(),
             next_request_id: 1,
             link: None,
             fixture: false,
@@ -121,49 +130,53 @@ impl State {
         self.fixture
     }
 
-    /// Whether a diagnostic message is still inside its on-screen lifetime.
-    pub(crate) fn notice_visible(&self, message: &str) -> bool {
+    /// Whether a diagnostic is still inside its on-screen lifetime.
+    pub(crate) fn notice_visible(&self, key: &NoticeKey) -> bool {
         if self.fixture {
             return true;
         }
         self.notices
             .iter()
-            .find(|notice| notice.message == message)
+            .find(|notice| notice.key == *key)
             .is_none_or(|notice| !notice.expired)
     }
 
     fn sync_notices(&mut self) {
-        let mut messages: Vec<String> = self
+        let mut keys: Vec<NoticeKey> = self
             .snapshot
             .warnings
             .iter()
-            .map(|warning| warning.message.clone())
+            .map(|warning| NoticeKey::Message(warning.message.clone()))
             .collect();
         if let Some(warning) = self
             .snapshot
             .transition
             .as_ref()
             .and_then(|transition| transition.warning.as_ref())
-            && !messages.iter().any(|message| message == warning)
+            && !keys.contains(&NoticeKey::Message(warning.clone()))
         {
-            messages.push(warning.clone());
+            keys.push(NoticeKey::Message(warning.clone()));
         }
-        messages.extend(
+        keys.extend(
             self.snapshot
                 .errors
                 .iter()
-                .map(|error| error.message.clone()),
+                .map(|error| NoticeKey::Message(error.message.clone())),
         );
         if let Some(error) = &self.action_error {
-            messages.push(error.clone());
+            keys.push(NoticeKey::Message(error.clone()));
         }
-        self.notices
-            .retain(|notice| messages.iter().any(|message| *message == notice.message));
+        keys.extend(
+            self.response_errors
+                .keys()
+                .map(|id| NoticeKey::Request(*id)),
+        );
+        self.notices.retain(|notice| keys.contains(&notice.key));
         let mut added = false;
-        for message in messages {
-            if !self.notices.iter().any(|notice| notice.message == message) {
+        for key in keys {
+            if !self.notices.iter().any(|notice| notice.key == key) {
                 self.notices.push(Notice {
-                    message,
+                    key,
                     expires_at: Instant::now() + NOTICE_LIFETIME,
                     expired: false,
                 });
@@ -456,15 +469,20 @@ impl State {
                 }
                 true
             }
-            BrainEvent::Response(Ok(_)) => {
-                self.action_error = None;
-                self.sync_notices();
-                false
-            }
-            BrainEvent::Response(Err(error)) => {
-                self.action_error = Some(format!("{}: {}", error.code, error.message));
-                self.sync_notices();
-                true
+            BrainEvent::Response { id, result } => {
+                let cleared_local = self.action_error.take().is_some();
+                let changed = match result {
+                    Ok(_) => self.response_errors.remove(&id).is_some(),
+                    Err(error) => {
+                        self.response_errors
+                            .insert(id, format!("{}: {}", error.code, error.message));
+                        true
+                    }
+                };
+                if changed || cleared_local {
+                    self.sync_notices();
+                }
+                changed || cleared_local
             }
             BrainEvent::Failed { code, message } => {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
@@ -540,7 +558,7 @@ pub fn empty_snapshot() -> SessionSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use autodj_protocol::Diagnostic;
+    use autodj_protocol::{Diagnostic, ResponseError};
 
     fn warning(message: &str) -> Diagnostic {
         Diagnostic {
@@ -551,21 +569,73 @@ mod tests {
         }
     }
 
+    fn response_error(id: RequestId, code: &str, message: &str) -> BrainEvent {
+        BrainEvent::Response {
+            id,
+            result: Err(ResponseError {
+                code: code.into(),
+                message: message.into(),
+            }),
+        }
+    }
+
+    fn response_ok(id: RequestId) -> BrainEvent {
+        BrainEvent::Response {
+            id,
+            result: Ok(serde_json::json!({})),
+        }
+    }
+
     #[test]
     fn diagnostics_hide_after_their_lifetime_and_return_when_readded() {
         let mut first = empty_snapshot();
         first.warnings.push(warning("bad import"));
         let mut state = State::default();
         state.apply_event(BrainEvent::Snapshot(first.clone()));
-        assert!(state.notice_visible("bad import"));
+        assert!(state.notice_visible(&NoticeKey::Message("bad import".into())));
         let expires = state.notices[0].expires_at;
         assert!(!state.expire_notices_at(expires - Duration::from_millis(1)));
-        assert!(state.notice_visible("bad import"));
+        assert!(state.notice_visible(&NoticeKey::Message("bad import".into())));
         assert!(state.expire_notices_at(expires));
-        assert!(!state.notice_visible("bad import"));
+        assert!(!state.notice_visible(&NoticeKey::Message("bad import".into())));
 
         state.apply_event(BrainEvent::Snapshot(empty_snapshot()));
         state.apply_event(BrainEvent::Snapshot(first));
-        assert!(state.notice_visible("bad import"));
+        assert!(state.notice_visible(&NoticeKey::Message("bad import".into())));
+    }
+
+    #[test]
+    fn out_of_order_responses_keep_errors_keyed_by_request() {
+        let mut state = State::default();
+        assert!(state.apply_event(response_error(
+            1,
+            "invalid_request",
+            "queue position out of range",
+        )));
+        assert!(state.apply_event(response_error(2, "busy", "an import is already running")));
+        assert!(state.notice_visible(&NoticeKey::Request(1)));
+        assert!(state.notice_visible(&NoticeKey::Request(2)));
+
+        assert!(state.apply_event(response_ok(2)));
+        assert!(state.notice_visible(&NoticeKey::Request(1)));
+        assert!(!state.response_errors.contains_key(&2));
+        assert!(
+            !state
+                .notices
+                .iter()
+                .any(|notice| notice.key == NoticeKey::Request(2))
+        );
+
+        assert!(!state.apply_event(response_ok(99)));
+        assert!(state.notice_visible(&NoticeKey::Request(1)));
+
+        assert!(state.apply_event(response_ok(1)));
+        assert!(state.response_errors.is_empty());
+        assert!(
+            !state
+                .notices
+                .iter()
+                .any(|notice| notice.key == NoticeKey::Request(1))
+        );
     }
 }
