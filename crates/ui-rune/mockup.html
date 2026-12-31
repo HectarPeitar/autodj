@@ -1,0 +1,1818 @@
+<!doctype html>
+<!--
+  PROTOTYPE — throwaway UI mockup, not production code.
+
+  Question: what should the Phase 4 Rune UI look like?
+  Source design: docs/phase-4-ui.md (settled layout, tokens and states).
+  No backend, no persistence, no real track metadata. All state is in memory.
+
+  Open in a browser, or run: xdg-open crates/ui-rune/mockup.html
+  Cycle states with ← / →, the floating bar, or ?state=<key>:
+    playing, stopped, analysing, empty, ordered, ordering,
+    fallback, settings, stop, close, error
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autodj — UI mockup</title>
+<style>
+  :root {
+    --bg: #0e0e10;
+    --panel: #1a1a1c;
+    --panel-deep: #161618;
+    --panel-3: #202024;
+    --row-alt: #1d1d20;
+    --border: #2b2b31;
+    --border-soft: #242428;
+    --text: #eeedf2;
+    --muted: #a2a1ac;
+    --dim: #6f6e7a;
+    --accent: #b69cff;
+    --accent-strong: #cbb8ff;
+    --accent-soft: rgba(182, 156, 255, .14);
+    --accent-line: rgba(182, 156, 255, .40);
+    --green: #58d68d;
+    --teal: #5bd6c4;
+    --amber: #f0b64a;
+    --orange: #ef8a34;
+    --red: #ff6a63;
+    --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 12px;
+    overflow: hidden;
+    min-width: 1100px;
+    min-height: 700px;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .num { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+  svg { display: block; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #2e2e35; border-radius: 4px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3b3b44; }
+
+  .app { height: 100vh; width: 100vw; display: flex; flex-direction: column; overflow: hidden; }
+
+  /* ── top bar ─────────────────────────────────────────────────────── */
+  .topbar {
+    height: 44px; flex: none;
+    display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+    padding: 0 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .top-left { display: flex; align-items: center; gap: 8px; }
+  .icon-btn {
+    width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 4px; border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+  }
+  .icon-btn:hover { background: #1a1a1d; color: var(--text); border-color: var(--border-soft); }
+  .icon-btn svg { width: 15px; height: 15px; }
+  .wordmark {
+    font-size: 15px; font-weight: 700; letter-spacing: .05em; color: #f4f2fb;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .wordmark::before {
+    content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--accent);
+    box-shadow: 0 0 10px rgba(182, 156, 255, .55);
+  }
+  .master { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .lbl {
+    font-size: 9.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--dim);
+    white-space: nowrap;
+  }
+  .gain {
+    -webkit-appearance: none; appearance: none;
+    width: 88px; height: 4px; border-radius: 2px; outline: none; cursor: pointer;
+    background: linear-gradient(to right, var(--accent) 0%, var(--accent) var(--fill, 80%), #2c2c33 var(--fill, 80%));
+  }
+  .gain::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 9px; height: 14px; border-radius: 2px; background: #eae4ff; border: 1px solid #8d78cc; cursor: pointer;
+  }
+  .gain::-moz-range-thumb {
+    width: 9px; height: 14px; border-radius: 2px; background: #eae4ff; border: 1px solid #8d78cc; cursor: pointer;
+  }
+  .gain-val { font-size: 11px; color: var(--muted); width: 32px; text-align: right; }
+  .vu-meter { display: flex; flex-direction: column; gap: 3px; margin-left: 4px; }
+  .vu-row { display: flex; align-items: center; gap: 4px; }
+  .vu-ch { font-size: 8px; color: var(--dim); width: 7px; line-height: 1; }
+  .vu-segs { display: flex; gap: 1.5px; height: 5px; }
+  .vu-seg { width: 4px; height: 5px; border-radius: 1px; background: #242429; transition: background .08s linear; }
+  .vu-seg.on.g { background: var(--green); }
+  .vu-seg.on.y { background: #e6c65c; }
+  .vu-seg.on.r { background: var(--red); }
+
+  /* ── waveform strips ─────────────────────────────────────────────── */
+  .strips { flex: none; padding: 10px 14px 2px; display: flex; flex-direction: column; gap: 6px; }
+  .strip {
+    position: relative; height: 64px; border-radius: 3px; overflow: hidden;
+    background: #111113; border: 1px solid #1f1f23;
+  }
+  .strip svg { width: 100%; height: 100%; }
+  .strip.empty {
+    display: flex; align-items: center; justify-content: center;
+    border-style: dashed; border-color: #232329; background: #101012;
+  }
+  .strip-empty { font-size: 11px; color: #555561; letter-spacing: .02em; }
+  .strip-overlay {
+    position: absolute; inset: 0; pointer-events: none;
+    display: flex; align-items: flex-start; justify-content: space-between; padding: 6px 8px;
+  }
+  .strip-left { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .badge {
+    font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    padding: 2px 5px; border-radius: 2px; line-height: 1.25; border: 1px solid transparent; flex: none;
+  }
+  .badge.current { color: #16121f; background: var(--accent); }
+  .badge.next { color: var(--muted); background: rgba(16, 16, 19, .82); border-color: #35353c; }
+  .strip-title {
+    font-size: 11px; color: #dedce6; background: rgba(12, 12, 14, .74);
+    padding: 2px 6px; border-radius: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px;
+  }
+  .strip-time {
+    font-size: 10.5px; color: #c9c8d2; background: rgba(12, 12, 14, .74);
+    padding: 2px 6px; border-radius: 2px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+
+  /* ── deck cards ──────────────────────────────────────────────────── */
+  .decks { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 14px 8px; }
+  .deck {
+    height: 104px; padding: 10px; min-width: 0;
+    display: flex; align-items: center; gap: 12px;
+    background: var(--panel); border: 1px solid var(--border-soft); border-radius: 4px;
+  }
+  .deck-art {
+    width: 84px; height: 84px; flex: none; border-radius: 3px; overflow: hidden;
+    background: #131316; border: 1px solid #232327;
+    display: flex; align-items: center; justify-content: center; color: #3a3a45;
+  }
+  .deck-art svg { width: 100%; height: 100%; }
+  .deck-body { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: space-between; }
+  .deck-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .deck-tag {
+    font-size: 8.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase;
+    padding: 2px 5px; border-radius: 2px; flex: none;
+  }
+  .deck-tag.current { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); }
+  .deck-tag.next { background: #202024; color: var(--muted); border: 1px solid #35353b; }
+  .deck-title {
+    font-size: 13px; font-weight: 650; color: #f3f2f7;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1;
+  }
+  .deck-title .artist { color: var(--muted); font-weight: 450; }
+  .deck-title .dash { color: #565662; margin: 0 2px; font-weight: 400; }
+  .deck-title .no-track { color: var(--muted); font-weight: 500; }
+  .deck-time { font-size: 20px; font-weight: 600; letter-spacing: .01em; color: #f5f4fa; flex: none; }
+  .deck-time.muted-time { color: var(--dim); }
+  .deck-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
+  .deck-facts { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .deck-facts b { color: #d9d7e2; font-weight: 550; }
+  .deck-facts .sep { color: #4a4a54; }
+  .deck-markers {
+    display: flex; align-items: center; gap: 3px; font-size: 10px; color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; justify-content: flex-end; min-width: 0;
+  }
+  .deck-markers .gap { width: 5px; }
+  .deck-markers span.num { color: #b9b7c4; }
+  .mk-dot { display: inline-block; width: 5px; height: 5px; border-radius: 1px; margin-right: 3px; vertical-align: 1px; flex: none; }
+  .mk-dot.lilac { background: var(--accent); }
+  .mk-dot.teal { background: var(--teal); }
+  .mk-dot.amber { background: var(--amber); }
+  .deck-wave {
+    height: 40px; margin-top: 2px; position: relative; overflow: hidden;
+    background: #111113; border: 1px solid #222226; border-radius: 2px;
+  }
+  .deck-wave svg { width: 100%; height: 100%; }
+  .mini-empty { height: 100%; display: flex; align-items: center; justify-content: center; font-size: 10px; color: #575762; }
+
+  /* ── transport ───────────────────────────────────────────────────── */
+  .transport { flex: none; padding: 2px 14px 0; }
+  .transport-main { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; min-height: 36px; }
+  .transport-left { display: flex; align-items: center; gap: 8px; }
+  .transport-center { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .transport-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .select-wrap { position: relative; display: inline-flex; }
+  select.planned {
+    appearance: none; -webkit-appearance: none;
+    height: 28px; min-width: 80px; padding: 0 24px 0 9px;
+    background: #19191c; border: 1px solid var(--border); border-radius: 3px;
+    color: #e9e7f0; font: inherit; font-size: 11.5px; cursor: pointer; outline: none;
+  }
+  select.planned:focus { border-color: var(--accent-line); }
+  .select-wrap::after {
+    content: ""; position: absolute; right: 9px; top: 50%; width: 5px; height: 5px;
+    border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+    transform: translateY(-70%) rotate(45deg); pointer-events: none;
+  }
+  .runout { display: flex; align-items: center; gap: 7px; }
+  .runout .num { font-size: 13px; font-weight: 600; color: #f0edf8; letter-spacing: .01em; }
+
+  .btn {
+    height: 30px; padding: 0 13px; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 3px; border: 1px solid #32323a; background: #1f1f23; color: #e9e8ef;
+    font: inherit; font-size: 11.5px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; cursor: pointer;
+  }
+  .btn:hover { background: #26262b; border-color: #3d3d46; }
+  .btn:disabled { opacity: .36; cursor: default; background: #1c1c20; border-color: #2a2a30; }
+  .btn.primary { background: var(--accent); border-color: #c3adff; color: #171221; font-weight: 700; }
+  .btn.primary:hover { background: var(--accent-strong); }
+  .btn.danger { background: #d94c4f; border-color: #e26669; color: #fff; font-weight: 650; }
+  .btn.danger:hover { background: #e35a5d; }
+  .btn.small { height: 23px; padding: 0 8px; font-size: 10.5px; gap: 4px; }
+  .btn.accent-outline { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .btn.accent-outline:hover { background: rgba(182, 156, 255, .22); }
+  .btn svg { width: 11px; height: 11px; flex: none; }
+
+  .transport-status {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-top: 5px; padding-bottom: 6px; min-height: 18px;
+  }
+  .ts-left {
+    display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 10.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ts-label { font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); flex: none; }
+  .ts-left strong { color: #dcdbe4; font-weight: 600; }
+  .ts-left strong.amber { color: var(--amber); }
+  .ts-left .sep { color: #4a4a52; }
+  .ts-left .warn-text { color: var(--amber); }
+  .lock-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--dim); white-space: nowrap; flex: none; }
+  .lock-chip.active {
+    color: var(--accent); background: var(--accent-soft); border: 1px solid rgba(182, 156, 255, .25);
+    padding: 2px 8px; border-radius: 10px;
+  }
+  .lock-chip svg { width: 10px; height: 10px; }
+
+  /* ── bottom panels ───────────────────────────────────────────────── */
+  .bottom {
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: 196px minmax(0, 1fr) 340px; gap: 8px;
+    padding: 0 14px 12px;
+  }
+  .panel {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    background: var(--panel); border: 1px solid var(--border-soft); border-radius: 4px; overflow: hidden;
+  }
+
+  /* library rail */
+  .rail { padding: 8px; }
+  .rail-item {
+    display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px;
+    border-radius: 3px; border: 1px solid transparent; font-size: 11.5px; color: #cfced8; cursor: pointer;
+  }
+  .rail-item:hover { background: #202024; }
+  .rail-item.active { background: var(--accent-soft); color: #eae4ff; border-color: rgba(182, 156, 255, .22); }
+  .rail-item > svg { width: 12px; height: 12px; color: var(--dim); flex: none; }
+  .rail-item.active > svg { color: var(--accent); }
+  .rail-item .count { margin-left: auto; font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .rail-item.active .count { color: #b9a6ee; }
+  .rail-imports { display: flex; gap: 5px; margin: 7px 0 2px; }
+  .rail-imports .btn { flex: 1; padding: 0 4px; height: 25px; font-size: 10.5px; }
+  .rail-section { display: flex; align-items: center; justify-content: space-between; margin: 12px 8px 5px; }
+  .crate-list { display: flex; flex-direction: column; gap: 1px; }
+  .crate-item { padding-left: 6px; }
+  .crate-actions { display: none; align-items: center; gap: 2px; margin-left: auto; }
+  .crate-item:hover .crate-actions, .crate-item.active .crate-actions { display: flex; }
+  .crate-item:hover .count, .crate-item.active .count { display: none; }
+  .crate-act {
+    width: 16px; height: 16px; padding: 0; border: none; background: transparent; color: var(--dim);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    font: inherit; font-size: 10px; border-radius: 2px; line-height: 1;
+  }
+  .crate-act:hover { color: var(--text); background: #26262c; }
+  .crate-act.danger:hover { color: var(--red); background: rgba(255, 106, 99, .1); }
+  .crate-act svg { width: 9px; height: 9px; }
+  .rail-new {
+    margin: 4px 4px 0; height: 26px; display: flex; align-items: center; gap: 5px; padding: 0 7px;
+    border: 1px dashed #34343b; background: transparent; color: var(--muted);
+    font: inherit; font-size: 11px; border-radius: 3px; cursor: pointer;
+  }
+  .rail-new:hover { color: var(--text); border-color: #474750; background: #1f1f23; }
+  .rail-analysis { margin: 8px 2px 0; padding: 7px 8px; border: 1px solid #2a2a30; border-radius: 3px; background: #161619; }
+  .rail-analysis-row { display: flex; align-items: center; justify-content: space-between; font-size: 10px; color: var(--muted); margin-bottom: 5px; }
+  .rail-analysis-row b { color: #d9d5e8; font-weight: 600; }
+  .rail-analysis-row .num { color: var(--amber); }
+  .bar-track { height: 3px; border-radius: 2px; background: #26262c; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 2px; background: var(--amber); }
+  .rail-spacer { flex: 1; }
+  .rail-foot {
+    border-top: 1px solid var(--border-soft); margin: 6px 2px 0; padding-top: 7px;
+    display: flex; flex-direction: column; gap: 5px; font-size: 10px; color: var(--dim);
+  }
+  .rail-foot .warnline { display: flex; align-items: center; gap: 5px; color: var(--amber); }
+  .rail-foot .okline { display: flex; align-items: center; gap: 5px; color: var(--dim); }
+  .rail-foot .logline {
+    display: flex; align-items: center; gap: 5px; color: var(--muted); cursor: pointer;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rail-foot .logline:hover { color: var(--text); }
+  .rail-foot svg { width: 10px; height: 10px; flex: none; }
+
+  /* song list */
+  .list-head {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px 7px;
+    border-bottom: 1px solid var(--border-soft); flex: none;
+  }
+  .list-title-wrap { display: flex; align-items: baseline; gap: 7px; min-width: 0; flex: 1; }
+  .list-title { font-size: 12.5px; font-weight: 650; color: #f1f0f6; white-space: nowrap; }
+  .list-count { font-size: 10.5px; color: var(--dim); white-space: nowrap; }
+  .search { position: relative; display: flex; align-items: center; flex: none; }
+  .search svg { position: absolute; left: 7px; width: 11px; height: 11px; color: var(--dim); pointer-events: none; }
+  .search input {
+    width: 164px; height: 26px; padding: 0 8px 0 23px;
+    background: #131316; border: 1px solid #2c2c32; border-radius: 3px;
+    color: var(--text); font: inherit; font-size: 11px; outline: none; user-select: text;
+  }
+  .search input::placeholder { color: #5d5d68; }
+  .search input:focus { border-color: var(--accent-line); box-shadow: 0 0 0 2px rgba(182, 156, 255, .08); }
+  .notice {
+    display: flex; align-items: center; gap: 6px; padding: 5px 10px; flex: none;
+    font-size: 10.5px; color: #f2c56d; background: rgba(240, 182, 74, .08);
+    border-bottom: 1px solid rgba(240, 182, 74, .2);
+  }
+  .notice svg { width: 11px; height: 11px; flex: none; }
+  #list-dynamic { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .selection-bar {
+    display: flex; align-items: center; gap: 5px; padding: 4px 10px; flex: none;
+    background: #1d1c25; border-bottom: 1px solid rgba(182, 156, 255, .18); font-size: 10.5px;
+  }
+  .selection-bar .sel-count { color: var(--accent); font-weight: 600; margin-right: 3px; white-space: nowrap; }
+  .selection-bar .btn { height: 21px; font-size: 10px; padding: 0 7px; }
+  .col-head, .trow {
+    display: grid;
+    grid-template-columns: minmax(60px, 1.5fr) minmax(40px, 1fr) 42px 36px 28px 46px 122px 58px;
+    gap: 6px; align-items: center; padding: 0 8px;
+  }
+  .crate-view .col-head, .crate-view .trow {
+    grid-template-columns: minmax(54px, 1.5fr) minmax(36px, 1fr) 42px 36px 28px 46px 122px 84px;
+  }
+  .col-head {
+    height: 24px; flex: none; background: #171719; border-bottom: 1px solid var(--border-soft);
+  }
+  .col-head .th {
+    font-size: 8.6px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--dim); white-space: nowrap; overflow: hidden;
+  }
+  .col-head .th.num { text-align: right; }
+  .rows { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+  .trow {
+    height: 32px; font-size: 11.5px; color: #d8d7e0; cursor: default;
+    border-bottom: 1px solid rgba(255, 255, 255, .03);
+  }
+  .trow:nth-child(odd) { background: #161619; }
+  .trow:nth-child(even) { background: #19191c; }
+  .trow:hover { background: #202025; }
+  .trow.selected { background: rgba(182, 156, 255, .13) !important; box-shadow: inset 2px 0 0 var(--accent); }
+  .trow .cell { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .trow.in-queue .cell { opacity: .42; }
+  .trow.in-queue.selected .cell { opacity: .8; }
+  .trow .title { font-weight: 550; color: #ecebf2; }
+  .trow .artist { color: var(--muted); }
+  .trow .num { text-align: right; font-size: 10.8px; color: #c9c7d3; }
+  .action-status { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+  .status-cell { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; white-space: nowrap; flex: none; }
+  .st-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: #5a5a65; }
+  .status-ok { color: #9e9da9; }
+  .status-ok .st-dot { background: var(--green); }
+  .status-warn { color: var(--amber); }
+  .status-warn .st-dot { background: var(--amber); animation: pulse 1.2s infinite; }
+  .status-bad { color: var(--red); }
+  .status-bad .st-dot { background: var(--red); }
+  .status-muted { color: var(--dim); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+  .link-btn {
+    background: none; border: none; padding: 0; font: inherit; font-size: 10px; color: var(--muted);
+    text-decoration: underline; text-underline-offset: 2px; cursor: pointer; white-space: nowrap; flex: none;
+  }
+  .link-btn:hover { color: var(--text); }
+  .epill {
+    display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 16px; border-radius: 2px;
+    font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ec);
+    background: color-mix(in srgb, var(--ec) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ec) 30%, transparent);
+  }
+  .action-cell { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+  .qbtn {
+    height: 21px; padding: 0 7px; border-radius: 2px; border: 1px solid #34343c; background: #222227;
+    color: #dedde6; font: inherit; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  }
+  .qbtn:hover:not(:disabled) { border-color: var(--accent-line); color: #f1ecff; background: rgba(182, 156, 255, .12); }
+  .qbtn:disabled { opacity: .35; cursor: default; }
+  .xbtn {
+    width: 21px; height: 21px; display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 2px; border: 1px solid #2e2e35; background: transparent; color: var(--dim);
+    font: inherit; font-size: 10px; cursor: pointer; flex: none;
+  }
+  .xbtn:hover { color: var(--red); border-color: rgba(255, 106, 99, .4); background: rgba(255, 106, 99, .08); }
+  .list-empty { padding: 26px 16px; text-align: center; color: var(--dim); font-size: 11px; }
+
+  /* queue */
+  .queue-head {
+    padding: 8px 10px 7px; flex: none; display: flex; flex-direction: column; gap: 5px;
+    border-bottom: 1px solid var(--border-soft); background: #19191c;
+  }
+  .queue-head-top { display: flex; align-items: center; gap: 7px; }
+  .panel-title { font-size: 11px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: #dedce7; }
+  .qbadge {
+    font-size: 8.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    padding: 2px 5px; border-radius: 2px; border: 1px solid transparent;
+  }
+  .qbadge.ordered { color: #7be0a2; background: rgba(88, 214, 141, .1); border-color: rgba(88, 214, 141, .26); }
+  .qbadge.unordered { color: var(--amber); background: rgba(240, 182, 74, .1); border-color: rgba(240, 182, 74, .28); }
+  .queue-head-top .btn { margin-left: auto; }
+  .queue-sub { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .queue-sub .num { color: #d5d3df; }
+  .qrows { flex: 1; min-height: 0; overflow-y: auto; }
+  .qrow {
+    display: flex; align-items: center; gap: 7px; padding: 0 8px; height: 44px; position: relative;
+    border-bottom: 1px solid rgba(255, 255, 255, .035);
+  }
+  .qrow:nth-child(even) { background: #1c1c1f; }
+  .qrow:hover { background: #202024; }
+  .qrow.locked {
+    background: linear-gradient(90deg, rgba(182, 156, 255, .10), rgba(182, 156, 255, .02) 70%, transparent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .qrow.locked:hover { background: linear-gradient(90deg, rgba(182, 156, 255, .15), rgba(182, 156, 255, .03) 70%, transparent); }
+  .q-grip { width: 8px; flex: none; display: flex; align-items: center; justify-content: center; color: #4a4a54; cursor: grab; }
+  .q-grip svg { width: 8px; height: 12px; }
+  .q-pos { width: 14px; flex: none; text-align: right; font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .q-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .q-title {
+    display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 550; color: #ecebf2;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .q-flag {
+    font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase;
+    padding: 1px 4px; border-radius: 2px; flex: none;
+  }
+  .q-flag.next { color: var(--accent); background: var(--accent-soft); border: 1px solid rgba(182, 156, 255, .28); }
+  .q-lock { display: inline-flex; color: var(--accent); flex: none; }
+  .q-lock svg { width: 10px; height: 10px; }
+  .q-sub { font-size: 10px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .q-dur { flex: none; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .q-actions { flex: none; width: 38px; display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+  .pin-ic { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; color: #4f4f5a; }
+  .pin-ic.on { color: var(--accent); }
+  .pin-ic svg { width: 11px; height: 11px; }
+  .q-remove {
+    width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center;
+    border: none; background: transparent; color: #5d5d68; font: inherit; font-size: 10.5px;
+    cursor: pointer; border-radius: 2px;
+  }
+  .q-remove:hover:not(:disabled) { color: var(--red); background: rgba(255, 106, 99, .1); }
+  .q-remove:disabled { opacity: .28; cursor: default; }
+  .queue-empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 0 34px; gap: 8px;
+  }
+  .qe-icon {
+    width: 34px; height: 34px; border-radius: 50%; border: 1px dashed #3a3a44;
+    display: flex; align-items: center; justify-content: center; color: #5c5c68;
+  }
+  .qe-icon svg { width: 15px; height: 15px; }
+  .qe-title { font-size: 12px; font-weight: 600; color: #c9c7d3; }
+  .qe-text { font-size: 10.5px; line-height: 1.5; color: var(--dim); }
+
+  /* ── dialogs ─────────────────────────────────────────────────────── */
+  .overlay {
+    position: fixed; inset: 0; z-index: 40;
+    background: rgba(7, 7, 9, .66);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .dialog {
+    width: 420px; max-width: calc(100vw - 40px); padding: 20px 20px 16px;
+    background: #1b1b1e; border: 1px solid #34343c; border-radius: 8px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .6);
+  }
+  .dialog-title { font-size: 15px; font-weight: 650; color: #f4f3f8; margin-bottom: 7px; }
+  .dialog-body { font-size: 12px; line-height: 1.55; color: var(--muted); }
+  .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .dialog-ordering { width: 390px; }
+  .progress { margin-top: 16px; height: 4px; border-radius: 2px; background: #28282e; overflow: hidden; position: relative; }
+  .progress-bar {
+    position: absolute; top: 0; bottom: 0; width: 36%; border-radius: 2px; background: var(--accent);
+    animation: indeterminate 1.25s cubic-bezier(.45, .05, .55, .95) infinite;
+  }
+  @keyframes indeterminate { 0% { left: -36%; } 100% { left: 100%; } }
+
+  .dialog-settings { width: 500px; }
+  .setting { margin-bottom: 14px; }
+  .setting-label {
+    font-size: 9.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--dim); margin-bottom: 7px;
+  }
+  .seg-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .seg-opt {
+    display: flex; align-items: flex-start; gap: 8px; text-align: left; padding: 9px 10px;
+    border-radius: 4px; border: 1px solid #303038; background: #17171a; color: inherit; font: inherit; cursor: pointer;
+  }
+  .seg-opt:hover { border-color: #3e3e48; }
+  .seg-opt.selected { border-color: var(--accent-line); background: rgba(182, 156, 255, .1); }
+  .radio {
+    width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid #4a4a56;
+    margin-top: 2px; flex: none; position: relative;
+  }
+  .seg-opt.selected .radio { border-color: var(--accent); }
+  .seg-opt.selected .radio::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: var(--accent); }
+  .seg-title { display: block; font-size: 12px; font-weight: 600; color: #ecebf3; }
+  .seg-desc { display: block; font-size: 10.5px; color: var(--dim); line-height: 1.45; margin-top: 2px; }
+  .settings-note { font-size: 10px; color: var(--dim); margin: -6px 0 14px; }
+  .settings-divider { height: 1px; background: var(--border-soft); margin: 14px 0; }
+  .kv {
+    display: grid; grid-template-columns: 92px 1fr; row-gap: 7px; column-gap: 10px;
+    font-size: 11px; align-items: baseline;
+  }
+  .kv dt {
+    font-size: 9.5px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--dim);
+  }
+  .kv dd { color: #d3d1dc; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .kv dd.mono { font-family: var(--mono); font-size: 10px; color: #b9b7c4; }
+  .kv .dot-ok { width: 5px; height: 5px; border-radius: 50%; background: var(--green); flex: none; }
+  .inline-btn {
+    background: #202024; border: 1px solid #33333b; border-radius: 2px; color: var(--muted);
+    font: inherit; font-size: 10px; padding: 2px 6px; cursor: pointer; margin-left: 4px;
+  }
+  .inline-btn:hover { color: var(--text); border-color: #454550; }
+
+  /* ── link-failure screen ─────────────────────────────────────────── */
+  .error-screen {
+    height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    position: relative; padding: 40px;
+    background: radial-gradient(circle at 50% 35%, #17151d 0%, #0e0e10 62%);
+  }
+  .error-brand {
+    position: absolute; top: 18px; left: 0; right: 0; text-align: center;
+    font-size: 13px; font-weight: 700; letter-spacing: .05em; color: #d9d6e6;
+  }
+  .error-brand::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 2px;
+    background: var(--accent); margin-right: 7px; vertical-align: 1px;
+  }
+  .error-card { width: 460px; max-width: 90vw; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .error-icon {
+    width: 46px; height: 46px; border-radius: 50%; margin-bottom: 16px;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(255, 106, 99, .35); background: rgba(255, 106, 99, .1); color: var(--red);
+  }
+  .error-icon svg { width: 22px; height: 22px; }
+  .error-title { font-size: 20px; font-weight: 650; color: #f4f3f8; margin-bottom: 8px; }
+  .error-msg { font-size: 13px; color: #d5d3df; margin-bottom: 8px; }
+  .error-detail { font-size: 11.5px; line-height: 1.6; color: var(--muted); max-width: 370px; }
+  .error-meta {
+    margin-top: 20px; padding: 5px 10px; border-radius: 3px;
+    font-family: var(--mono); font-size: 10px; color: var(--dim);
+    background: #151518; border: 1px solid var(--border-soft);
+  }
+
+  /* ── prototype switcher (not part of the design) ─────────────────── */
+  .proto-bar {
+    position: fixed; z-index: 100; left: 50%; bottom: 14px; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 2px; padding: 3px 4px;
+    background: #f4f3f7; color: #17171a; border-radius: 20px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .08);
+    font-family: var(--font); font-size: 11px; user-select: none; white-space: nowrap;
+  }
+  .proto-tag { font-size: 8px; font-weight: 800; letter-spacing: .09em; color: #7d7b86; padding: 0 4px 0 8px; }
+  .proto-arrow {
+    width: 24px; height: 24px; border-radius: 50%; border: none; background: transparent;
+    color: #26262c; font-size: 15px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .proto-arrow:hover { background: #e3e1e9; }
+  .proto-label-wrap { position: relative; }
+  .proto-label {
+    border: none; background: transparent; font: inherit; font-weight: 650; color: #17171a;
+    padding: 4px 7px; border-radius: 14px; cursor: pointer; white-space: nowrap; min-width: 186px; text-align: center;
+  }
+  .proto-label:hover { background: #e9e7ee; }
+  .proto-menu {
+    position: absolute; bottom: 36px; left: 50%; transform: translateX(-50%);
+    background: #f4f3f7; color: #17171a; border-radius: 8px; padding: 4px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .5);
+    display: flex; flex-direction: column; min-width: 240px; max-height: 62vh; overflow: auto;
+  }
+  .proto-menu[hidden] { display: none; }
+  .proto-menu button {
+    border: none; background: transparent; text-align: left; font: inherit; font-size: 11px;
+    padding: 6px 8px; border-radius: 4px; cursor: pointer; color: #26262c;
+    display: flex; justify-content: space-between; gap: 12px;
+  }
+  .proto-menu button:hover { background: #e4e2ea; }
+  .proto-menu button.cur { font-weight: 700; }
+  .proto-menu .num { color: #86848f; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="app" class="app"></div>
+<div id="overlay-root"></div>
+<div class="proto-bar" id="proto-bar">
+  <span class="proto-tag">PROTOTYPE</span>
+  <button class="proto-arrow" data-act="prev" title="Previous state (←)">‹</button>
+  <div class="proto-label-wrap">
+    <button class="proto-label" id="proto-label" title="Choose a state">…</button>
+    <div class="proto-menu" id="proto-menu" hidden></div>
+  </div>
+  <button class="proto-arrow" data-act="next" title="Next state (→)">›</button>
+</div>
+
+<script>
+/* ───────────────────────────── icons ─────────────────────────────── */
+const ICON = {
+  gear: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>',
+  play: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 2.5v11l9-5.5z"/></svg>',
+  pause: '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.4" y="2.5" width="3.2" height="11" rx=".6"/><rect x="9.4" y="2.5" width="3.2" height="11" rx=".6"/></svg>',
+  stop: '<svg viewBox="0 0 16 16" fill="currentColor"><rect x="3.2" y="3.2" width="9.6" height="9.6" rx="1.2"/></svg>',
+  next: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M3 2.8v10.4l7.4-5.2z"/><rect x="11.2" y="2.8" width="2" height="10.4" rx=".5"/></svg>',
+  lock: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3.2" y="7" width="9.6" height="6.5" rx="1.3"/><path d="M5.4 7V5.2a2.6 2.6 0 0 1 5.2 0V7"/></svg>',
+  pin: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M9.9 1.7l4.4 4.4-1.2 1.2-1-.3-2.4 2.4.3 2-1 1-2.5-2.5-3.2 3.2-.8-.8 3.2-3.2L3.2 6.6l1-1 2 .3 2.4-2.4-.3-1z"/></svg>',
+  search: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L14 14"/></svg>',
+  folder: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.8 4.2h4l1.4 1.6h7v6.4a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z"/></svg>',
+  library: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.2 4h11.6M2.2 8h11.6M2.2 12h7.5"/></svg>',
+  warning: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 2.2l6 11H2z"/><path d="M8 6.2v3.4M8 11.3v.2" stroke-linecap="round"/></svg>',
+  grip: '<svg viewBox="0 0 8 14" fill="currentColor"><circle cx="2" cy="3" r="1"/><circle cx="6" cy="3" r="1"/><circle cx="2" cy="7" r="1"/><circle cx="6" cy="7" r="1"/><circle cx="2" cy="11" r="1"/><circle cx="6" cy="11" r="1"/></svg>',
+  queue: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M5.5 3.5h8.2M5.5 8h8.2M5.5 12.5h8.2M2.2 3.5h.2M2.2 8h.2M2.2 12.5h.2"/></svg>',
+  alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>',
+  close: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  x: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+};
+
+/* ───────────────────────────── data ──────────────────────────────── */
+// Neutral labels only: no real track titles, artists or filenames.
+const TRACKS = [
+  { id: 1,  title: 'Track 01', artist: 'Artist A', duration: 222, bpm: 120, key: '8A',  energy: 4 },
+  { id: 2,  title: 'Track 02', artist: 'Artist B', duration: 258, bpm: 122, key: '8A',  energy: 5 },
+  { id: 3,  title: 'Track 03', artist: 'Artist C', duration: 185, bpm: 124, key: '9A',  energy: 6 },
+  { id: 4,  title: 'Track 04', artist: 'Artist A', duration: 252, bpm: 126, key: '9A',  energy: 7,
+    phrases: [['Intro', 0, 20], ['Verse', 20, 60], ['Chorus', 60, 100], ['Verse', 100, 140], ['Chorus', 140, 176], ['Bridge', 176, 210], ['Chorus', 210, 234], ['Outro', 234, 252]] },
+  { id: 5,  title: 'Track 05', artist: 'Artist D', duration: 174, bpm: 118, key: '7A',  energy: 3 },
+  { id: 6,  title: 'Track 06', artist: 'Artist B', duration: 280, bpm: 128, key: '10A', energy: 8 },
+  { id: 7,  title: 'Track 07', artist: 'Artist E', duration: 201, bpm: 130, key: '10A', energy: 7,
+    phrases: [['Intro', 0, 16], ['Verse', 16, 54], ['Chorus', 54, 90], ['Verse', 90, 126], ['Chorus', 126, 162], ['Bridge', 162, 180], ['Outro', 180, 201]] },
+  { id: 8,  title: 'Track 08', artist: 'Artist C', duration: 242, bpm: 128, key: '10A', energy: 8 },
+  { id: 9,  title: 'Track 09', artist: 'Artist F', duration: 335, bpm: 132, key: '11A', energy: 9 },
+  { id: 10, title: 'Track 10', artist: 'Artist D', duration: 238, bpm: 126, key: '9A',  energy: 6, noPhrases: true },
+  { id: 11, title: 'Track 11', artist: 'Artist E', duration: 267, bpm: 124, key: '8B',  energy: 6 },
+  { id: 12, title: 'Track 12', artist: 'Artist A', duration: 213, bpm: 120, key: '8A',  energy: 5 },
+  { id: 13, title: 'Track 13', artist: 'Artist F', duration: 295, bpm: 131, key: '11A', energy: 9 },
+  { id: 14, title: 'Track 14', artist: 'Artist B', duration: 192, bpm: 118, key: '7A',  energy: 4 },
+];
+const TRACK_BY_ID = new Map(TRACKS.map(t => [t.id, t]));
+
+const CRATES = [
+  { id: 'warm', name: 'Warm-up',   trackIds: [1, 2, 5, 12, 14] },
+  { id: 'peak', name: 'Peak Hour', trackIds: [6, 7, 8, 9, 10, 13] },
+  { id: 'cool', name: 'Cool-down', trackIds: [3, 4, 11, 14] },
+];
+const CRATE_BY_ID = new Map(CRATES.map(c => [c.id, c]));
+
+const PHRASE_COLORS = {
+  'Intro': '#4e6e8e', 'Verse': '#3f7f9e', 'Pre-Chorus': '#36a3a8', 'Chorus': '#d8913c',
+  'Post-Chorus': '#c77f3e', 'Bridge': '#8d6bd8', 'Instrumental': '#3d9180', 'Interlude': '#5d6b7c',
+  'Outro': '#5e6182', 'Break': '#6b5e9e', 'Breakdown': '#51609a', 'Buildup': '#c55f8d',
+  'Drop': '#e25a3a', 'Groove': '#4a9b6b', 'Trim': '#33333a',
+};
+const PHRASE_LEVEL = {
+  'Intro': .24, 'Verse': .48, 'Pre-Chorus': .62, 'Chorus': .86, 'Post-Chorus': .80,
+  'Bridge': .45, 'Instrumental': .56, 'Interlude': .28, 'Outro': .34, 'Break': .35,
+  'Breakdown': .28, 'Buildup': .70, 'Drop': .95, 'Groove': .68, 'Trim': .15,
+};
+const PHRASE_TEMPLATES = [
+  [['Intro', .07], ['Verse', .18], ['Pre-Chorus', .07], ['Chorus', .16], ['Verse', .16], ['Chorus', .15], ['Bridge', .09], ['Outro', .12]],
+  [['Intro', .08], ['Groove', .18], ['Verse', .16], ['Buildup', .07], ['Drop', .16], ['Breakdown', .10], ['Buildup', .07], ['Drop', .12], ['Outro', .06]],
+  [['Intro', .08], ['Verse', .20], ['Chorus', .16], ['Verse', .18], ['Chorus', .16], ['Bridge', .10], ['Outro', .12]],
+];
+
+/* ─────────────────────────── helpers ─────────────────────────────── */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function pad2(n) { return String(n).padStart(2, '0'); }
+function fmtTime(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `${Math.floor(sec / 60)}:${pad2(sec % 60)}`;
+}
+function fmtRemain(sec) {
+  sec = Math.max(0, Math.round(sec));
+  return `-${Math.floor(sec / 60)}:${pad2(sec % 60)}`;
+}
+function fmtRunout(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return `~${h}:${pad2(m)}:${pad2(s)}`;
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function energyColor(e) {
+  if (e <= 4) return '#5bd6c4';
+  if (e <= 6) return '#e6b84a';
+  if (e <= 8) return '#f0924a';
+  return '#ff6b5e';
+}
+
+/* ───────────────────────────── states ────────────────────────────── */
+const PLAYING_QUEUE = [7, 9, 6, 8, 10, 11, 12, 5];
+
+const BASE_STATES = {
+  playing: {
+    name: 'Playing · preload lock',
+    mode: 'playing',
+    current: 4, next: 7, position: 120,
+    transition: {
+      kind: 'phrase', mixPoint: 176, mixEnd: 192, inPoint: 16, inEnd: 32,
+      label: 'Phrase plan', detail: 'Chorus → Bridge · 8 bars · Keylock on', fallback: false,
+    },
+    queue: PLAYING_QUEUE, pins: [6], locked: 7, ordered: true,
+    planned: 5400, view: 'all',
+  },
+  stopped: {
+    name: 'Stopped · unordered',
+    mode: 'stopped',
+    current: null, next: 4, position: null, transition: null,
+    queue: [4, 2, 7, 6, 9], pins: [4], locked: null, ordered: false,
+    planned: null, view: 'all',
+  },
+  analysing: {
+    name: 'Analysing · import',
+    mode: 'stopped',
+    current: null, next: 4, position: null, transition: null,
+    queue: [4, 7, 11], pins: [4], locked: null, ordered: false,
+    planned: null, view: 'all',
+    statusOverrides: {
+      8: { status: 'analysing', progress: 43 },
+      9: { status: 'failed' },
+      10: { status: 'unanalysed' },
+    },
+    analysis: { label: 'Analysing 1 track', pct: 43 },
+    notice: 'Track 09 failed analysis — re-analyse before it can be queued.',
+  },
+  empty: {
+    name: 'Idle · empty queue',
+    mode: 'stopped',
+    current: null, next: null, position: null, transition: null,
+    queue: [], pins: [], locked: null, ordered: false,
+    planned: null, view: 'all',
+    notice: 'Play unavailable — open a Crate or add tracks to the Queue.',
+  },
+  ordered: {
+    name: 'Ordered · crate view',
+    mode: 'stopped',
+    current: null, next: 4, position: null, transition: null,
+    queue: [4, 2, 8, 11, 5], pins: [4], locked: null, ordered: true,
+    planned: null, view: 'peak', preselect: [6, 9],
+  },
+  fallback: {
+    name: 'Playing · Default fade',
+    mode: 'playing',
+    current: 4, next: 10, position: 190,
+    transition: {
+      kind: 'fade', mixPoint: 237, mixEnd: 252, inPoint: 0, inEnd: 15,
+      label: 'Default fade', detail: '15 s · fallback: no phrase analysis', fallback: true,
+    },
+    queue: [10, 11, 12, 8, 5, 2, 7], pins: [12], locked: 10, ordered: true,
+    planned: 5400, view: 'all',
+    notice: 'Track 10 has no phrase analysis — Default fade armed.',
+  },
+};
+
+const STATES = {
+  playing: BASE_STATES.playing,
+  stopped: BASE_STATES.stopped,
+  analysing: BASE_STATES.analysing,
+  empty: BASE_STATES.empty,
+  ordered: BASE_STATES.ordered,
+  ordering: { ...BASE_STATES.stopped, name: 'Ordering dialog', dialog: 'ordering', cancelTo: 'stopped' },
+  fallback: BASE_STATES.fallback,
+  settings: { ...BASE_STATES.playing, name: 'Settings dialog', dialog: 'settings', cancelTo: 'playing' },
+  stop: { ...BASE_STATES.playing, name: 'Stop confirmation', dialog: 'stop', cancelTo: 'playing' },
+  close: { ...BASE_STATES.playing, name: 'Close confirmation', dialog: 'close', cancelTo: 'playing' },
+  error: { name: 'Link failure', mode: 'error' },
+};
+const STATE_ORDER = ['playing', 'stopped', 'analysing', 'empty', 'ordered', 'ordering', 'fallback', 'settings', 'stop', 'close', 'error'];
+const PLANNED_OPTIONS = [
+  ['off', 'Off', null],
+  ['30', '30 min', 1800],
+  ['60', '1 h', 3600],
+  ['90', '1.5 h', 5400],
+  ['120', '2 h', 7200],
+  ['custom', 'Custom…', null],
+];
+
+/* ─────────────────────────── runtime state ───────────────────────── */
+let stateKey = 'playing';
+let ui = {
+  gain: 80,
+  view: 'all',
+  selected: new Set(),
+  anchorId: null,
+  search: '',
+  plannedOverride: undefined,
+};
+let vuTimer = null;
+let vuPhase = 0;
+
+const app = document.getElementById('app');
+const overlayRoot = document.getElementById('overlay-root');
+const protoLabel = document.getElementById('proto-label');
+const protoMenu = document.getElementById('proto-menu');
+
+function currentState() { return STATES[stateKey]; }
+function activeTracks(st) {
+  return TRACKS.map(t => {
+    const ov = st.statusOverrides && st.statusOverrides[t.id];
+    return ov ? { ...t, status: ov.status, progress: ov.progress } : { ...t, status: 'analysed' };
+  });
+}
+function trackInCrate(trackId) {
+  if (ui.view === 'all') return true;
+  const c = CRATE_BY_ID.get(ui.view);
+  return !!c && c.trackIds.includes(trackId);
+}
+function plannedSeconds(st) {
+  if (ui.plannedOverride !== undefined) return ui.plannedOverride;
+  return st.planned ?? null;
+}
+function plannedLabelFor(st) {
+  const sec = plannedSeconds(st);
+  if (sec === null) return 'off';
+  const found = PLANNED_OPTIONS.find(o => o[2] === sec);
+  return found ? found[0] : 'custom';
+}
+function runoutSeconds(st) {
+  const queue = st.queue || [];
+  if (!queue.length) return null;
+  let total = queue.reduce((sum, id) => sum + TRACK_BY_ID.get(id).duration, 0);
+  // Overlap estimates: armed current→first transition uses its real window, others 15 s.
+  total -= (queue.length - 1) * 15;
+  if (st.mode === 'playing' && st.current && st.transition) {
+    const cur = TRACK_BY_ID.get(st.current);
+    total += Math.max(0, cur.duration - st.position);
+    total -= (st.transition.inEnd - st.transition.inPoint);
+  }
+  return Math.max(0, total);
+}
+
+/* ─────────────────────────── waveforms ───────────────────────────── */
+function phrasesFor(track) {
+  if (track.noPhrases) return null;
+  if (track.phrases) {
+    return track.phrases.map(([kind, start, end]) => ({ kind, start, end, color: PHRASE_COLORS[kind] || '#5d6b7c' }));
+  }
+  const tpl = PHRASE_TEMPLATES[(track.id - 1) % PHRASE_TEMPLATES.length];
+  let acc = 0;
+  return tpl.map(([kind, frac]) => {
+    const start = +(acc * track.duration).toFixed(1);
+    acc += frac;
+    const end = Math.min(track.duration, +(acc * track.duration).toFixed(1));
+    return { kind, start, end, color: PHRASE_COLORS[kind] || '#5d6b7c' };
+  });
+}
+
+const phraseCache = new Map();
+function getPhrases(track) {
+  if (!phraseCache.has(track.id)) phraseCache.set(track.id, phrasesFor(track));
+  return phraseCache.get(track.id);
+}
+
+const waveCache = new Map();
+function getBars(track, count) {
+  const key = `${track.id}:${count}`;
+  if (waveCache.has(key)) return waveCache.get(key);
+  const phrases = getPhrases(track);
+  const rng = mulberry32(track.id * 104729 + 17);
+  const generic = [.20, .50, .76, .55, .84, .62, .42, .28];
+  const bars = [];
+  for (let i = 0; i < count; i++) {
+    const p = i / count;
+    let base, phrase = null;
+    if (phrases) {
+      const sec = p * track.duration;
+      phrase = phrases.find(ph => sec >= ph.start && sec < ph.end) || phrases[phrases.length - 1];
+      base = PHRASE_LEVEL[phrase.kind] ?? .5;
+      const local = (sec - phrase.start) / Math.max(.001, phrase.end - phrase.start);
+      if (phrase.kind === 'Intro') base *= .55 + .45 * local;
+      if (phrase.kind === 'Outro') base *= 1 - .45 * local;
+    } else {
+      const t = p * (generic.length - 1);
+      const i0 = Math.min(generic.length - 2, Math.floor(t));
+      const f = t - i0;
+      base = generic[i0] * (1 - f) + generic[i0 + 1] * f;
+    }
+    const jit = rng();
+    const pulse = .5 + .5 * Math.sin(i * .9 + track.id);
+    let amp = base * (.68 + .38 * jit) + (jit > .88 ? .10 : 0) + (pulse - .5) * .08;
+    amp = Math.max(.06, Math.min(1, amp));
+    bars.push({ amp, phrase });
+  }
+  waveCache.set(key, bars);
+  return bars;
+}
+
+function markerWindowSvg(x1, x2, y2, color) {
+  if (x2 <= x1) return '';
+  return `<rect x="${x1.toFixed(1)}" y="0" width="${(x2 - x1).toFixed(1)}" height="${y2}" fill="${color}" opacity=".13"/>`;
+}
+function markerLineSvg(x, y2, color, width = 1.6) {
+  return `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${y2}" stroke="${color}" stroke-width="${width}" vector-effect="non-scaling-stroke"/>`;
+}
+
+function fullWaveSvg(track, opts = {}) {
+  const W = 1200, H = 64, cy = 25, maxHalf = 21, N = 240;
+  const bars = getBars(track, N);
+  const dur = track.duration;
+  const phrases = getPhrases(track);
+  let out = '';
+  for (let i = 0; i < N; i++) {
+    const amp = bars[i].amp;
+    const x = (i * (W / N) + 1.05).toFixed(2);
+    const h = Math.max(2, amp * 2 * maxHalf);
+    const y = (cy - h / 2).toFixed(2);
+    if (amp < .34) {
+      out += `<rect x="${x}" y="${y}" width="2.9" height="${h.toFixed(2)}" fill="${amp < .18 ? '#1f7c78' : '#2a9c91'}"/>`;
+    } else if (amp < .62) {
+      out += `<rect x="${x}" y="${y}" width="2.9" height="${h.toFixed(2)}" fill="#d7a23e"/>`;
+      out += `<rect x="${x}" y="${(cy - h * .26).toFixed(2)}" width="2.9" height="${(h * .52).toFixed(2)}" fill="#ef8a34"/>`;
+    } else {
+      out += `<rect x="${x}" y="${y}" width="2.9" height="${h.toFixed(2)}" fill="#e8ae44"/>`;
+      out += `<rect x="${x}" y="${(cy - h * .31).toFixed(2)}" width="2.9" height="${(h * .62).toFixed(2)}" fill="#dd4f2f"/>`;
+    }
+  }
+  // phrase band
+  const bandY = 55, bandH = 9;
+  if (phrases) {
+    for (const ph of phrases) {
+      const x1 = (ph.start / dur) * W;
+      const x2 = (ph.end / dur) * W;
+      out += `<rect x="${x1.toFixed(1)}" y="${bandY}" width="${Math.max(0, x2 - x1 - .8).toFixed(1)}" height="${bandH}" fill="${ph.color}"/>`;
+    }
+  } else {
+    out += `<rect x="0" y="${bandY}" width="${W}" height="${bandH}" fill="#1e2025"/>`;
+  }
+  if (opts.window) {
+    const x1 = (opts.window.from / dur) * W, x2 = (opts.window.to / dur) * W;
+    out += markerWindowSvg(x1, x2, bandY, opts.window.color);
+  }
+  for (const m of opts.markers || []) {
+    out += markerLineSvg((m.sec / dur) * W, bandY, m.color);
+  }
+  if (opts.playhead != null) {
+    out += markerLineSvg((Math.min(1, Math.max(0, opts.playhead)) * W), bandY, '#ffffff', 1.8);
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${out}</svg>`;
+}
+
+function miniWaveSvg(track, opts = {}) {
+  const W = 600, H = 40, cy = 15, maxHalf = 13, N = 120;
+  const bars = getBars(track, N);
+  const dur = track.duration;
+  const phrases = getPhrases(track);
+  let out = '';
+  for (let i = 0; i < N; i++) {
+    const { amp, phrase } = bars[i];
+    const x = (i * (W / N) + 1.0).toFixed(2);
+    const h = Math.max(2, amp * 2 * maxHalf);
+    const y = (cy - h / 2).toFixed(2);
+    if (phrase) {
+      out += `<rect x="${x}" y="${y}" width="2.9" height="${h.toFixed(2)}" fill="${phrase.color}" fill-opacity="${(.5 + .5 * amp).toFixed(2)}"/>`;
+    } else {
+      out += `<rect x="${x}" y="${y}" width="2.9" height="${h.toFixed(2)}" fill="#56707a" fill-opacity="${(.5 + .5 * amp).toFixed(2)}"/>`;
+    }
+  }
+  const bandY = 32, bandH = 8;
+  if (phrases) {
+    for (const ph of phrases) {
+      const x1 = (ph.start / dur) * W, x2 = (ph.end / dur) * W;
+      out += `<rect x="${x1.toFixed(1)}" y="${bandY}" width="${Math.max(0, x2 - x1 - .6).toFixed(1)}" height="${bandH}" fill="${ph.color}"/>`;
+    }
+  } else {
+    out += `<rect x="0" y="${bandY}" width="${W}" height="${bandH}" fill="#1e2025"/>`;
+  }
+  if (opts.window) {
+    const x1 = (opts.window.from / dur) * W, x2 = (opts.window.to / dur) * W;
+    out += markerWindowSvg(x1, x2, bandY, opts.window.color);
+  }
+  for (const m of opts.markers || []) {
+    out += markerLineSvg((m.sec / dur) * W, bandY, m.color, 1.4);
+  }
+  if (opts.playhead != null) {
+    out += markerLineSvg((Math.min(1, Math.max(0, opts.playhead)) * W), bandY, '#ffffff', 1.2);
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${out}</svg>`;
+}
+
+/* ─────────────────────── album art placeholders ───────────────────── */
+const ART_PALETTES = [
+  ['#6d4bd1', '#1c1030', '#f3c15c'],
+  ['#d95b43', '#2a0f14', '#ffd3a5'],
+  ['#1f8a8b', '#0c1c24', '#9ef0df'],
+  ['#b83f73', '#2a0c1c', '#ffbbdd'],
+  ['#c9872d', '#231407', '#ffe0a3'],
+  ['#3d5bd9', '#0d1233', '#a9bdff'],
+  ['#4b8b5a', '#0c1c12', '#c3f0b0'],
+  ['#7f5ac9', '#170f2a', '#e2d0ff'],
+];
+function artSvg(track) {
+  const [c1, c2, c3] = ART_PALETTES[(track.id - 1) % ART_PALETTES.length];
+  const rng = mulberry32(track.id * 7919);
+  const variant = track.id % 4;
+  const gid = `ag${track.id}`;
+  let shapes = '';
+  if (variant === 0) {
+    shapes = `<circle cx="${30 + rng() * 40}" cy="${35 + rng() * 30}" r="${26 + rng() * 12}" fill="${c3}" opacity=".85"/>
+              <circle cx="${22 + rng() * 20}" cy="${24 + rng() * 20}" r="${16 + rng() * 10}" fill="${c1}" opacity=".6"/>`;
+  } else if (variant === 1) {
+    shapes = `<path d="M0 70 L100 30 L100 100 L0 100 Z" fill="${c1}" opacity=".75"/>
+              <circle cx="${60 + rng() * 20}" cy="${24 + rng() * 12}" r="${15 + rng() * 8}" fill="${c3}" opacity=".9"/>`;
+  } else if (variant === 2) {
+    shapes = `<rect x="0" y="${40 + rng() * 20}" width="100" height="${20 + rng() * 10}" fill="${c1}" opacity=".8"/>
+              <path d="M15 80 Q50 ${12 + rng() * 18} 85 80" fill="none" stroke="${c3}" stroke-width="7" opacity=".85"/>`;
+  } else {
+    shapes = `<path d="M0 0 L${45 + rng() * 20} 0 L${15 + rng() * 20} 100 L0 100 Z" fill="${c1}" opacity=".8"/>
+              <circle cx="68" cy="62" r="${18 + rng() * 8}" fill="${c3}" opacity=".85"/>`;
+  }
+  return `<svg viewBox="0 0 100 100" aria-hidden="true">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${c1}"/><stop offset=".65" stop-color="${c2}"/><stop offset="1" stop-color="${c2}"/>
+    </linearGradient></defs>
+    <rect width="100" height="100" fill="url(#${gid})"/>
+    <rect width="100" height="100" fill="black" opacity=".12"/>
+    ${shapes}
+    <rect x="8" y="80" width="${22 + rng() * 16}" height="3" rx="1.5" fill="white" opacity=".55"/>
+    <rect x="8" y="87" width="${12 + rng() * 12}" height="2" rx="1" fill="white" opacity=".35"/>
+  </svg>`;
+}
+
+/* ─────────────────────────── renderers ───────────────────────────── */
+function vuSegsHtml() {
+  let out = '';
+  for (let i = 0; i < 18; i++) {
+    const cls = i < 11 ? 'g' : i < 15 ? 'y' : 'r';
+    out += `<span class="vu-seg ${cls}"></span>`;
+  }
+  return out;
+}
+function setVuLevel(l, r) {
+  for (const [ch, level] of [['L', l], ['R', r]]) {
+    const wrap = document.querySelector(`[data-vu="${ch}"]`);
+    if (!wrap) continue;
+    const segs = wrap.children;
+    const count = Math.round(Math.max(0, Math.min(1, level)) * segs.length);
+    for (let i = 0; i < segs.length; i++) segs[i].classList.toggle('on', i < count);
+  }
+}
+function startVu() {
+  clearInterval(vuTimer);
+  vuPhase = 0;
+  const tick = () => {
+    vuPhase += .34;
+    const l = .66 + .17 * Math.sin(vuPhase) + .07 * Math.sin(vuPhase * 2.7 + 1);
+    const r = .62 + .18 * Math.sin(vuPhase + 1.1) + .06 * Math.sin(vuPhase * 3.1);
+    setVuLevel(l, r);
+  };
+  tick();
+  vuTimer = setInterval(tick, 140);
+}
+
+function topbarHtml() {
+  return `<header class="topbar">
+    <div class="top-left">
+      <button class="icon-btn" data-act="open-settings" title="Settings">${ICON.gear}</button>
+    </div>
+    <div class="wordmark">autodj</div>
+    <div class="master">
+      <span class="lbl">Master</span>
+      <input class="gain" id="gain" type="range" min="0" max="100" step="1" value="${ui.gain}"
+             style="--fill:${ui.gain}%" aria-label="Master gain">
+      <span class="gain-val num" id="gain-val">${ui.gain}%</span>
+      <div class="vu-meter" aria-label="Master stereo level">
+        <div class="vu-row"><span class="vu-ch">L</span><div class="vu-segs" data-vu="L">${vuSegsHtml()}</div></div>
+        <div class="vu-row"><span class="vu-ch">R</span><div class="vu-segs" data-vu="R">${vuSegsHtml()}</div></div>
+      </div>
+    </div>
+  </header>`;
+}
+
+function markersFor(kind, st) {
+  if (!st.transition) return [];
+  const t = st.transition;
+  const color1 = t.fallback ? '#f0b64a' : '#cfc0ff';
+  const color2 = t.fallback ? '#f0b64a' : '#6be0cd';
+  if (kind === 'current') {
+    return [{ sec: t.mixPoint, color: color1 }, { sec: t.mixEnd, color: color2 }];
+  }
+  return [{ sec: t.inPoint, color: color1 }, { sec: t.inEnd, color: color2 }];
+}
+function windowFor(kind, st) {
+  if (!st.transition || !st.transition.fallback) return null;
+  const t = st.transition;
+  return kind === 'current'
+    ? { from: t.mixPoint, to: t.mixEnd, color: '#f0b64a' }
+    : { from: t.inPoint, to: t.inEnd, color: '#f0b64a' };
+}
+
+function stripHtml(kind, track, st) {
+  const emptyText = kind === 'current' ? 'Current track waveform' : 'Next track waveform';
+  if (!track) {
+    return `<div class="strip empty">
+      <div class="strip-empty">${emptyText}</div>
+    </div>`;
+  }
+  const isCurrent = kind === 'current';
+  const markers = markersFor(kind, st);
+  const window = windowFor(kind, st);
+  const playhead = isCurrent && st.position != null ? st.position / track.duration : null;
+  const svg = fullWaveSvg(track, { markers, window, playhead });
+  let right;
+  if (isCurrent && st.position != null) right = `${fmtTime(st.position)} / ${fmtTime(track.duration)}`;
+  else if (st.transition) right = `${st.transition.kind === 'fade' ? 'Fade in' : 'Mix in'} ${fmtTime(st.transition.inPoint)}`;
+  else right = fmtTime(track.duration);
+  return `<div class="strip">
+    ${svg}
+    <div class="strip-overlay">
+      <div class="strip-left">
+        <span class="badge ${isCurrent ? 'current' : 'next'}">${isCurrent ? 'Current' : 'Next'}</span>
+        <span class="strip-title">${esc(track.title)} — ${esc(track.artist)}</span>
+      </div>
+      <span class="strip-time">${right}</span>
+    </div>
+  </div>`;
+}
+
+function stripsHtml(st) {
+  const cur = st.current ? TRACK_BY_ID.get(st.current) : null;
+  const next = st.next ? TRACK_BY_ID.get(st.next) : null;
+  return `<section class="strips">${stripHtml('current', cur, st)}${stripHtml('next', next, st)}</section>`;
+}
+
+function factsHtml(track) {
+  return `<span><b class="num">${track.bpm}</b> BPM</span><span class="sep">·</span><span class="num">${esc(track.key)}</span><span class="sep">·</span><span>Energy ${track.energy}</span>`;
+}
+function deckSummary(kind, st, isPlaying) {
+  if (!st.transition) return '<span class="dim-text">No transition armed</span>';
+  const t = st.transition;
+  const c1 = t.fallback ? 'amber' : 'lilac';
+  const c2 = t.fallback ? 'amber' : 'teal';
+  if (kind === 'current') {
+    const a = t.fallback ? 'Fade out' : 'Mix out';
+    const b = t.fallback ? 'Fade end' : 'Mix end';
+    return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${fmtTime(t.mixPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${fmtTime(t.mixEnd)}</span>`;
+  }
+  const a = t.fallback ? 'Fade in' : 'Mix in';
+  const b = t.kind === 'fade' ? 'Overlap ends' : 'Overlap ends';
+  return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${fmtTime(t.inPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${fmtTime(t.inEnd)}</span>`;
+}
+
+function deckHtml(kind, track, st) {
+  const isCurrent = kind === 'current';
+  const isPlaying = st.mode === 'playing';
+  const tag = isCurrent ? 'Current' : 'Next';
+  if (!track) {
+    const title = isCurrent ? 'No track playing' : 'No next track';
+    const waveHint = isCurrent ? 'Playback visuals appear when the Session starts' : 'Queue tracks or open a Crate to start';
+    return `<div class="deck">
+      <div class="deck-art">${ICON.note}</div>
+      <div class="deck-body">
+        <div class="deck-head">
+          <span class="deck-tag ${isCurrent ? 'current' : 'next'}">${tag}</span>
+          <div class="deck-title"><span class="no-track">${title}</span></div>
+          <div class="deck-time muted-time">—</div>
+        </div>
+        <div class="deck-meta">
+          <div class="deck-facts"><span>${isCurrent ? 'Stopped' : 'Waiting for queue'}</span></div>
+          <div class="deck-markers"></div>
+        </div>
+        <div class="deck-wave"><div class="mini-empty">${waveHint}</div></div>
+      </div>
+    </div>`;
+  }
+  let remaining;
+  if (isCurrent) remaining = track.duration - (st.position ?? 0);
+  else if (st.transition) remaining = track.duration - st.transition.inPoint;
+  else remaining = track.duration;
+  const markers = markersFor(kind, st);
+  const window = windowFor(kind, st);
+  const playhead = isCurrent && isPlaying ? st.position / track.duration : null;
+  const mini = miniWaveSvg(track, { markers, window, playhead });
+  return `<div class="deck">
+    <div class="deck-art">${artSvg(track)}</div>
+    <div class="deck-body">
+      <div class="deck-head">
+        <span class="deck-tag ${isCurrent ? 'current' : 'next'}">${tag}</span>
+        <div class="deck-title">${esc(track.title)}<span class="dash">—</span><span class="artist">${esc(track.artist)}</span></div>
+        <div class="deck-time num">${fmtRemain(remaining)}</div>
+      </div>
+      <div class="deck-meta">
+        <div class="deck-facts">${factsHtml(track)}</div>
+        <div class="deck-markers">${deckSummary(kind, st, isPlaying)}</div>
+      </div>
+      <div class="deck-wave">${mini}</div>
+    </div>
+  </div>`;
+}
+function decksHtml(st) {
+  const cur = st.current ? TRACK_BY_ID.get(st.current) : null;
+  const next = st.next ? TRACK_BY_ID.get(st.next) : null;
+  return `<section class="decks">${deckHtml('current', cur, st)}${deckHtml('next', next, st)}</section>`;
+}
+
+function statusLeftHtml(st) {
+  if (st.mode === 'playing') {
+    const t = st.transition;
+    if (t.fallback) {
+      return `<span class="ts-label">Transition</span>
+        <strong class="amber">Default fade</strong>
+        <span class="sep">·</span><span>${esc(t.detail)}</span>
+        <span class="sep">·</span><span>Keylock on</span>`;
+    }
+    return `<span class="ts-label">Transition</span>
+      <strong>${esc(t.label)}</strong>
+      <span class="sep">·</span><span>${esc(t.detail)}</span>
+      <span class="sep">·</span><span>Armed · starts at ${fmtTime(t.mixPoint)}</span>`;
+  }
+  if (st.ordered) {
+    return `<span class="ts-label">Status</span><strong>Queue ordered</strong><span class="sep">·</span><span>Ready to start</span>`;
+  }
+  if (st.notice && stateKey === 'empty') {
+    return `<span class="ts-label">Start unavailable</span><span class="warn-text">Open a Crate or add tracks to the Queue.</span>`;
+  }
+  if (st.analysis) {
+    return `<span class="ts-label">Analysis</span><span class="warn-text">${esc(st.analysis.label)} · ${st.analysis.pct}%</span><span class="sep">·</span><span>Queue unordered</span>`;
+  }
+  return `<span class="ts-label">Queue</span><strong>Unordered</strong><span class="sep">·</span><span>Order queue before Start Automix</span>`;
+}
+function lockChipHtml(st) {
+  if (st.mode === 'playing' && st.locked) {
+    const next = TRACK_BY_ID.get(st.locked);
+    return `<span class="lock-chip active">${ICON.lock}<span>Preload lock active · ${esc(next.title)} locked</span></span>`;
+  }
+  return `<span class="lock-chip">${ICON.lock}<span>Preload lock inactive</span></span>`;
+}
+
+function plannedSelectHtml(st) {
+  const sel = plannedLabelFor(st);
+  const opts = PLANNED_OPTIONS.map(([val, label]) => `<option value="${val}" ${val === sel ? 'selected' : ''}>${label}</option>`).join('');
+  return `<div class="select-wrap"><select class="planned" data-act="planned" aria-label="Planned set length">${opts}</select></div>`;
+}
+
+function transportHtml(st) {
+  const isPlaying = st.mode === 'playing';
+  const canStart = isPlaying ? false : (st.queue && st.queue.length >= 2);
+  const planned = plannedSeconds(st);
+  const runout = runoutSeconds(st);
+  return `<section class="transport">
+    <div class="transport-main">
+      <div class="transport-left">
+        <span class="lbl">Planned length</span>
+        ${plannedSelectHtml(st)}
+      </div>
+      <div class="transport-center">
+        <button class="btn" ${isPlaying ? '' : 'disabled'}>${ICON.pause}Pause</button>
+        ${isPlaying
+          ? `<button class="btn danger" data-act="open-stop">${ICON.stop}Stop</button>`
+          : `<button class="btn primary" data-act="start" ${canStart ? '' : 'disabled'}>${ICON.play}Start Automix</button>`}
+        <button class="btn" ${isPlaying ? '' : 'disabled'}>${ICON.next}Next</button>
+      </div>
+      <div class="transport-right">
+        ${planned != null && runout != null
+          ? `<span class="lbl">Queue ends in</span><span class="runout"><span class="num">${fmtRunout(runout)}</span></span>`
+          : ''}
+      </div>
+    </div>
+    <div class="transport-status">
+      <div class="ts-left">${statusLeftHtml(st)}</div>
+      ${lockChipHtml(st)}
+    </div>
+  </section>`;
+}
+
+/* ── bottom rail / song list / queue ─────────────────────────────── */
+function activeStatus(track) {
+  return track.status || 'analysed';
+}
+
+function railHtml(st, tracks) {
+  const view = ui.view;
+  const warningCount = st.notice ? 1 : 0;
+  const crateItems = CRATES.map(c => {
+    const active = view === c.id ? 'active' : '';
+    return `<div class="rail-item crate-item ${active}" data-act="set-view" data-view="${c.id}" title="Drag onto the Queue to queue its analysed tracks">
+      ${ICON.folder}<span>${esc(c.name)}</span>
+      <span class="crate-actions">
+        <button class="crate-act" data-act="noop" title="Rename crate">✎</button>
+        <button class="crate-act danger" data-act="noop" title="Delete crate">${ICON.x}</button>
+      </span>
+      <span class="count">${c.trackIds.length}</span>
+    </div>`;
+  }).join('');
+  const analysis = st.analysis ? `<div class="rail-analysis">
+      <div class="rail-analysis-row"><b>${esc(st.analysis.label)}</b><span class="num">${st.analysis.pct}%</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${st.analysis.pct}%"></div></div>
+    </div>` : '';
+  const footWarn = warningCount > 0
+    ? `<div class="warnline">${ICON.warning}<span>${warningCount} warning${warningCount > 1 ? 's' : ''} · 0 errors</span></div>`
+    : `<div class="okline">${ICON.warning}<span>0 warnings · 0 errors</span></div>`;
+  return `<aside class="panel rail">
+    <div class="rail-item ${view === 'all' ? 'active' : ''}" data-act="set-view" data-view="all">
+      ${ICON.library}<span>All tracks</span><span class="count">${TRACKS.length}</span>
+    </div>
+    <div class="rail-imports">
+      <button class="btn small" title="Import files into the Library">+ Add files</button>
+      <button class="btn small" title="Import a folder into the Library">+ Add folder</button>
+    </div>
+    ${analysis}
+    <div class="rail-section"><span class="lbl">Crates</span></div>
+    <div class="crate-list">${crateItems}</div>
+    <button class="rail-new" title="Create a new crate">+ New crate</button>
+    <div class="rail-spacer"></div>
+    <div class="rail-foot">
+      ${footWarn}
+      <div class="logline" title="Open session log folder">${ICON.folder}<span>logs/session-1</span></div>
+    </div>
+  </aside>`;
+}
+
+function listCountText(st, tracks) {
+  const inView = tracks.filter(t => trackInCrate(t.id));
+  return `${inView.length} track${inView.length === 1 ? '' : 's'}`;
+}
+
+function listHeadHtml(st, tracks) {
+  const viewName = ui.view === 'all' ? 'All tracks' : (CRATE_BY_ID.get(ui.view)?.name || 'Crate');
+  const crateBtn = ui.view !== 'all'
+    ? `<button class="btn small accent-outline" data-act="noop" title="Queue all analysed tracks from this crate">Queue crate</button>`
+    : '';
+  return `<div class="list-head">
+    <div class="list-title-wrap">
+      <span class="list-title">${esc(viewName)}</span>
+      <span class="list-count">${listCountText(st, tracks)}</span>
+    </div>
+    <div class="search">${ICON.search}<input id="search-input" type="text" placeholder="Search title or artist" value="${esc(ui.search)}" autocomplete="off"></div>
+    ${crateBtn}
+  </div>`;
+}
+
+function selectionBarHtml(st) {
+  if (!ui.selected.size) return '';
+  const inCrate = ui.view !== 'all';
+  return `<div class="selection-bar">
+    <span class="sel-count">${ui.selected.size} selected</span>
+    <button class="btn small" data-act="noop">Add to crate ▾</button>
+    <button class="btn small" data-act="noop">Add selected to new crate…</button>
+    ${inCrate ? `<button class="btn small" data-act="noop">Remove selected from crate</button>` : ''}
+  </div>`;
+}
+
+function rowHtml(st, track) {
+  const status = activeStatus(track);
+  const queued = st.queue.includes(track.id);
+  const selected = ui.selected.has(track.id);
+  const classes = ['trow'];
+  if (selected) classes.push('selected');
+  if (queued) classes.push('in-queue');
+  if (ui.view !== 'all') classes.push('crate-row');
+  const color = energyColor(track.energy);
+  let statusHtml;
+  if (status === 'analysed') {
+    statusHtml = `<span class="status-cell status-ok"><span class="st-dot"></span>Analysed</span>`;
+  } else if (status === 'analysing') {
+    statusHtml = `<span class="status-cell status-warn"><span class="st-dot"></span>Analysing ${track.progress ?? 0}%</span>`;
+  } else if (status === 'failed') {
+    statusHtml = `<span class="status-cell status-bad"><span class="st-dot"></span>Failed</span><button class="link-btn" data-act="noop" title="Re-analyse this track">Re-analyse</button>`;
+  } else {
+    statusHtml = `<span class="status-cell status-muted"><span class="st-dot"></span>Unanalysed</span><button class="link-btn" data-act="noop" title="Re-analyse this track">Re-analyse</button>`;
+  }
+  let queueBtn;
+  if (status !== 'analysed') {
+    queueBtn = `<button class="qbtn" disabled title="Songs need to be analysed before they can be added to the queue">+ Queue</button>`;
+  } else if (queued) {
+    queueBtn = `<button class="qbtn" disabled title="Already in the Queue">+ Queue</button>`;
+  } else {
+    queueBtn = `<button class="qbtn" data-act="noop" title="Add to the Queue below the latest Pin">+ Queue</button>`;
+  }
+  const crateRemove = ui.view !== 'all'
+    ? `<button class="xbtn" data-act="noop" title="Remove from crate">${ICON.x}</button>`
+    : '';
+  return `<div class="${classes.join(' ')}" data-id="${track.id}">
+    <span class="cell title" title="${esc(track.title)}">${esc(track.title)}</span>
+    <span class="cell artist" title="${esc(track.artist)}">${esc(track.artist)}</span>
+    <span class="cell num">${fmtTime(track.duration)}</span>
+    <span class="cell num">${track.bpm}</span>
+    <span class="cell num">${esc(track.key)}</span>
+    <span class="cell"><span class="epill" style="--ec:${color}">${track.energy}</span></span>
+    <span class="cell action-status">${statusHtml}</span>
+    <span class="cell action-cell">${queueBtn}${crateRemove}</span>
+  </div>`;
+}
+
+function dynamicListHtml(st) {
+  const tracks = activeTracks(st);
+  const inView = tracks.filter(t => trackInCrate(t.id));
+  const q = ui.search.trim().toLowerCase();
+  const visible = inView.filter(t => !q || t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
+  const crateCls = ui.view !== 'all' ? ' crate-view' : '';
+  const rows = visible.length
+    ? visible.map(t => rowHtml(st, t)).join('')
+    : `<div class="list-empty">No tracks match "${esc(ui.search.trim())}".</div>`;
+  return `<div class="list-dynamic ${crateCls}">
+    ${selectionBarHtml(st)}
+    <div class="col-head">
+      <span class="th">Title</span>
+      <span class="th">Artist</span>
+      <span class="th num">Length</span>
+      <span class="th num">BPM</span>
+      <span class="th num">Key</span>
+      <span class="th">Energy</span>
+      <span class="th">Status</span>
+      <span class="th"></span>
+    </div>
+    <div class="rows" id="rows">${rows}</div>
+  </div>`;
+}
+
+function listNoticeHtml(st) {
+  // Empty-state Play warning lives in the transport status line only.
+  if (!st.notice || stateKey === 'empty') return '';
+  return `<div class="notice">${ICON.warning}<span>${esc(st.notice)}</span></div>`;
+}
+function listPanelHtml(st, tracks) {
+  const notice = listNoticeHtml(st);
+  return `<section class="panel list-panel">
+    ${listHeadHtml(st, tracks)}
+    ${notice}
+    ${dynamicListHtml(st)}
+  </section>`;
+}
+
+function queueRowHtml(st, trackId, index) {
+  const track = TRACK_BY_ID.get(trackId);
+  const locked = st.locked === trackId && st.mode === 'playing';
+  const pinned = (st.pins || []).includes(trackId);
+  const classes = ['qrow'];
+  if (locked) classes.push('locked');
+  if (pinned) classes.push('pinned');
+  const removeBtn = locked
+    ? `<button class="q-remove" disabled title="Next track is locked by the Preload lock">${ICON.x}</button>`
+    : `<button class="q-remove" data-act="noop" title="Remove from the Queue">${ICON.x}</button>`;
+  const lockIc = locked ? `<span class="q-lock" title="Preload lock active">${ICON.lock}</span>` : '';
+  const nextFlag = locked ? `<span class="q-flag next">Next</span>` : '';
+  const pinIc = pinned
+    ? `<span class="pin-ic on" title="Pinned — rows after the latest Pin are reordered">${ICON.pin}</span>`
+    : `<span class="pin-ic"></span>`;
+  return `<div class="${classes.join(' ')}" data-qid="${trackId}">
+    <span class="q-grip" title="${locked ? 'Locked by the Preload lock' : 'Drag to reorder or pin'}">${ICON.grip}</span>
+    <span class="q-pos num">${index + 1}</span>
+    <span class="q-info">
+      <span class="q-title" title="${esc(track.title)} — ${esc(track.artist)}">${esc(track.title)}${nextFlag}${lockIc}</span>
+      <span class="q-sub">${esc(track.artist)} · ${track.bpm} BPM · ${esc(track.key)} · E${track.energy}</span>
+    </span>
+    <span class="q-dur num">${fmtTime(track.duration)}</span>
+    <span class="q-actions">${pinIc}${removeBtn}</span>
+  </div>`;
+}
+
+function queuePanelHtml(st) {
+  const queue = st.queue || [];
+  const runout = runoutSeconds(st);
+  const sub = queue.length
+    ? `Ends in <span class="num">${fmtRunout(runout)}</span> · ${queue.length} track${queue.length === 1 ? '' : 's'}`
+    : `Ends in <span class="num">—</span> · 0 tracks`;
+  const badge = st.ordered
+    ? `<span class="qbadge ordered">Ordered</span>`
+    : `<span class="qbadge unordered">Unordered</span>`;
+  const orderCls = !st.ordered && queue.length >= 2 ? ' accent-outline' : '';
+  const body = queue.length
+    ? `<div class="qrows">${queue.map((id, i) => queueRowHtml(st, id, i)).join('')}</div>`
+    : `<div class="queue-empty">
+        <div class="qe-icon">${ICON.queue}</div>
+        <div class="qe-title">Queue is empty</div>
+        <div class="qe-text">Press <b>+ Queue</b> on a track, drag a Crate here, or press Start Automix with a Crate open.</div>
+      </div>`;
+  return `<aside class="panel queue-panel">
+    <div class="queue-head">
+      <div class="queue-head-top">
+        <span class="panel-title">Queue</span>
+        ${badge}
+        <button class="btn small${orderCls}" data-act="noop" ${queue.length < 2 ? 'disabled' : ''} title="Energy aware order">Order queue</button>
+      </div>
+      <div class="queue-sub">${sub}</div>
+    </div>
+    ${body}
+  </aside>`;
+}
+
+function bottomHtml(st, tracks) {
+  return `<section class="bottom">
+    ${railHtml(st, tracks)}
+    ${listPanelHtml(st, tracks)}
+    ${queuePanelHtml(st)}
+  </section>`;
+}
+
+/* ─────────────────────────── dialogs ─────────────────────────────── */
+function dialogsHtml(st) {
+  if (!st.dialog) return '';
+  if (st.dialog === 'ordering') {
+    return `<div class="overlay">
+      <div class="dialog dialog-ordering" role="dialog" aria-modal="true" aria-labelledby="ord-title">
+        <div class="dialog-title" id="ord-title">Ordering the queue…</div>
+        <div class="dialog-body">Energy aware ordering needs to finish before playback can start.</div>
+        <div class="progress"><div class="progress-bar"></div></div>
+        <div class="dialog-foot">
+          <button class="btn" data-act="cancel-dialog">Cancel</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (st.dialog === 'stop') {
+    return `<div class="overlay">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="stop-title">
+        <div class="dialog-title" id="stop-title">End the session?</div>
+        <div class="dialog-body">Music fades out.</div>
+        <div class="dialog-foot">
+          <button class="btn" data-act="cancel-dialog">Cancel</button>
+          <button class="btn danger" data-act="confirm-dialog">End session</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (st.dialog === 'close') {
+    return `<div class="overlay">
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="close-title">
+        <div class="dialog-title" id="close-title">Stop music and close?</div>
+        <div class="dialog-body">Closing the window stops playback and ends the session.</div>
+        <div class="dialog-foot">
+          <button class="btn" data-act="cancel-dialog">Cancel</button>
+          <button class="btn danger" data-act="confirm-dialog">Close window</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if (st.dialog === 'settings') {
+    const playing = st.mode === 'playing';
+    return `<div class="overlay">
+      <div class="dialog dialog-settings" role="dialog" aria-modal="true" aria-labelledby="set-title">
+        <div class="dialog-title" id="set-title">Settings</div>
+        <div class="setting" style="margin-top:14px">
+          <div class="setting-label">Queue end behaviour</div>
+          <div class="seg-options">
+            <button class="seg-opt selected" data-act="seg-select">
+              <span class="radio"></span>
+              <span><span class="seg-title">Repeat</span><span class="seg-desc">Start a fresh Pass over the tracks already played in this Session.</span></span>
+            </button>
+            <button class="seg-opt" data-act="seg-select">
+              <span class="radio"></span>
+              <span><span class="seg-title">Stop</span><span class="seg-desc">End the Session when the Queue drains.</span></span>
+            </button>
+          </div>
+        </div>
+        <div class="settings-note">Repeat is the default. Saved on this machine and kept across launches.</div>
+        <div class="settings-divider"></div>
+        <dl class="kv">
+          <dt>Log folder</dt>
+          <dd>logs/session-1 <button class="inline-btn" data-act="noop">Open</button></dd>
+          <dt>Audio</dt>
+          <dd><span class="dot-ok"></span>Default output · ${playing ? 'playing' : 'ready'}</dd>
+          <dt>Engine</dt>
+          <dd>Library open · 14 tracks · 3 crates</dd>
+          <dt>Versions</dt>
+          <dd class="mono">UI 0.1.0 · Brain 0.1.0 (Blood 0.0.27) · Engine 0.1.0 · Protocol 1</dd>
+        </dl>
+        <div class="dialog-foot">
+          <button class="btn primary" data-act="cancel-dialog">Done</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  return '';
+}
+
+function errorHtml() {
+  return `<div class="error-screen">
+    <div class="error-brand">autodj</div>
+    <div class="error-card">
+      <div class="error-icon">${ICON.alert}</div>
+      <div class="error-title">Music stopped</div>
+      <div class="error-msg">The link to the Brain closed unexpectedly.</div>
+      <div class="error-detail">The Engine faded out and exited. autodj does not reconnect or keep playing without the Brain — relaunch the app to start a new session.</div>
+      <div class="error-meta">link_error · ui ↔ brain · logs/session-1</div>
+    </div>
+  </div>`;
+}
+
+/* ─────────────────────────── main render ─────────────────────────── */
+function initViewState(st) {
+  ui.view = st.view || 'all';
+  ui.selected = new Set(st.preselect || []);
+  ui.anchorId = st.preselect?.length ? st.preselect[st.preselect.length - 1] : null;
+  ui.search = '';
+  ui.plannedOverride = undefined;
+}
+
+function render() {
+  const st = currentState();
+  document.title = `autodj mockup — ${st.name}`;
+  clearInterval(vuTimer);
+  if (st.mode === 'error') {
+    app.innerHTML = errorHtml();
+    overlayRoot.innerHTML = '';
+    renderProtoBar();
+    return;
+  }
+  const tracks = activeTracks(st);
+  app.innerHTML = topbarHtml(st) + stripsHtml(st) + decksHtml(st) + transportHtml(st) + bottomHtml(st, tracks);
+  overlayRoot.innerHTML = dialogsHtml(st);
+  renderProtoBar();
+  if (st.mode === 'playing') startVu();
+  else setVuLevel(0, 0);
+}
+
+function renderListDynamic() {
+  const st = currentState();
+  const host = document.querySelector('.list-panel');
+  if (!host) return;
+  host.innerHTML = listHeadHtml(st, activeTracks(st)) +
+    listNoticeHtml(st) +
+    dynamicListHtml(st);
+  const input = document.getElementById('search-input');
+  if (input && document.activeElement !== input && ui.search) input.focus();
+}
+
+function renderProtoBar() {
+  const idx = STATE_ORDER.indexOf(stateKey);
+  protoLabel.textContent = `${idx + 1}/${STATE_ORDER.length} · ${currentState().name}`;
+  protoMenu.innerHTML = STATE_ORDER.map((key, i) => {
+    const s = STATES[key];
+    const cur = key === stateKey ? ' cur' : '';
+    return `<button class="${cur}" data-state="${key}"><span>${esc(s.name)}</span><span class="num">${i + 1}</span></button>`;
+  }).join('');
+}
+
+function switchState(key) {
+  if (!STATES[key]) return;
+  stateKey = key;
+  initViewState(STATES[key]);
+  protoMenu.hidden = true;
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('state', key);
+    history.replaceState(null, '', url);
+  } catch (_) { /* file:// in some browsers */ }
+  render();
+}
+
+/* ─────────────────────────── interactions ────────────────────────── */
+function selectTrack(id, e) {
+  const multi = e.ctrlKey || e.metaKey;
+  if (e.shiftKey && ui.anchorId != null) {
+    const st = currentState();
+    const visible = activeTracks(st).filter(t => trackInCrate(t.id)).map(t => t.id);
+    const a = visible.indexOf(ui.anchorId), b = visible.indexOf(id);
+    if (a >= 0 && b >= 0) {
+      const [lo, hi] = a < b ? [a, b] : [b, a];
+      for (let i = lo; i <= hi; i++) ui.selected.add(visible[i]);
+    }
+  } else if (multi) {
+    if (ui.selected.has(id)) ui.selected.delete(id);
+    else ui.selected.add(id);
+    ui.anchorId = id;
+  } else {
+    ui.selected = new Set([id]);
+    ui.anchorId = id;
+  }
+  renderListDynamic();
+}
+
+document.addEventListener('click', (ev) => {
+  const t = ev.target.closest('[data-act], [data-state], .trow, .seg-opt');
+  if (!t) return;
+  if (t.dataset.state) { switchState(t.dataset.state); return; }
+  const act = t.dataset.act;
+  if (act === 'prev' || act === 'next') {
+    const idx = STATE_ORDER.indexOf(stateKey);
+    const delta = act === 'next' ? 1 : -1;
+    switchState(STATE_ORDER[(idx + delta + STATE_ORDER.length) % STATE_ORDER.length]);
+    return;
+  }
+  if (act === 'open-settings') { switchState('settings'); return; }
+  if (act === 'open-stop') { switchState('stop'); return; }
+  if (act === 'cancel-dialog') {
+    const to = currentState().cancelTo;
+    switchState(to || (currentState().mode === 'playing' ? 'playing' : 'stopped'));
+    return;
+  }
+  if (act === 'confirm-dialog') {
+    // Stop ends the session; Close ends the app — the mockup lands on the idle state.
+    switchState('empty');
+    return;
+  }
+  if (act === 'start') {
+    const st = currentState();
+    if (!st.queue || st.queue.length < 2) return;
+    switchState(st.ordered ? 'playing' : 'ordering');
+    return;
+  }
+  if (act === 'set-view') {
+    ui.view = t.dataset.view;
+    ui.selected = new Set();
+    ui.anchorId = null;
+    ui.search = '';
+    render();
+    return;
+  }
+  if (act === 'seg-select') {
+    const wrap = t.closest('.seg-options');
+    if (wrap) {
+      wrap.querySelectorAll('.seg-opt').forEach(el => el.classList.toggle('selected', el === t));
+    }
+    return;
+  }
+  if (act === 'noop') return;
+  if (t.classList.contains('trow')) {
+    selectTrack(Number(t.dataset.id), ev);
+  }
+});
+
+document.addEventListener('change', (ev) => {
+  const planned = ev.target.closest('[data-act="planned"]');
+  if (planned) {
+    const st = currentState();
+    const opt = PLANNED_OPTIONS.find(o => o[0] === planned.value);
+    ui.plannedOverride = planned.value === 'off' || planned.value === 'custom' ? null : (opt ? opt[2] : null);
+    render();
+  }
+});
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'gain') {
+    ui.gain = Number(ev.target.value);
+    ev.target.style.setProperty('--fill', `${ui.gain}%`);
+    const val = document.getElementById('gain-val');
+    if (val) val.textContent = `${ui.gain}%`;
+  }
+  if (ev.target.id === 'search-input') {
+    ui.search = ev.target.value;
+    const st = currentState();
+    const tracks = activeTracks(st);
+    const inView = tracks.filter(t => trackInCrate(t.id));
+    const q = ui.search.trim().toLowerCase();
+    const visible = inView.filter(t => !q || t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q));
+    const rows = document.getElementById('rows');
+    if (rows) {
+      rows.innerHTML = visible.length
+        ? visible.map(t => rowHtml(st, t)).join('')
+        : `<div class="list-empty">No tracks match "${esc(ui.search.trim())}".</div>`;
+    }
+    const count = document.querySelector('.list-count');
+    if (count) count.textContent = `${inView.length} track${inView.length === 1 ? '' : 's'}`;
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+  const el = ev.target;
+  if (el && el.closest && el.closest('input, textarea, select, [contenteditable]')) return;
+  const idx = STATE_ORDER.indexOf(stateKey);
+  const delta = ev.key === 'ArrowRight' ? 1 : -1;
+  switchState(STATE_ORDER[(idx + delta + STATE_ORDER.length) % STATE_ORDER.length]);
+});
+
+protoLabel.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  protoMenu.hidden = !protoMenu.hidden;
+});
+document.addEventListener('click', (ev) => {
+  if (!protoMenu.hidden && !ev.target.closest('.proto-label-wrap')) protoMenu.hidden = true;
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') protoMenu.hidden = true;
+});
+
+/* ───────────────────────────── boot ──────────────────────────────── */
+(function boot() {
+  const param = new URLSearchParams(location.search).get('state');
+  stateKey = param && STATES[param] ? param : 'playing';
+  initViewState(currentState());
+  render();
+})();
+</script>
+</body>
+</html>
