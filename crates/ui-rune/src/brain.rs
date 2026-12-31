@@ -39,27 +39,8 @@ impl BrainLink {
 
     pub fn spawn_at(path: impl AsRef<Path>, sink: EventSink) -> Result<Self, String> {
         let path = path.as_ref();
-        let mut attempts = 0;
-        let mut child = loop {
-            match Command::new(path)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .spawn()
-            {
-                Ok(child) => break child,
-                Err(error) if is_executable_busy(&error) && attempts < 20 => {
-                    attempts += 1;
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "failed to spawn Brain at {}: {error}",
-                        path.display()
-                    ));
-                }
-            }
-        };
+        let mut child = spawn_child(path)
+            .map_err(|error| format!("failed to spawn Brain at {}: {error}", path.display()))?;
         let stdin = child.stdin.take().expect("piped Brain stdin");
         let stdout = child.stdout.take().expect("piped Brain stdout");
         let mut writer = BufWriter::new(stdin);
@@ -72,10 +53,17 @@ impl BrainLink {
         }
         let shutting_down = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&shutting_down);
-        let thread = thread::Builder::new()
+        let thread = match thread::Builder::new()
             .name("brain-reader".into())
             .spawn(move || read_brain(stdout, sink, flag))
-            .map_err(|error| format!("failed to start the Brain reader thread: {error}"))?;
+        {
+            Ok(thread) => thread,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed to start the Brain reader thread: {error}"));
+            }
+        };
         Ok(Self {
             child: Some(child),
             stdin: Some(writer),
@@ -116,6 +104,13 @@ impl BrainLink {
             let _ = thread.join();
         }
     }
+
+    /// Reaps the link off the UI thread after a link or protocol failure.
+    pub fn shutdown_in_background(mut self) {
+        let _ = thread::Builder::new()
+            .name("brain-reaper".into())
+            .spawn(move || self.shutdown());
+    }
 }
 
 impl Drop for BrainLink {
@@ -124,8 +119,39 @@ impl Drop for BrainLink {
     }
 }
 
+fn spawn_child(path: &Path) -> std::io::Result<Child> {
+    let command = || {
+        let mut command = Command::new(path);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        command
+    };
+    #[cfg(test)]
+    {
+        let mut attempts = 0;
+        loop {
+            match command().spawn() {
+                Ok(child) => return Ok(child),
+                // A test process can fork while another thread still holds a freshly written helper
+                // script open, briefly yielding ETXTBSY.
+                Err(error) if is_executable_busy(&error) && attempts < 20 => {
+                    attempts += 1;
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    #[cfg(not(test))]
+    {
+        command().spawn()
+    }
+}
+
+#[cfg(test)]
 fn is_executable_busy(error: &std::io::Error) -> bool {
-    // A test process can fork while another thread still holds a freshly written helper script open.
     cfg!(unix) && error.raw_os_error() == Some(26)
 }
 

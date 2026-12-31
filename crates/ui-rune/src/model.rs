@@ -1,6 +1,7 @@
 //! UI-owned state: the latest Session snapshot, the Brain link, and failure status.
 
 use std::path::PathBuf;
+use std::thread;
 
 use autodj_protocol::{OrderMode, PreloadLock, SessionSnapshot, TransportState};
 use rune::AppHandle;
@@ -30,6 +31,7 @@ pub struct State {
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
     pub(crate) brain_path: Option<PathBuf>,
+    spawning: bool,
 }
 
 impl Default for State {
@@ -40,6 +42,7 @@ impl Default for State {
             link: None,
             fixture: false,
             brain_path: None,
+            spawning: false,
         }
     }
 }
@@ -51,32 +54,63 @@ impl State {
 
     /// Starts the Brain link on a background thread and routes its events into `handle`.
     pub fn start_connection(&mut self, handle: AppHandle<State>) {
-        if self.fixture || self.link.is_some() {
+        if self.fixture || self.link.is_some() || self.spawning {
             return;
         }
-        let sink_handle = handle;
-        let sink = Box::new(move |event: BrainEvent| {
-            let handle = sink_handle.clone();
-            handle.update(move |state, tx| {
-                if state.apply_event(event) {
-                    tx.instant();
-                }
+        self.spawning = true;
+        let brain_path = self.brain_path.clone();
+        let spawn_handle = handle.clone();
+        let spawned = thread::Builder::new()
+            .name("brain-spawn".into())
+            .spawn(move || {
+                let sink_handle = spawn_handle.clone();
+                let sink = Box::new(move |event: BrainEvent| {
+                    let handle = sink_handle.clone();
+                    handle.update(move |state, tx| {
+                        if state.apply_event(event) {
+                            tx.instant();
+                        }
+                    });
+                });
+                let result = match brain_path {
+                    Some(path) => BrainLink::spawn_at(path, sink),
+                    None => BrainLink::spawn(sink),
+                };
+                spawn_handle.update(move |state, tx| {
+                    if state.apply_spawn(result) {
+                        tx.instant();
+                    }
+                });
             });
-        });
-        let spawn = match self.brain_path.clone() {
-            Some(path) => BrainLink::spawn_at(path, sink),
-            None => BrainLink::spawn(sink),
-        };
-        match spawn {
+        if let Err(error) = spawned {
+            self.spawning = false;
+            self.connection = ConnectionState::Failed {
+                code: "link_error",
+                message: format!("failed to start the Brain connector: {error}"),
+            };
+        }
+    }
+
+    fn apply_spawn(&mut self, result: Result<BrainLink, String>) -> bool {
+        self.spawning = false;
+        match result {
             Ok(link) => {
+                if self.fixture || matches!(self.connection, ConnectionState::Failed { .. }) {
+                    link.shutdown_in_background();
+                    return false;
+                }
                 self.link = Some(link);
-                self.connection = ConnectionState::Connecting;
+                false
             }
             Err(message) => {
+                if matches!(self.connection, ConnectionState::Failed { .. }) {
+                    return false;
+                }
                 self.connection = ConnectionState::Failed {
                     code: "link_error",
                     message,
                 };
+                true
             }
         }
     }
@@ -105,15 +139,22 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
-                self.shutdown();
+                self.retire_link();
                 self.connection = ConnectionState::Failed { code, message };
                 true
             }
         }
     }
 
-    /// Ends the Session link and reaps the Brain.
+    fn retire_link(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.shutdown_in_background();
+        }
+    }
+
+    /// Ends the Session link and reaps the Brain on app close.
     pub fn shutdown(&mut self) {
+        self.spawning = false;
         if let Some(mut link) = self.link.take() {
             link.shutdown();
         }

@@ -1,4 +1,5 @@
 //! The dark openDJ-inspired theme kit for the autodj window.
+//! shortcut: hand-rolled token kit for the shell; move placeholder controls to rune-kit when controls land.
 
 use rune::{Color, TextStyle, tok::Family};
 

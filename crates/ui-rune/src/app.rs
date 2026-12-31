@@ -24,6 +24,7 @@ pub fn build() -> App<State> {
             }
         });
     })
+    // shortcut: close confirmation while playing lands with the transport ticket; closing still ends the Brain link.
     .on_close_request(|_, _| CloseResponse::Close)
     .on_close(|state, _| state.shutdown())
 }
@@ -31,7 +32,8 @@ pub fn build() -> App<State> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ConnectionState, empty_snapshot};
+    use crate::model::{ConnectionState, State};
+    use autodj_protocol::{Message, SESSION_SNAPSHOT_EVENT};
     use rune::Env;
     use std::fs;
     use std::path::PathBuf;
@@ -59,7 +61,13 @@ mod tests {
         let dir = temp_dir("live");
         let handshake_file = dir.join("client_handshake");
         let exited_file = dir.join("exited");
-        let snapshot = r#"{"type":"event","event":"session_snapshot","data":{"pool":[1000000,1000001],"queue":[1000001],"pins":[0],"track_features":[{"track_id":1000000,"bpm":120.0,"key":"8B","artist":"artist-a","energy_rating":6,"energy_score":0.55,"energy_curve":[4,5,6,6,5],"duration":40.0,"sound_start":0.5,"sound_end":39.5,"beat_grid":{"markers":[{"seconds":0.5,"bpm":120.0}],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.5,"mix_points":[]},{"track_id":1000001,"bpm":126.0,"key":"9A","artist":null,"energy_rating":7,"energy_score":0.7,"energy_curve":[5,6,7,7,6],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[{"seconds":0.0,"bpm":126.0}],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}],"current_track_id":1000000,"next_track_id":1000001,"playback_state":"playing","order_mode":"energy_aware","planned_length_seconds":null,"pass_number":1,"fresh_pass_active":false,"preload_lock":{"active":true,"track_id":1000001},"transition":{"from_track_id":1000000,"to_track_id":1000001,"mode":"phrase_plan","state":"in_progress","mix_point":160.0,"mix_end":192.0,"progress":0.5,"fallback_reason":null,"warning":null},"import_progress":null,"analysis_progress":[],"warnings":[],"errors":[],"log_directory":"logs/test-session"}}"#;
+        let snapshot_file = dir.join("snapshot.jsonl");
+        let snapshot_event = Message::event(
+            SESSION_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::active_snapshot()).expect("snapshot JSON"),
+        )
+        .to_json_line();
+        fs::write(&snapshot_file, snapshot_event).expect("write snapshot event");
         let brain = dir.join("brain");
         fs::write(
             &brain,
@@ -68,11 +76,11 @@ mod tests {
                  printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
                  IFS= read -r line\n\
                  printf '%s\\n' \"$line\" > '{}'\n\
-                 printf '%s\\n' '{}'\n\
+                 cat '{}'\n\
                  while IFS= read -r line; do :; done\n\
                  printf 'exited\\n' > '{}'",
                 handshake_file.display(),
-                snapshot,
+                snapshot_file.display(),
                 exited_file.display()
             ),
         )
@@ -117,7 +125,6 @@ mod tests {
             "fake Brain should exit when the window closes"
         );
         assert!(rt.state.link.is_none(), "closing takes down the Brain link");
-        assert_eq!(empty_snapshot().queue.len(), 0);
     }
 
     #[test]

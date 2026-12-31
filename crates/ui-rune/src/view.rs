@@ -4,10 +4,16 @@ use autodj_protocol::{
     ArmMode, Diagnostic, MixPlanFallbackReason, PreloadLock, SessionSnapshot, TrackFeatures,
     TransitionState, TransitionStatus, TransportState,
 };
-use rune::{Align, Color, Cx, El, GridTrack, ScrollSpec, TextCase, TextStyle, col, el, row, text};
+use rune::{
+    Align, Color, Cx, El, FontWidth, GridTrack, ScrollSpec, TextCase, TextStyle, col, el, row, text,
+};
 
 use crate::model::{ConnectionState, State};
 use crate::theme::Kit;
+
+const RAIL_WIDTH: f32 = 196.0;
+const RAIL_PADDING: f32 = 8.0;
+const ANALYSIS_CARD_PADDING: f32 = 8.0;
 
 pub fn view(state: &State, _: &mut Cx<State>) -> El {
     let k = Kit::dark();
@@ -164,7 +170,6 @@ fn waveform_area(k: &Kit, snapshot: &SessionSnapshot) -> El {
             snapshot.current_track_id,
             current,
             true,
-            snapshot,
         ))
         .child(waveform_strip(
             &k,
@@ -173,11 +178,9 @@ fn waveform_area(k: &Kit, snapshot: &SessionSnapshot) -> El {
             snapshot.next_track_id,
             next,
             false,
-            snapshot,
         ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn waveform_strip(
     k: &Kit,
     key: &str,
@@ -185,28 +188,18 @@ fn waveform_strip(
     track_id: Option<usize>,
     track: Option<&TrackFeatures>,
     is_current: bool,
-    snapshot: &SessionSnapshot,
 ) -> El {
     let k = *k;
     let badge = if is_current {
-        badge(k, tag, k.accent, k.current_badge_fg, k.accent)
+        badge(tag, k.accent, k.current_badge_fg, k.accent)
     } else {
-        badge(k, tag, k.panel_deep, k.muted, k.border)
+        badge(tag, k.panel_deep, k.muted, k.border)
     };
     let right_text = match track {
         Some(features) => format_time(features.duration),
         None => "—".to_string(),
     };
-    let title = match (track_id, track) {
-        (Some(id), Some(features)) => track_label(id, features),
-        _ => {
-            if is_current {
-                "No track playing".to_string()
-            } else {
-                "No next track".to_string()
-            }
-        }
-    };
+    let title = track_title(track_id, track, is_current);
     let overlay = row()
         .w_full()
         .justify_between()
@@ -254,17 +247,13 @@ fn waveform_strip(
                 ),
             )
     };
-    let strip = el()
-        .key(key)
+    el().key(key)
         .h(64.0)
         .w_full()
         .radius(3.0)
         .fill(k.strip)
         .border(1.0, k.strip_border)
-        .child(body);
-    // Keep the snapshot parameter meaningful for the placeholder strip and future live markers.
-    let _ = snapshot;
-    strip
+        .child(body)
 }
 
 fn deck_cards(k: &Kit, snapshot: &SessionSnapshot) -> El {
@@ -312,20 +301,11 @@ fn deck_card(
         .center()
         .child(note_placeholder(k));
     let tag_badge = if is_current {
-        badge(k, tag, k.accent_soft, k.accent, k.accent_line)
+        badge(tag, k.accent_soft, k.accent, k.accent_line)
     } else {
-        badge(k, tag, k.panel_3, k.muted, k.border)
+        badge(tag, k.panel_3, k.muted, k.border)
     };
-    let title_text = match (track_id, track) {
-        (Some(id), Some(features)) => track_label(id, features),
-        _ => {
-            if is_current {
-                "No track playing".to_string()
-            } else {
-                "No next track".to_string()
-            }
-        }
-    };
+    let title_text = track_title(track_id, track, is_current);
     let time_text = track
         .map(|features| format!("-{}", format_time(features.duration)))
         .unwrap_or_else(|| "—".to_string());
@@ -483,21 +463,13 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
                 .child(text(planned).font(k.small()).color(k.text_soft)),
         );
 
-    let runout = if snapshot.planned_length_seconds.is_some() {
-        format!("Queue ends in {}", format_runout_placeholder(snapshot))
-    } else {
-        "Queue ends in ~—".to_string()
-    };
+    let runout = format_runout_placeholder();
     let right = row()
         .justify_end()
         .items_center()
         .gap(7.0)
         .child(section(k, "Queue ends in"))
-        .child(
-            text(runout.replace("Queue ends in ", ""))
-                .font(k.numeric())
-                .color(k.text),
-        );
+        .child(text(runout).font(k.numeric()).color(k.text));
 
     let main = el()
         .w_full()
@@ -605,7 +577,7 @@ fn bottom_columns(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .px(14.0)
         .pb(12.0)
         .grid_columns(&[
-            GridTrack::fixed(196.0),
+            GridTrack::fixed(RAIL_WIDTH),
             GridTrack::new(0.0, 1.0),
             GridTrack::fixed(340.0),
         ])
@@ -638,7 +610,7 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .radius(3.0)
         .fill(k.accent_soft)
         .border(1.0, k.accent_line)
-        .child(library_mark(k, k.accent))
+        .child(library_mark(k.accent))
         .child(text("All tracks").font(k.body()).color(k.text).grow(1.0))
         .child(
             text(snapshot.track_features.len().to_string())
@@ -652,8 +624,8 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
     ]);
 
     let mut rail_children: Vec<El> = vec![all_tracks, imports];
-    for (key, progress) in progress_entries(snapshot) {
-        rail_children.push(analysis_card(k, key, &progress));
+    for progress in progress_entries(snapshot) {
+        rail_children.push(analysis_card(k, progress));
     }
     rail_children.push(row().w_full().px(2.0).pt(12.0).child(section(k, "Crates")));
     rail_children.push(
@@ -680,13 +652,15 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
     );
     rail_children.push(el().grow(1.0).min_h(0.0));
 
-    let warning_count = snapshot.warnings.len()
-        + snapshot
-            .transition
-            .as_ref()
-            .and_then(|transition| transition.warning.as_ref())
-            .map_or(0, |_| 1);
-    let error_count = snapshot.errors.len();
+    let diagnostics = collect_diagnostics(snapshot);
+    let warning_count = diagnostics
+        .iter()
+        .filter(|entry| entry.severity == Severity::Warning)
+        .count();
+    let error_count = diagnostics
+        .iter()
+        .filter(|entry| entry.severity == Severity::Error)
+        .count();
     let summary_text = format!(
         "{warning_count} {} · {error_count} {}",
         if warning_count == 1 {
@@ -740,12 +714,18 @@ fn library_rail(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .key("library-rail")
         .role("region")
         .label("Library rail")
-        .px(8.0)
-        .py(8.0)
+        .px(RAIL_PADDING)
+        .py(RAIL_PADDING)
         .children(rail_children)
 }
 
-fn progress_entries(snapshot: &SessionSnapshot) -> Vec<(&'static str, (String, f32))> {
+struct ProgressEntry {
+    key: &'static str,
+    label: String,
+    fraction: f32,
+}
+
+fn progress_entries(snapshot: &SessionSnapshot) -> Vec<ProgressEntry> {
     let mut entries = Vec::new();
     if let Some(progress) = &snapshot.import_progress
         && progress.completed_paths < progress.total_paths
@@ -755,16 +735,14 @@ fn progress_entries(snapshot: &SessionSnapshot) -> Vec<(&'static str, (String, f
         } else {
             progress.completed_paths as f32 / progress.total_paths as f32
         };
-        entries.push((
-            "analysis-import",
-            (
-                format!(
-                    "Importing {}/{} paths",
-                    progress.completed_paths, progress.total_paths
-                ),
-                fraction,
+        entries.push(ProgressEntry {
+            key: "analysis-import",
+            label: format!(
+                "Importing {}/{} paths",
+                progress.completed_paths, progress.total_paths
             ),
-        ));
+            fraction,
+        });
     }
     if !snapshot.analysis_progress.is_empty() {
         let count = snapshot.analysis_progress.len();
@@ -774,27 +752,27 @@ fn progress_entries(snapshot: &SessionSnapshot) -> Vec<(&'static str, (String, f
             .map(|progress| progress.progress.clamp(0.0, 1.0))
             .sum::<f64>()
             / count as f64;
-        entries.push((
-            "analysis-tracks",
-            (
-                format!(
-                    "Analysing {count} track{}",
-                    if count == 1 { "" } else { "s" }
-                ),
-                average as f32,
+        entries.push(ProgressEntry {
+            key: "analysis-tracks",
+            label: format!(
+                "Analysing {count} track{}",
+                if count == 1 { "" } else { "s" }
             ),
-        ));
+            fraction: average as f32,
+        });
     }
     entries
 }
 
-fn analysis_card(k: Kit, key: &str, (label, fraction): &(String, f32)) -> El {
-    let pct = (fraction * 100.0).round() as u32;
+fn analysis_card(k: Kit, entry: ProgressEntry) -> El {
+    let pct = (entry.fraction * 100.0).round() as u32;
+    let fill_width = (RAIL_WIDTH - 2.0 * (RAIL_PADDING + ANALYSIS_CARD_PADDING))
+        * entry.fraction.clamp(0.0, 1.0);
     col()
-        .key(key)
+        .key(entry.key)
         .w_full()
         .mt(8.0)
-        .px(8.0)
+        .px(ANALYSIS_CARD_PADDING)
         .py(7.0)
         .gap(5.0)
         .radius(3.0)
@@ -806,7 +784,7 @@ fn analysis_card(k: Kit, key: &str, (label, fraction): &(String, f32)) -> El {
                 .justify_between()
                 .items_center()
                 .child(
-                    text(label.clone())
+                    text(entry.label)
                         .font(TextStyle::new(10.0, 500.0))
                         .color(k.muted),
                 )
@@ -817,12 +795,11 @@ fn analysis_card(k: Kit, key: &str, (label, fraction): &(String, f32)) -> El {
                 ),
         )
         .child(
-            el().w_full().h(3.0).radius(2.0).fill(k.track).child(
-                el().w((176.0 * fraction).max(0.0))
-                    .h(3.0)
-                    .radius(2.0)
-                    .fill(k.amber),
-            ),
+            el().w_full()
+                .h(3.0)
+                .radius(2.0)
+                .fill(k.track)
+                .child(el().w(fill_width.max(0.0)).h(3.0).radius(2.0).fill(k.amber)),
         )
 }
 
@@ -886,15 +863,7 @@ fn song_list(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .py(5.0)
         .gaps(0.0, 4.0)
         .items_center()
-        .grid_columns(&[
-            GridTrack::new(0.0, 1.3),
-            GridTrack::new(0.0, 1.0),
-            GridTrack::fixed(58.0),
-            GridTrack::fixed(48.0),
-            GridTrack::fixed(50.0),
-            GridTrack::fixed(64.0),
-            GridTrack::fixed(116.0),
-        ])
+        .grid_columns(&song_columns())
         .child(column_title(k, "Title", false))
         .child(column_title(k, "Artist", false))
         .child(column_title(k, "Length", true))
@@ -944,7 +913,8 @@ fn diagnostics_list(k: Kit, snapshot: &SessionSnapshot) -> Option<El> {
         .px(10.0)
         .pt(6.0)
         .gap(4.0);
-    for (index, (is_error, message)) in diagnostics.into_iter().enumerate() {
+    for (index, entry) in diagnostics.into_iter().enumerate() {
+        let is_error = entry.severity == Severity::Error;
         let color = if is_error { k.red } else { k.amber };
         let surface = if is_error {
             k.red_surface
@@ -964,7 +934,7 @@ fn diagnostics_list(k: Kit, snapshot: &SessionSnapshot) -> Option<El> {
                 .border(1.0, color.alpha(0.30))
                 .child(el().size(5.0, 5.0).radius(2.5).fill(color).mt(4.0))
                 .child(
-                    text(message)
+                    text(entry.message)
                         .font(TextStyle::new(10.5, 500.0))
                         .color(color)
                         .grow(1.0)
@@ -976,21 +946,42 @@ fn diagnostics_list(k: Kit, snapshot: &SessionSnapshot) -> Option<El> {
     Some(list)
 }
 
-fn collect_diagnostics(snapshot: &SessionSnapshot) -> Vec<(bool, String)> {
-    let mut out: Vec<(bool, String)> = Vec::new();
-    for Diagnostic { message, .. } in &snapshot.warnings {
-        out.push((false, message.clone()));
-    }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Severity {
+    Warning,
+    Error,
+}
+
+struct DiagnosticEntry {
+    severity: Severity,
+    message: String,
+}
+
+fn collect_diagnostics(snapshot: &SessionSnapshot) -> Vec<DiagnosticEntry> {
+    let mut out: Vec<DiagnosticEntry> = snapshot
+        .warnings
+        .iter()
+        .map(|Diagnostic { message, .. }| DiagnosticEntry {
+            severity: Severity::Warning,
+            message: message.clone(),
+        })
+        .collect();
     if let Some(warning) = snapshot
         .transition
         .as_ref()
         .and_then(|transition| transition.warning.as_ref())
-        && !out.iter().any(|(_, message)| message == warning)
+        && !out.iter().any(|entry| entry.message == *warning)
     {
-        out.push((false, warning.clone()));
+        out.push(DiagnosticEntry {
+            severity: Severity::Warning,
+            message: warning.clone(),
+        });
     }
     for Diagnostic { message, .. } in &snapshot.errors {
-        out.push((true, message.clone()));
+        out.push(DiagnosticEntry {
+            severity: Severity::Error,
+            message: message.clone(),
+        });
     }
     out
 }
@@ -1018,15 +1009,7 @@ fn track_row(k: Kit, snapshot: &SessionSnapshot, features: &TrackFeatures, index
         .gaps(0.0, 4.0)
         .items_center()
         .fill(row_bg)
-        .grid_columns(&[
-            GridTrack::new(0.0, 1.3),
-            GridTrack::new(0.0, 1.0),
-            GridTrack::fixed(58.0),
-            GridTrack::fixed(48.0),
-            GridTrack::fixed(50.0),
-            GridTrack::fixed(64.0),
-            GridTrack::fixed(116.0),
-        ])
+        .grid_columns(&song_columns())
         .opacity(if queued { 0.55 } else { 1.0 })
         .child(
             text(format!("Track {}", features.track_id))
@@ -1073,10 +1056,23 @@ fn track_row(k: Kit, snapshot: &SessionSnapshot, features: &TrackFeatures, index
     row_el
 }
 
+fn song_columns() -> [GridTrack; 7] {
+    [
+        GridTrack::new(0.0, 1.3),
+        GridTrack::new(0.0, 1.0),
+        GridTrack::fixed(58.0),
+        GridTrack::fixed(48.0),
+        GridTrack::fixed(50.0),
+        GridTrack::fixed(64.0),
+        GridTrack::fixed(116.0),
+    ]
+}
+
 fn column_title(k: Kit, label: &str, right: bool) -> El {
     let mut t = text(label)
         .font(k.section())
         .color(k.dim)
+        .font_width(FontWidth::CONDENSED)
         .text_case(TextCase::Uppercase);
     if right {
         t = t.align(Align::End);
@@ -1095,13 +1091,6 @@ fn table_value(k: Kit, value: String, numeric: bool) -> El {
 
 fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
     let k = *k;
-    let ordered = !snapshot.queue.is_empty();
-    let badge_text = if ordered { "Ordered" } else { "Unordered" };
-    let badge_colors = if ordered {
-        (k.accent_soft, k.accent, k.accent_line)
-    } else {
-        (k.panel_3, k.muted, k.border)
-    };
     let order_button = button_placeholder(
         k,
         "order-queue",
@@ -1131,19 +1120,14 @@ fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
                     row()
                         .key("queue-order-badge")
                         // Placeholder until the Phase 4 Session snapshot carries queue_ordered.
-                        .label(format!("Queue {badge_text}"))
+                        .label("Queue order state pending")
                         .h(18.0)
                         .px(5.0)
                         .items_center()
                         .radius(2.0)
-                        .fill(badge_colors.0)
-                        .border(1.0, badge_colors.2)
-                        .child(
-                            text(badge_text)
-                                .font(TextStyle::new(8.5, 700.0))
-                                .color(badge_colors.1)
-                                .text_case(TextCase::Uppercase),
-                        ),
+                        .fill(k.panel_3)
+                        .border(1.0, k.border)
+                        .child(text("—").font(TextStyle::new(8.5, 700.0)).color(k.muted)),
                 )
                 .child(el().grow(1.0))
                 .child(order_button),
@@ -1151,7 +1135,7 @@ fn queue_panel(k: &Kit, snapshot: &SessionSnapshot) -> El {
         .child(
             text(format!(
                 "Ends in {} · {} track{}",
-                format_runout_placeholder(snapshot),
+                format_runout_placeholder(),
                 snapshot.queue.len(),
                 if snapshot.queue.len() == 1 { "" } else { "s" }
             ))
@@ -1244,9 +1228,9 @@ fn queue_row(k: Kit, snapshot: &SessionSnapshot, index: usize, track_id: usize) 
                         .color(if locked { k.text } else { k.text_soft })
                         .truncate(),
                 )
-                .children(is_next.then(|| badge(k, "Next", k.panel_3, k.muted, k.border)))
-                .children(pinned.then(|| badge(k, "Pin", k.panel_3, k.accent, k.accent_line)))
-                .children(locked.then(|| badge(k, "Lock", k.accent_soft, k.accent, k.accent_line))),
+                .children(is_next.then(|| badge("Next", k.panel_3, k.muted, k.border)))
+                .children(pinned.then(|| badge("Pin", k.panel_3, k.accent, k.accent_line)))
+                .children(locked.then(|| badge("Lock", k.accent_soft, k.accent, k.accent_line))),
         )
         .child(
             text(sub)
@@ -1351,7 +1335,7 @@ fn error_screen(k: &Kit, code: &str, message: &str, log_directory: Option<&str>)
                 )
                 .child(
                     text(
-                        "The Engine faded out and exited. autodj does not reconnect or keep playing without the Brain — relaunch the app to start a new session.",
+                        "autodj does not reconnect or keep playing without the Brain — relaunch the app to start a new session.",
                     )
                     .key("error-detail")
                     .font(TextStyle::new(11.5, 400.0))
@@ -1377,10 +1361,11 @@ fn section(k: Kit, label: &str) -> El {
     text(label)
         .font(k.section())
         .color(k.dim)
+        .font_width(FontWidth::CONDENSED)
         .text_case(TextCase::Uppercase)
 }
 
-fn badge(_k: Kit, label: &str, bg: Color, fg: Color, border: Color) -> El {
+fn badge(label: &str, bg: Color, fg: Color, border: Color) -> El {
     row()
         .h(17.0)
         .px(5.0)
@@ -1444,7 +1429,7 @@ fn button_placeholder(
         .child(text(label).font(TextStyle::new(11.5, 600.0)).color(fg))
 }
 
-fn library_mark(_k: Kit, color: Color) -> El {
+fn library_mark(color: Color) -> El {
     col().w(12.0).gap(2.0).center().children([
         el().w(11.0).h(1.5).radius(0.75).fill(color),
         el().w(11.0).h(1.5).radius(0.75).fill(color),
@@ -1529,6 +1514,14 @@ fn find_track(snapshot: &SessionSnapshot, id: usize) -> Option<&TrackFeatures> {
         .find(|features| features.track_id == id)
 }
 
+fn track_title(track_id: Option<usize>, track: Option<&TrackFeatures>, is_current: bool) -> String {
+    match (track_id, track) {
+        (Some(id), Some(features)) => track_label(id, features),
+        _ if is_current => "No track playing".to_string(),
+        _ => "No next track".to_string(),
+    }
+}
+
 fn track_label(id: usize, features: &TrackFeatures) -> String {
     match features.artist.as_deref() {
         Some(artist) if !artist.is_empty() => format!("Track {id} — {artist}"),
@@ -1575,12 +1568,8 @@ fn format_planned_length(seconds: Option<f64>) -> String {
     }
 }
 
-fn format_runout_placeholder(snapshot: &SessionSnapshot) -> String {
-    if snapshot.queue.is_empty() {
-        return "~—".to_string();
-    }
+fn format_runout_placeholder() -> String {
     // Placeholder until the Brain sends the live runout estimate.
-    let _ = snapshot;
     "~—".to_string()
 }
 
@@ -1592,18 +1581,26 @@ fn transport_label(state: TransportState) -> &'static str {
     }
 }
 
+fn arm_mode_label(mode: ArmMode) -> &'static str {
+    match mode {
+        ArmMode::PhrasePlan => "Phrase plan",
+        ArmMode::DefaultFade => "Default fade",
+    }
+}
+
+fn transition_state_label(state: TransitionState) -> &'static str {
+    match state {
+        TransitionState::Armed => "Armed",
+        TransitionState::InProgress => "In progress",
+    }
+}
+
 fn transition_summary(transition: Option<&TransitionStatus>) -> String {
     let Some(transition) = transition else {
         return "No transition armed".to_string();
     };
-    let mode = match transition.mode {
-        ArmMode::PhrasePlan => "Phrase plan",
-        ArmMode::DefaultFade => "Default fade",
-    };
-    let state = match transition.state {
-        TransitionState::Armed => "Armed",
-        TransitionState::InProgress => "In progress",
-    };
+    let mode = arm_mode_label(transition.mode);
+    let state = transition_state_label(transition.state);
     let mut summary = format!(
         "{mode} · {state} · {}–{} · {:.0}%",
         format_time(transition.mix_point),
@@ -1624,17 +1621,11 @@ fn transition_summary(transition: Option<&TransitionStatus>) -> String {
 fn deck_transition_summary(transition: Option<&TransitionStatus>) -> String {
     match transition {
         None => "No transition armed".to_string(),
-        Some(transition) => {
-            let mode = match transition.mode {
-                ArmMode::PhrasePlan => "Phrase plan",
-                ArmMode::DefaultFade => "Default fade",
-            };
-            let state = match transition.state {
-                TransitionState::Armed => "Armed",
-                TransitionState::InProgress => "In progress",
-            };
-            format!("{mode} · {state}")
-        }
+        Some(transition) => format!(
+            "{} · {}",
+            arm_mode_label(transition.mode),
+            transition_state_label(transition.state)
+        ),
     }
 }
 

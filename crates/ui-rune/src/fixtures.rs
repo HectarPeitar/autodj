@@ -27,12 +27,17 @@ fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot) {
                 }
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            snapshots.len(),
-            2,
-            "fixtures/protocol/ui_brain.jsonl must hold the idle and active snapshots"
-        );
-        (snapshots[0].clone(), snapshots[1].clone())
+        let idle = snapshots
+            .iter()
+            .find(|snapshot| snapshot.pool.is_empty() && snapshot.queue.is_empty())
+            .cloned()
+            .expect("idle Session snapshot fixture");
+        let active = snapshots
+            .iter()
+            .find(|snapshot| !snapshot.queue.is_empty())
+            .cloned()
+            .expect("active Session snapshot fixture");
+        (idle, active)
     })
 }
 
