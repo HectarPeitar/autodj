@@ -164,10 +164,16 @@
   .badge.out { color: #16121f; background: var(--accent); }
   .badge.in { color: #c9c8d3; background: #202024; border-color: #35353c; }
   .mx-drag-body {
-    position: absolute; top: 15px; height: 116px; z-index: 3; cursor: grab; touch-action: none;
+    position: absolute; top: 15px; height: 58px; z-index: 3; cursor: grab; touch-action: none;
   }
   .mx-drag-body:hover { background: rgba(255, 255, 255, .028); }
   .crossover.dragging .mx-drag-body { cursor: grabbing; }
+  .mx-in-drag {
+    position: absolute; left: 0; right: 0; top: 73px; height: 58px; z-index: 3;
+    cursor: grab; touch-action: none;
+  }
+  .mx-in-drag:hover { background: rgba(255, 255, 255, .028); }
+  .crossover.dragging-in .mx-in-drag { cursor: grabbing; background: rgba(255, 255, 255, .025); }
   .mx-handle {
     position: absolute; top: 15px; height: 116px; width: 16px; transform: translateX(-50%);
     cursor: ew-resize; z-index: 4; touch-action: none;
@@ -199,9 +205,11 @@
   }
   .mx-reset:hover { color: var(--text); border-color: #52525e; background: #1e1e24; }
   .mx-hint {
-    position: absolute; right: 8px; top: 58px; height: 15px; line-height: 15px;
+    position: absolute; top: 58px; height: 15px; line-height: 15px;
     font-size: 9px; color: #5c5c68; pointer-events: none; z-index: 5; white-space: nowrap;
   }
+  .mx-hint.left { left: 8px; }
+  .mx-hint.right { right: 8px; }
 
   /* ── deck cards ──────────────────────────────────────────────────── */
   .decks { flex: none; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 4px 14px 8px; }
@@ -1297,8 +1305,10 @@ function crossoverSvg(st, cur, next) {
   const band1Y = 50, band2Y = 123, bandH = 8;
   const L = Math.max(1e-6, tr.mixEnd - tr.mixPoint);
   const align = tr.mixPoint - tr.inPoint; // outgoing sec − incoming sec on the shared timeline
+  const draggingIn = dragState && dragState.stateKey === stateKey && dragState.mode === 'incoming';
   const outOp = (u) => u < tr.mixPoint ? 1 : u <= tr.mixEnd ? 1 - .72 * ((u - tr.mixPoint) / L) : .24;
-  const inOp = (u) => u < tr.mixPoint ? .26 : u <= tr.mixEnd ? .26 + .74 * ((u - tr.mixPoint) / L) : 1;
+  const inGhost = draggingIn ? .55 : .26;
+  const inOp = (u) => u < tr.mixPoint ? inGhost : u <= tr.mixEnd ? inGhost + (1 - inGhost) * ((u - tr.mixPoint) / L) : 1;
 
   function barsFor(track, shift, cy, opFn) {
     let out = '';
@@ -1390,14 +1400,16 @@ function crossoverHtml(st) {
   const x0p = pct(tr.mixPoint), x1p = pct(tr.mixEnd);
   const chipPct = (x0p + x1p) / 2;
   const dragging = dragState && dragState.stateKey === stateKey;
+  const draggingIn = dragging && dragState.mode === 'incoming';
   const dragUi = adjustable ? `
       <div class="mx-drag-body" data-drag="move" style="left:${x0p.toFixed(2)}%;width:${Math.max(0, x1p - x0p).toFixed(2)}%;" title="Drag to move the crossover"></div>
+      <div class="mx-in-drag" data-drag="incoming" title="Drag to move the incoming track relative to the outgoing track"></div>
       <div class="mx-handle left${dragging && dragState.mode === 'left' ? ' active' : ''}" data-drag="left" style="left:${x0p.toFixed(2)}%;--hc:#cfc0ff" title="Drag to move the mix point"></div>
       <div class="mx-handle right${dragging && dragState.mode === 'right' ? ' active' : ''}" data-drag="right" style="left:${x1p.toFixed(2)}%;--hc:#6be0cd" title="Drag to change the overlap end"></div>
-      ${dragging ? '' : `<span class="mx-hint">Drag overlap or edges · snaps to bars</span>`}` : '';
+      ${dragging ? '' : `<span class="mx-hint left">Drag incoming track to align</span><span class="mx-hint right">Drag overlap or edges · snaps to bars</span>`}` : '';
   const title = (t) => `${esc(t.title)} — ${esc(t.artist)}`;
   return `<section class="crossover-wrap">
-    <div class="crossover${dragging ? ' dragging' : ''}">
+    <div class="crossover${dragging ? ' dragging' : ''}${draggingIn ? ' dragging-in' : ''}">
       ${crossoverSvg(st, cur, next)}
       ${dragUi}
       <div class="mx-row top">
@@ -2017,9 +2029,10 @@ document.addEventListener('click', (ev) => {
   }
 });
 
-/* Manual crossover adjustment: drag the overlap block to move the mix
-   earlier/later, or drag its edges to change the overlap length. Snaps to
-   outgoing bars and re-centres the view when released. */
+/* Manual crossover adjustment: the outgoing track is the fixed reference.
+   Drag the overlap block to move the edit window, drag its edges to change
+   the overlap length, or drag the incoming lane to slide the incoming track
+   relative to the outgoing track. Everything snaps to outgoing bars. */
 function dragSignature(mixPoint, mixEnd, inPoint, custom) {
   return `${mixPoint.toFixed(3)}:${mixEnd.toFixed(3)}:${inPoint.toFixed(3)}:${custom ? 'c' : 'p'}`;
 }
@@ -2080,6 +2093,13 @@ document.addEventListener('pointermove', (ev) => {
     dd = Math.min(dd, next.duration - base.inPoint - L0);
     dd = Math.max(dd, minL - L0);
     me += dd;
+  } else if (dragState.mode === 'incoming') {
+    // Outgoing stays fixed; slide the incoming track relative to it.
+    // Moving the waveform right uses an earlier cue point in the incoming track.
+    let shift = d;
+    shift = Math.min(shift, base.inPoint);
+    shift = Math.max(shift, base.inPoint + L0 - next.duration);
+    ip = base.inPoint - shift;
   }
   const inEnd = ip + (me - mp);
   const p = dragState.plan;
