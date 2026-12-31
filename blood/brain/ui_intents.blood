@@ -1,0 +1,459 @@
+/// Handlers for UI operator intents received on the UI link.
+namespace autodj.brain
+
+pub fn handle_import_library_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.ImportLibraryRequest>(params) {
+        .Some(request) => {
+            let import_pending = pending.find_index { pending_request => pending_request.kind == PendingKind.Import }
+            if import_pending is .Some(_) {
+                let error = protocol.Message.Response {
+                    id: id,
+                    ok: .Unchanged,
+                    error: .Some(protocol.ResponseError {
+                        code: "busy",
+                        message: "a Library import is already in flight",
+                    }),
+                }
+                if send_ui_reply(mut logs, error) { .Continue } else { .ExitOk }
+            } else {
+                let total_paths = request.paths.len()
+                match encode_params(protocol.ImportRequest { paths: request.paths }) {
+                    .Some(engine_params) => {
+                        session.begin_import(total_paths)
+                        let engine_id = next_engine_id
+                        next_engine_id += 1u64
+                        let engine_request = protocol.Message.Request {
+                            id: engine_id,
+                            method: protocol.IMPORT_METHOD,
+                            params: engine_params,
+                        }
+                        if send_engine(mut logs, mut engine, engine_request) {
+                            pending.push(PendingRequest {
+                                engine_id: engine_id,
+                                ui_id: .Some(id),
+                                kind: .Import,
+                                total_paths: total_paths,
+                            })
+                            if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+                        } else {
+                            .ExitOk
+                        }
+                    },
+                    .None => {
+                        log("failed to encode import request params")
+                        .ExitError
+                    },
+                }
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid import_library params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_reanalyse_tracks_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.ReanalyseTracksRequest>(params) {
+        .Some(request) => {
+            match encode_params(protocol.ReanalyseRequest { track_ids: request.track_ids }) {
+                .Some(engine_params) => {
+                    let engine_id = next_engine_id
+                    next_engine_id += 1u64
+                    let engine_request = protocol.Message.Request {
+                        id: engine_id,
+                        method: protocol.REANALYSE_METHOD,
+                        params: engine_params,
+                    }
+                    if send_engine(mut logs, mut engine, engine_request) {
+                        pending.push(PendingRequest {
+                            engine_id: engine_id,
+                            ui_id: .Some(id),
+                            kind: .Reanalyse,
+                            total_paths: 0u64,
+                        })
+                        .Continue
+                    } else {
+                        .ExitOk
+                    }
+                },
+                .None => {
+                    log("failed to encode reanalyse request params")
+                    .ExitError
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid reanalyse_tracks params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_set_order_mode_intent(
+    mut logs: SessionLog,
+    mut session: Session,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.SetOrderModeRequest>(params) {
+        .Some(request) => {
+            let rejected: Option<str> = try {
+                session.set_order_mode(request.order_mode)?
+                .None
+            } catch {
+                UnsupportedOrderMode { .. } => .Some("order mode is not implemented yet"),
+            }
+            match rejected {
+                .Some(message) => {
+                    if reply_error(mut logs, id, "not_implemented", message) {
+                        .Continue
+                    } else {
+                        .ExitOk
+                    }
+                },
+                .None => {
+                    log_ordering(mut logs, session, "set_order_mode")
+                    log_next_track(mut logs, session, "set_order_mode", .None)
+                    if reply_ok_and_snapshot(mut logs, id, session) {
+                        .Continue
+                    } else {
+                        .ExitOk
+                    }
+                },
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid set_order_mode params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_add_to_queue_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.AddToQueueRequest>(params) {
+        .Some(request) => {
+            let track_id = request.track_id
+            let position = request.position
+            let cached = (session.track_features.find_index { item => item.track_id == track_id }).is_some()
+            if cached {
+                let before_lock = session.preload_lock
+                let result: Result<QueueEditOutcome, QueueEditRejected> = try session.add_to_queue(track_id, position)
+                match result {
+                    .Ok(outcome) => finish_queue_edit(
+                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                        .Some(id), "add_to_queue", before_lock, .None, outcome.next_changed,
+                    ),
+                    .Err(rejection) => finish_queue_edit(
+                        mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                        .Some(id), "add_to_queue", before_lock, .Some(rejection), false,
+                    ),
+                }
+            } else {
+                let validation: Result<(), QueueEditRejected> = try session.validate_add_to_queue(track_id, position)
+                match validation {
+                    .Ok(()) => {
+                        let kind = PendingKind.AddToQueue { track_id: track_id, position: position }
+                        request_track_features(mut logs, mut engine, mut pending, mut next_engine_id, id, kind, track_id)
+                    },
+                    .Err(rejection) => {
+                        let before_lock = session.preload_lock
+                        finish_queue_edit(
+                            mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                            .Some(id), "add_to_queue", before_lock, .Some(rejection), false,
+                        )
+                    },
+                }
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid add_to_queue params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_move_queue_entry_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.MoveQueueEntryRequest>(params) {
+        .Some(request) => {
+            let before_lock = session.preload_lock
+            let result: Result<QueueEditOutcome, QueueEditRejected> = try session.move_queue_entry(request.from_position, request.to_position)
+            match result {
+                .Ok(outcome) => finish_queue_edit(
+                    mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                    .Some(id), "move_queue_entry", before_lock, .None, outcome.next_changed,
+                ),
+                .Err(rejection) => finish_queue_edit(
+                    mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                    .Some(id), "move_queue_entry", before_lock, .Some(rejection), false,
+                ),
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid move_queue_entry params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_remove_queue_entry_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.RemoveQueueEntryRequest>(params) {
+        .Some(request) => {
+            let before_lock = session.preload_lock
+            let result: Result<QueueEditOutcome, QueueEditRejected> = try session.remove_queue_entry(request.position)
+            match result {
+                .Ok(outcome) => finish_queue_edit(
+                    mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                    .Some(id), "remove_queue_entry", before_lock, .None, outcome.next_changed,
+                ),
+                .Err(rejection) => finish_queue_edit(
+                    mut logs, mut engine, mut session, mut pending, mut next_engine_id,
+                    .Some(id), "remove_queue_entry", before_lock, .Some(rejection), false,
+                ),
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid remove_queue_entry params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_set_planned_length_intent(
+    mut logs: SessionLog,
+    mut session: Session,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    match decode_ui_params<protocol.SetPlannedLengthRequest>(params) {
+        .Some(request) => {
+            let rejected = try {
+                let _ = session.set_planned_length(request.planned_length_seconds)?
+                false
+            } catch {
+                InvalidPlannedLength { .. } => true,
+            }
+            if rejected {
+                if reply_error(mut logs, id, "invalid_request", "planned length must be a finite non-negative number") {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            } else {
+                let elapsed = session.elapsed_seconds(clock_seconds())
+                log_ordering(mut logs, session, "planned_length_set")
+                log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
+                if reply_ok_and_snapshot(mut logs, id, session) {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid set_planned_length params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
+pub fn handle_start_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let before_lock = session.preload_lock
+    let start_plan: Option<StartPlan> = try {
+        .Some(session.begin_start()?)
+    } catch {
+        StartRejected { code, message } => {
+            logs.warning(code.clone(), message.clone(), .None)
+            if !reply_error(mut logs, id, code, message) {
+                return .ExitOk
+            } else if !send_snapshot(mut logs, session) {
+                return .ExitOk
+            }
+            .None
+        },
+    }
+    if start_plan is .Some(_) {
+        session.mark_started(clock_seconds())
+        log_ordering(mut logs, session, "start")
+        log_next_track(mut logs, session, "start", .None)
+        log_lock_change(mut logs, before_lock, session.preload_lock, "start", session.playback_position)
+        begin_playback_flow(mut logs, mut engine, session, mut pending, mut next_engine_id, .Some(id))
+    } else {
+        .Continue
+    }
+}
+
+pub fn handle_pause_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: protocol.PAUSE_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .Some(id),
+            kind: .Pause,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
+pub fn handle_resume_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: protocol.RESUME_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .Some(id),
+            kind: .Resume,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
+pub fn handle_next_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: protocol.NEXT_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .Some(id),
+            kind: .Next,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
+
+pub fn handle_stop_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let engine_id = next_engine_id
+    next_engine_id += 1u64
+    let request = protocol.Message.Request {
+        id: engine_id,
+        method: protocol.STOP_METHOD,
+        params: std.json.object().finish(),
+    }
+    if send_engine(mut logs, mut engine, request) {
+        pending.push(PendingRequest {
+            engine_id: engine_id,
+            ui_id: .Some(id),
+            kind: .Stop,
+            total_paths: 0u64,
+        })
+        .Continue
+    } else {
+        .ExitOk
+    }
+}
