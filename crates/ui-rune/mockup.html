@@ -198,6 +198,7 @@
   .mx-overlap-chip .num { letter-spacing: .02em; }
   .mx-overlap-chip.fade { border-color: rgba(240, 182, 74, .42); color: var(--amber); }
   .mx-overlap-chip.custom { border-color: rgba(214, 203, 255, .72); color: #f1ecff; background: #15131c; }
+  .mx-overlap-chip.fade.custom { border-color: rgba(240, 182, 74, .72); color: #ffd88a; background: #17130d; }
   .mx-reset {
     pointer-events: auto; height: 18px; padding: 0 7px; border-radius: 10px;
     border: 1px solid #3a3a43; background: #17171b; color: var(--muted);
@@ -785,6 +786,12 @@ function fmtRunout(sec) {
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
   return `~${h}:${pad2(m)}:${pad2(s)}`;
 }
+function fmtTimeFine(sec) {
+  const tenths = Math.round(Math.max(0, sec) * 10);
+  const m = Math.floor(tenths / 600);
+  const rem = tenths - m * 600;
+  return `${m}:${pad2(Math.floor(rem / 10))}.${rem % 10}`;
+}
 function esc(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -910,10 +917,15 @@ function currentState() {
     const t = { ...st.transition, ...ui.transitionEdit };
     const cur = st.current ? TRACK_BY_ID.get(st.current) : null;
     const L = Math.max(0, t.mixEnd - t.mixPoint);
-    const bars = cur ? Math.max(1, Math.round(L / (4 * 60 / cur.bpm))) : null;
     t.custom = true;
-    t.label = 'Custom';
-    t.detail = `${bars ? `${bars} bars · ` : ''}manual override · Keylock on`;
+    if (t.fallback) {
+      t.label = 'Custom fade';
+      t.detail = `${fmtTimeFine(L)} · manual override`;
+    } else {
+      const bars = cur ? Math.max(1, Math.round(L / (4 * 60 / cur.bpm))) : null;
+      t.label = 'Custom';
+      t.detail = `${bars ? `${bars} bars · ` : ''}manual override · Keylock on`;
+    }
     return { ...st, transition: t };
   }
   return st;
@@ -1382,18 +1394,19 @@ function crossoverHtml(st) {
   const overlap = Math.max(0, Math.min(L, tr.inEnd - tr.inPoint));
   const fade = !!tr.fallback;
   const custom = !!tr.custom;
-  const adjustable = st.mode === 'playing' && !fade;
+  const adjustable = st.mode === 'playing';
+  const tf = fade && custom ? fmtTimeFine : fmtTime;
   const outSummary = fade
-    ? `Fade out ${fmtTime(tr.mixPoint)} · Fade end ${fmtTime(tr.mixEnd)}`
-    : `Mix out ${fmtTime(tr.mixPoint)} · Mix end ${fmtTime(tr.mixEnd)}`;
+    ? `Fade out ${tf(tr.mixPoint)} · Fade end ${tf(tr.mixEnd)}`
+    : `Mix out ${tf(tr.mixPoint)} · Mix end ${tf(tr.mixEnd)}`;
   const inSummary = fade
-    ? `Fade in ${fmtTime(tr.inPoint)} · Overlap ends ${fmtTime(tr.inEnd)}`
-    : `Mix in ${fmtTime(tr.inPoint)} · Overlap ends ${fmtTime(tr.inEnd)}`;
+    ? `Fade in ${tf(tr.inPoint)} · Overlap ends ${tf(tr.inEnd)}`
+    : `Mix in ${tf(tr.inPoint)} · Overlap ends ${tf(tr.inEnd)}`;
   const barSec = 4 * 60 / cur.bpm;
   const barMatch = tr.detail.match(/(\d+)\s*bars/);
   const barCount = Math.max(1, Math.round(overlap / barSec));
   let chip;
-  if (fade) chip = `Default fade · <span class="num">${fmtTime(overlap)}</span>`;
+  if (fade) chip = `${custom ? 'Custom fade' : 'Default fade'} · <span class="num">${custom ? fmtTimeFine(overlap) : fmtTime(overlap)}</span>`;
   else if (custom) chip = `Custom · ${barCount} bars · <span class="num">${fmtTime(overlap)}</span>`;
   else chip = `Overlap${barMatch ? ` · ${barMatch[1]} bars` : ''} · <span class="num">${fmtTime(overlap)}</span>`;
   const pct = (u) => ((u - geo.u0) / geo.span) * 100;
@@ -1401,12 +1414,14 @@ function crossoverHtml(st) {
   const chipPct = (x0p + x1p) / 2;
   const dragging = dragState && dragState.stateKey === stateKey;
   const draggingIn = dragging && dragState.mode === 'incoming';
+  const hcLeft = fade ? '#f0b64a' : '#cfc0ff';
+  const hcRight = fade ? '#f0b64a' : '#6be0cd';
   const dragUi = adjustable ? `
-      <div class="mx-drag-body" data-drag="move" style="left:${x0p.toFixed(2)}%;width:${Math.max(0, x1p - x0p).toFixed(2)}%;" title="Drag to move the crossover"></div>
+      <div class="mx-drag-body" data-drag="move" style="left:${x0p.toFixed(2)}%;width:${Math.max(0, x1p - x0p).toFixed(2)}%;" title="${fade ? 'Drag to move the fade window' : 'Drag to move the crossover'}"></div>
       <div class="mx-in-drag" data-drag="incoming" title="Drag to move the incoming track relative to the outgoing track"></div>
-      <div class="mx-handle left${dragging && dragState.mode === 'left' ? ' active' : ''}" data-drag="left" style="left:${x0p.toFixed(2)}%;--hc:#cfc0ff" title="Drag to move the mix point"></div>
-      <div class="mx-handle right${dragging && dragState.mode === 'right' ? ' active' : ''}" data-drag="right" style="left:${x1p.toFixed(2)}%;--hc:#6be0cd" title="Drag to change the overlap end"></div>
-      ${dragging ? '' : `<span class="mx-hint left">Drag incoming track to align</span><span class="mx-hint right">Drag overlap or edges · snaps to bars</span>`}` : '';
+      <div class="mx-handle left${dragging && dragState.mode === 'left' ? ' active' : ''}" data-drag="left" style="left:${x0p.toFixed(2)}%;--hc:${hcLeft}" title="${fade ? 'Drag to move the fade start' : 'Drag to move the mix point'}"></div>
+      <div class="mx-handle right${dragging && dragState.mode === 'right' ? ' active' : ''}" data-drag="right" style="left:${x1p.toFixed(2)}%;--hc:${hcRight}" title="${fade ? 'Drag to change the fade end' : 'Drag to change the overlap end'}"></div>
+      ${dragging ? '' : `<span class="mx-hint left">Drag incoming track to align</span><span class="mx-hint right">${fade ? 'Drag overlap or edges · no snap' : 'Drag overlap or edges · snaps to bars'}</span>`}` : '';
   const title = (t) => `${esc(t.title)} — ${esc(t.artist)}`;
   return `<section class="crossover-wrap">
     <div class="crossover${dragging ? ' dragging' : ''}${draggingIn ? ' dragging-in' : ''}">
@@ -1422,7 +1437,7 @@ function crossoverHtml(st) {
       </div>
       <div class="mx-chip-wrap" style="left:${chipPct.toFixed(2)}%">
         <span class="mx-overlap-chip${fade ? ' fade' : ''}${custom ? ' custom' : ''}">${chip}</span>
-        ${custom && adjustable ? `<button class="mx-reset" data-act="reset-transition" title="Restore the automatic phrase plan">Reset</button>` : ''}
+        ${custom && adjustable ? `<button class="mx-reset" data-act="reset-transition" title="${fade ? 'Restore the Default fade' : 'Restore the automatic phrase plan'}">Reset</button>` : ''}
       </div>
     </div>
   </section>`;
@@ -1439,16 +1454,17 @@ function factsHtml(track) {
 function deckSummary(kind, st, isPlaying) {
   if (!st.transition) return '<span class="dim-text">No transition armed</span>';
   const t = st.transition;
+  const tf = t.fallback && t.custom ? fmtTimeFine : fmtTime;
   const c1 = t.fallback ? 'amber' : 'lilac';
   const c2 = t.fallback ? 'amber' : 'teal';
   if (kind === 'current') {
     const a = t.fallback ? 'Fade out' : 'Mix out';
     const b = t.fallback ? 'Fade end' : 'Mix end';
-    return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${fmtTime(t.mixPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${fmtTime(t.mixEnd)}</span>`;
+    return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${tf(t.mixPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${tf(t.mixEnd)}</span>`;
   }
   const a = t.fallback ? 'Fade in' : 'Mix in';
-  const b = t.kind === 'fade' ? 'Overlap ends' : 'Overlap ends';
-  return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${fmtTime(t.inPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${fmtTime(t.inEnd)}</span>`;
+  const b = 'Overlap ends';
+  return `<span class="mk-dot ${c1}"></span>${a} <span class="num">${tf(t.inPoint)}</span><span class="gap"></span><span class="mk-dot ${c2}"></span>${b} <span class="num">${tf(t.inEnd)}</span>`;
 }
 
 function deckHtml(kind, track, st) {
@@ -1509,7 +1525,7 @@ function statusLeftHtml(st) {
     const t = st.transition;
     if (t.fallback) {
       return `<span class="ts-label">Transition</span>
-        <strong class="amber">Default fade</strong>
+        <strong class="amber">${t.custom ? 'Custom fade' : 'Default fade'}</strong>
         <span class="sep">·</span><span>${esc(t.detail)}</span>
         <span class="sep">·</span><span>Keylock on</span>`;
     }
@@ -1721,7 +1737,11 @@ function dynamicListHtml(st) {
 function listNoticeHtml(st) {
   // Empty-state Play warning lives in the transport status line only.
   if (!st.notice || stateKey === 'empty') return '';
-  return `<div class="notice">${ICON.warning}<span>${esc(st.notice)}</span></div>`;
+  let text = st.notice;
+  if (st.transition && st.transition.custom && st.transition.fallback) {
+    text = text.replace('Default fade armed', 'Custom fade override');
+  }
+  return `<div class="notice">${ICON.warning}<span>${esc(text)}</span></div>`;
 }
 function listPanelHtml(st, tracks) {
   const notice = listNoticeHtml(st);
@@ -2041,7 +2061,7 @@ document.addEventListener('pointerdown', (ev) => {
   const handle = ev.target.closest('[data-drag]');
   if (!handle) return;
   const st = currentState();
-  if (st.mode !== 'playing' || !st.transition || st.transition.fallback) return;
+  if (st.mode !== 'playing' || !st.transition) return;
   const wrap = handle.closest('.crossover');
   if (!wrap) return;
   const cur = TRACK_BY_ID.get(st.current);
@@ -2055,6 +2075,7 @@ document.addEventListener('pointerdown', (ev) => {
     width: rect.width,
     u0: geo.u0, u1: geo.u1,
     bar: 4 * 60 / cur.bpm,
+    snap: !st.transition.fallback,
     base: { mixPoint: st.transition.mixPoint, mixEnd: st.transition.mixEnd, inPoint: st.transition.inPoint },
     plan: { mixPoint: plan.mixPoint, mixEnd: plan.mixEnd, inPoint: plan.inPoint },
     stateKey,
@@ -2072,21 +2093,28 @@ document.addEventListener('pointermove', (ev) => {
   const next = TRACK_BY_ID.get(st.next);
   const { bar, base, u0, u1 } = dragState;
   const deltaSec = ((ev.clientX - dragState.startX) / dragState.width) * (dragState.u1 - dragState.u0);
-  const d = Math.round(deltaSec / bar) * bar;
+  // Phrase plans snap to outgoing bars; Default fades move freely in 0.1 s steps.
+  const d = dragState.snap ? Math.round(deltaSec / bar) * bar : Math.round(deltaSec * 10) / 10;
   const L0 = base.mixEnd - base.mixPoint;
-  const minL = bar;
+  const minL = dragState.snap ? bar : 1.0;
+  const fade = !!st.transition.fallback;
   let mp = base.mixPoint, me = base.mixEnd, ip = base.inPoint;
   if (dragState.mode === 'move') {
     let dd = d;
     dd = Math.min(dd, cur.duration - base.mixEnd, u1 - base.mixEnd);
-    dd = Math.max(dd, -base.mixPoint, -base.inPoint, u0 - base.mixPoint);
-    dd = Math.min(dd, next.duration - base.inPoint - L0);
-    mp += dd; me += dd; ip += dd;
+    dd = Math.max(dd, -base.mixPoint, u0 - base.mixPoint);
+    if (!fade) {
+      dd = Math.max(dd, -base.inPoint);
+      dd = Math.min(dd, next.duration - base.inPoint - L0);
+      ip += dd;
+    }
+    mp += dd; me += dd;
   } else if (dragState.mode === 'left') {
     let dd = d;
-    dd = Math.max(dd, -Math.min(base.mixPoint, base.inPoint), u0 - base.mixPoint);
+    dd = Math.max(dd, -base.mixPoint, u0 - base.mixPoint);
     dd = Math.min(dd, L0 - minL);
-    mp += dd; ip += dd;
+    mp += dd;
+    if (!fade) ip += dd;
   } else if (dragState.mode === 'right') {
     let dd = d;
     dd = Math.min(dd, cur.duration - base.mixEnd, u1 - base.mixEnd);
