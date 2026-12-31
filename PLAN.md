@@ -294,6 +294,7 @@ autodj/
 
 Settled design: `docs/phase-4-ui.md`, ADR-0004.
 
+- [x] Rune shell connects to Brain and renders Session state (#25).
 - [ ] Protocol/types: title/artist in features; Library snapshot (tracks + crates); crate CRUD; queue ordered state and ordering intents; Queue-end behaviour; `session_live`; master gain/levels; track waveform/art reads; incoming mix window and manual-override flag in transition status; manual transition override/reset intents; sample fixtures on both links.
 - [ ] Engine: persistent Library/Crate queries and edits via openDJ crates; skip re-analysis when stored features exist; persist title, downsampled 3-band waveform summary and cover art; serve visuals; master gain and stereo VU events; Keylock on, Tempo reset after transitions, rate reset on load; accept a caller-supplied `MixPlan` override on arm.
 - [ ] Brain: explicit Queue model (Pool as Session tracks, Pins with top-opener pin and latest-pin reorder rule, ordered/unordered state), Crate bridge and persistence, ordering on request and on queue edits, Play gating and empty-Queue + open-Crate seeding, queue runout estimate, Queue-end Repeat/Stop setting, Library and live snapshots; manual phrase-plan crossover override (validation, bar snap, clamps, re-arm, custom snapshot state, Reset/clear rules, logs); terminal driver updated.
@@ -304,6 +305,48 @@ Settled design: `docs/phase-4-ui.md`, ADR-0004.
 - [ ] Optional diagnostic view for BPM/key/energy/phrases and transition logs.
 
 Manual Default fade adjustment is deferred to Phase 5.5.
+
+### Phase 4.1: Real-app verification checklist
+
+Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders.
+
+#### Library and imports (#26)
+
+- [ ] Import files and a folder from the UI: tracks appear in `All tracks` with analysis status and progress (`Analysing n%`, `Analysed`, `Failed`, `Unanalysed`); imports never add tracks to the Queue or Session Pool automatically.
+- [ ] Song list shows title (file-stem fallback), artist, length, BPM, key, energy and status; search filters by title/artist; click-to-sort headers sort the list; import errors are clear.
+- [ ] Re-analyse a failed/unanalysed row forces fresh analysis; relaunch the app and confirm the same Library tracks reappear with stored analyses reused without re-analysis.
+
+#### Crates (#27)
+
+- [ ] Create an empty crate and a crate from selected tracks, rename one, delete one with confirmation, and confirm all persist across relaunch.
+- [ ] Select rows with single click, Ctrl/Cmd-click toggle and Shift-click range (row highlight, no checkboxes); add via drag onto a rail crate, `Add to crate ▾` and `Add selected to new crate…`; remove membership from a crate view with row ✕ and `Remove selected from crate`.
+- [ ] Empty crates and crate track lists render; selecting `All tracks` or a crate switches the song list; crate create/rename/delete/membership edits never change the Queue.
+
+#### Queue, ordering and playback (#28, #29, #30, #31)
+
+- [ ] `+ Queue` and double-click add an analysed track below the latest Pin (at the end with no Pins); `Queue crate` and dragging a crate onto the Queue add all its analysed tracks; duplicates are skipped; unanalysed/failed tracks are skipped with a visible count and direct `+ Queue` is disabled with `Songs need to be analysed before they can be added to the queue`; already-queued rows are dimmed; removing queue rows works.
+- [ ] Drag queue rows to reorder: stopped drags below position 0 reorder without pinning; dragging to position 0 before Play pins the opener and replaces any previous opener Pin; while playing dragging pins the row at its new position and shows the Pin marker; only rows after the latest Pin reorder; removing/shifting pins stays consistent; new additions still land below the latest Pin.
+- [ ] Stopped-state adds/removes/moves/crate fills/planned-length changes mark the Queue unordered; `Order queue` orders the suffix after the latest Pin around the pinned opener with Energy aware (requires at least two analysed tracks) and marks it ordered; the badge reflects ordered/unordered; only Energy aware is offered.
+- [ ] Start with an ordered Queue starts immediately; Start with an unordered Queue shows the `Ordering the queue…` dialog with why-wait message, indeterminate progress, Cancel and at least ~0.5 s visibility, then starts on completion; Cancel stays stopped; empty Queue + open Crate seeds the Queue and follows the dialog path; empty Queue + `All tracks` is refused with a warning; fewer than two analysed tracks is refused.
+- [ ] While playing, queue edits immediately reorder only the rows after the latest Pin with no ordering dialog.
+- [ ] Transport Pause/Resume works; Next starts a fresh transition at the nearest usable phrase boundary; Stop asks `End the session? Music fades out.` and fades out; closing while playing asks `Stop music and close?`; planned set length options (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) work and stop at the planned end.
+- [ ] Preload lock activates from 60 seconds before the mix point: the locked next row shows its lock and `Next` marker, removal is refused, other rows remain editable, and the status shows the lock; snapshot warnings, fallback reasons and errors are visible.
+- [ ] Live telemetry updates at ~10 Hz while playing: current deck remaining time, Queue runout (`Ends in ~… · N tracks`), transport runout when a planned length is set, and Repeat-mode counting for the current pass; changing the MASTER gain control changes audible output and the stereo L/R VU meter responds to real levels.
+
+#### Waveforms, visuals and transitions (#32, #33, #37, #38)
+
+- [ ] Album art (or placeholder), title/artist, remaining time, native analysed BPM and Camelot key render on both deck cards; mini waveforms show phrase colours and correct mix markers (Mix point/Mix end on current, Mix in/overlap end on next; Default fade window; no markers when no transition is armed); cover art and waveforms survive relaunch and stored-analysis reuse.
+- [ ] With no transition armed, the waveform area shows two full-track overview strips with 3-band colours, phrase bands, playhead and mix markers; while armed/playing, it becomes one aligned crossover preview with outgoing and incoming aligned at the mix point, phrase bands, shaded overlap column, ghosted pre-load/faded-out regions, crossfade opacity and the overlap chip (`Overlap · N bars · m:ss` or `Default fade · m:ss`).
+- [ ] Keylock is on for both decks and tempo changes do not shift pitch; after a transition finishes the incoming deck creeps back to its native BPM at 0.5%/s; the next beat-match starts clean and loading a track resets its rate to 0% so Default fade never inherits a stale rate; deck cards keep showing native BPM.
+- [ ] With a phrase plan armed and before it starts, drag the overlap block to move the window, drag either edge grip to resize, and drag the incoming lane to change cue/alignment; edits snap to outgoing bars and update preview, times and deck markers live; edits behind playback or after start are refused; Default fade has no drag handles; when custom the chip shows `Custom`, status shows `manual override`, `Reset` restores the automatic plan, overrides clear on Next/re-plan/new pair, Brain logs automatic and adjusted points, and bad bounds fall back to Default fade.
+
+#### Queue end, settings and smoke flow (#34, #35, #36)
+
+- [ ] Settings gear opens the dialog with Queue-end behaviour (Repeat/Stop), log folder access, audio/engine status and versions; the Library rail shows session warnings/errors count and log folder; the Queue-end setting persists across relaunch.
+- [ ] With Stop, the Session ends when the Queue drains; with Repeat (default), it starts a fresh Pass over tracks already played in this Session with Pins cleared, reordered automatically, never pulling unplayed Crate tracks; planned set length stops the Session at its end regardless of Queue-end behaviour.
+- [ ] Three-process smoke flow succeeds without setup: import into Library → create/edit Crates (Queue unchanged) → build Queue → order → start → manually adjust and Reset a phrase-plan crossover → Pause/Resume → Next → Stop → test Repeat and Stop endings.
+- [ ] Build and launch the three Windows binaries side by side, repeat the smoke flow on the Windows default audio device, confirm `logs/<session-id>/brain.jsonl` and `engine.jsonl` contain the decisions/events, no orphan processes remain after close or link loss, and headless renders cover idle, analysing, unordered, ordered, ordering dialog, playing with Preload lock, custom crossover override and link-loss error.
+- [ ] Drag/reorder and full-width waveform interactions feel responsive at both 1280×800 and 1100×720; record any Rune API gaps or workarounds before the party build.
 
 ### Phase 5: party readiness
 
