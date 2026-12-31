@@ -21,10 +21,10 @@ enum PendingKind {
     Disarm,
     AddToQueue { track_id: u64, position: u64 },
     CrateCreate,
-    CrateRename { crate_id: u64 },
+    CrateRename,
     CrateDelete { crate_id: u64 },
-    CrateAdd { crate_id: u64 },
-    CrateRemove { crate_id: u64 },
+    CrateAdd,
+    CrateRemove,
 }
 
 pub fn PendingKind.is_transport_control(kind: PendingKind) -> bool {
@@ -45,10 +45,10 @@ pub fn PendingKind.is_transport_control(kind: PendingKind) -> bool {
         .Reanalyse => false,
         .AddToQueue { .. } => false,
         .CrateCreate => false,
-        .CrateRename { .. } => false,
+        .CrateRename => false,
         .CrateDelete { .. } => false,
-        .CrateAdd { .. } => false,
-        .CrateRemove { .. } => false,
+        .CrateAdd => false,
+        .CrateRemove => false,
     }
 }
 

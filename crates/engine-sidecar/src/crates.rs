@@ -97,10 +97,11 @@ pub fn create(library: &mut Library, request: &CreateCrateRequest) -> CrateResul
         .create_crate(&name, None)
         .map_err(|error| ("library_failed", format!("failed to create crate: {error}")))?;
     let track_ids = existing_only(library, &request.track_ids)?;
-    if !track_ids.is_empty() {
-        library
-            .add_to_playlist(id, &track_ids)
-            .map_err(|error| ("library_failed", format!("failed to fill crate: {error}")))?;
+    if !track_ids.is_empty()
+        && let Err(error) = library.add_to_playlist(id, &track_ids)
+    {
+        let _ = library.delete_playlist(id);
+        return Err(("library_failed", format!("failed to fill crate: {error}")));
     }
     let playlist = resolve_crate(library, id as usize)?;
     record(library, &playlist)
@@ -131,14 +132,16 @@ pub fn delete(library: &mut Library, crate_id: usize) -> CrateResult<()> {
 pub fn add_tracks(library: &mut Library, request: &CrateTracksRequest) -> CrateResult<Crate> {
     let playlist = resolve_crate(library, request.crate_id)?;
     let track_ids = existing_only(library, &request.track_ids)?;
-    library
-        .add_to_playlist(playlist.id, &track_ids)
-        .map_err(|error| {
-            (
-                "library_failed",
-                format!("failed to add crate tracks: {error}"),
-            )
-        })?;
+    if !track_ids.is_empty() {
+        library
+            .add_to_playlist(playlist.id, &track_ids)
+            .map_err(|error| {
+                (
+                    "library_failed",
+                    format!("failed to add crate tracks: {error}"),
+                )
+            })?;
+    }
     record(library, &playlist)
 }
 

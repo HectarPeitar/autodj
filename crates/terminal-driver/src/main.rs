@@ -93,14 +93,14 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
             if args.len() != 3 {
                 return Err(usage("crate_rename <crate-id> <name>"));
             }
-            let crate_id = parse_id_arg("crate id", &args[1])?;
+            let crate_id = parse_id("crate id", &args[1])?;
             Ok(Command::CrateRename(crate_id, args[2].clone()))
         }
         "crate_delete" => {
             if args.len() != 2 {
                 return Err(usage("crate_delete <crate-id>"));
             }
-            Ok(Command::CrateDelete(parse_id_arg("crate id", &args[1])?))
+            Ok(Command::CrateDelete(parse_id("crate id", &args[1])?))
         }
         "crate_add" | "crate_remove" => {
             if args.len() < 3 {
@@ -110,7 +110,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                     "crate_remove <crate-id> <track-id>..."
                 }));
             }
-            let crate_id = parse_id_arg("crate id", &args[1])?;
+            let crate_id = parse_id("crate id", &args[1])?;
             let track_ids = parse_ids("track id", &args[2..])?;
             Ok(if name == "crate_add" {
                 Command::CrateAdd(crate_id, track_ids)
@@ -962,10 +962,6 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
 fn parse_id(label: &str, raw: &str) -> Result<usize, String> {
     raw.parse::<usize>()
         .map_err(|error| format!("invalid {label} {raw:?}: {error}"))
-}
-
-fn parse_id_arg(label: &str, raw: &str) -> Result<usize, String> {
-    parse_id(label, raw)
 }
 
 fn parse_ids(label: &str, raw: &[String]) -> Result<Vec<usize>, String> {

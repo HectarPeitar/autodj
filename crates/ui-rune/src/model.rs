@@ -445,6 +445,10 @@ impl State {
         }
     }
 
+    pub(crate) fn close_crate_menu(&mut self) {
+        self.crate_menu_open = false;
+    }
+
     pub(crate) fn set_crate_hover(&mut self, crate_id: Option<usize>) {
         self.crate_drop_hover = crate_id;
     }

@@ -17,10 +17,10 @@ test "audio-error continuation ignores non-transport pending requests" {
         PendingKind.Reanalyse,
         PendingKind.AddToQueue { track_id: 7u64, position: 1u64 },
         PendingKind.CrateCreate,
-        PendingKind.CrateRename { crate_id: 7u64 },
+        PendingKind.CrateRename,
         PendingKind.CrateDelete { crate_id: 7u64 },
-        PendingKind.CrateAdd { crate_id: 7u64 },
-        PendingKind.CrateRemove { crate_id: 7u64 },
+        PendingKind.CrateAdd,
+        PendingKind.CrateRemove,
     ] {
         let pending: Vec<PendingRequest> = [pending_request(kind)]
         assert should_continue_after_audio_error(true, .Some(10u64), pending)

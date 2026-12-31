@@ -1,8 +1,9 @@
 //! The dark openDJ-style shell rendered from the latest Session snapshot.
 
 use autodj_protocol::{
-    AnalysisStatus, ArmMode, Diagnostic, LibrarySnapshot, LibraryTrack, MixPlanFallbackReason,
-    PreloadLock, SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
+    AnalysisStatus, ArmMode, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
+    MixPlanFallbackReason, PreloadLock, SessionSnapshot, TrackFeatures, TransitionState,
+    TransitionStatus, TransportState,
 };
 use rune::{
     Align, Color, Cx, DragPayload, El, FontWidth, GridTrack, PayloadHover, PayloadHoverPhase,
@@ -772,7 +773,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
         .children(rail_children)
 }
 
-fn crate_row(k: &Kit, state: &State, crate_record: &autodj_protocol::Crate) -> El {
+fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
     let k = *k;
     let crate_id = crate_record.crate_id;
     let name = crate_record.name.clone();
@@ -1138,7 +1139,10 @@ fn crate_menu_overlay(k: &Kit, state: &State) -> El {
     let k = *k;
     let mut menu = col()
         .key("crate-menu")
+        .role("menu")
+        .label("Add selected tracks to a crate")
         .anchored("add-to-crate-menu", rune::Side::Bottom, Align::Start, 4.0)
+        .modal(true, |state: &mut State| state.close_crate_menu())
         .w(220.0)
         .gap(1.0)
         .px(6.0)
@@ -1159,7 +1163,7 @@ fn crate_menu_overlay(k: &Kit, state: &State) -> El {
             menu = menu.child(
                 row()
                     .key(format!("crate-menu-item-{crate_id}"))
-                    .role("button")
+                    .role("menuitem")
                     .label(format!("Add selection to crate {name}"))
                     .h(22.0)
                     .px(6.0)
@@ -1776,7 +1780,7 @@ fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
     let confirm_style = if !can_confirm {
         (k.panel_deep, k.border_soft, k.muted)
     } else if danger {
-        (Color::srgb(0xd94c4f), Color::srgb(0xe26669), Color::WHITE)
+        (k.red, k.red, Color::WHITE)
     } else {
         (k.accent, k.accent_strong, k.current_badge_fg)
     };
@@ -2661,6 +2665,25 @@ mod tests {
         assert!(has_key(&rt, "crate-menu-item-7"));
         assert!(has_key(&rt, "crate-menu-item-8"));
         click_key(&mut rt, "crate-menu-item-8", Mods::NONE);
+        assert!(!rt.state.crate_menu_open);
+    }
+
+    #[test]
+    fn crate_menu_dismisses_on_escape_and_outside_click() {
+        let mut rt = render(scene_state("playing"));
+        click_key(&mut rt, "track-row-1000000", Mods::NONE);
+        click_key(&mut rt, "add-to-crate-menu", Mods::NONE);
+        assert!(rt.state.crate_menu_open);
+        click_key(&mut rt, "song-list-header", Mods::NONE);
+        assert!(!rt.state.crate_menu_open);
+
+        click_key(&mut rt, "add-to-crate-menu", Mods::NONE);
+        assert!(rt.state.crate_menu_open);
+        rt.key(KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        });
+        rt.frame(1.0 / 60.0);
         assert!(!rt.state.crate_menu_open);
     }
 }

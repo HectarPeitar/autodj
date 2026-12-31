@@ -29,7 +29,7 @@ pub fn handle_engine_response(
         .Pause | .Resume => handle_playback_response(mut logs, mut session, request, move ok, move error, line),
         .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
         .AddToQueue { track_id, position } => handle_add_to_queue_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, track_id, position, move ok, move error, line),
-        .CrateCreate | .CrateRename { .. } | .CrateAdd { .. } | .CrateRemove { .. } => handle_crate_update_response(mut logs, mut session, request, move ok, move error, line),
+        .CrateCreate | .CrateRename | .CrateAdd | .CrateRemove => handle_crate_update_response(mut logs, mut session, request, move ok, move error, line),
         .CrateDelete { crate_id } => handle_crate_delete_response(mut logs, mut session, request, crate_id, move ok, move error),
     }
 }
