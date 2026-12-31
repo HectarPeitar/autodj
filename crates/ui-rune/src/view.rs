@@ -16,7 +16,7 @@ use rune::{
 
 use crate::model::{
     ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey,
-    QueueDrag, State,
+    QueueDrag, State, planned_length_minutes_to_seconds,
 };
 use crate::theme::Kit;
 
@@ -39,13 +39,22 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(top_bar(&k, state))
         .child(waveform_area(&k, &state.snapshot))
         .child(deck_cards(&k, &state.snapshot))
-        .child(transport_row(&k, &state.snapshot))
+        .child(transport_row(&k, state))
         .child(bottom_columns(&k, state));
     if state.crate_menu_open && !state.selected_tracks.is_empty() {
         root = root.child(crate_menu_overlay(&k, state));
     }
+    if state.planned_length_menu_open {
+        root = root.child(planned_length_menu_overlay(&k));
+    }
     if let Some(dialog) = crate_dialog_overlay(&k, state) {
         root = root.child(dialog);
+    }
+    if state.planned_length_dialog_open {
+        root = root.child(planned_length_dialog_overlay(&k, state));
+    }
+    if state.stop_confirmation {
+        root = root.child(stop_dialog_overlay(&k));
     }
     if state.order_queue_in_progress() {
         root = root.child(ordering_dialog_overlay(&k));
@@ -442,13 +451,18 @@ fn note_placeholder(k: Kit) -> El {
         .child(el().w(12.0).h(2.0).radius(1.0).fill(k.dim))
 }
 
-fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn transport_row(k: &Kit, state: &State) -> El {
     let k = *k;
+    let snapshot = &state.snapshot;
     let is_playing = snapshot.playback_state == TransportState::Playing;
     let is_paused = snapshot.playback_state == TransportState::Paused;
     let active = is_playing || is_paused;
 
     let pause_label = if is_paused { "Resume" } else { "Pause" };
+    let mut pause = button_placeholder(k, "transport-pause", pause_label, false, false, active);
+    if active {
+        pause = pause.on_press(|state: &mut State| state.toggle_pause_resume());
+    }
     let start_stop_label = if active { "Stop" } else { "Start Automix" };
     let mut start_stop = button_placeholder(
         k,
@@ -458,29 +472,21 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
         active,
         true,
     );
-    if !active {
+    if active {
+        start_stop = start_stop.on_press(|state: &mut State| state.request_stop());
+    } else {
         start_stop = start_stop.on_press(|state: &mut State| state.start_automix());
+    }
+    let mut next = button_placeholder(k, "transport-next", "Next", false, false, is_playing);
+    if is_playing {
+        next = next.on_press(|state: &mut State| state.next_track());
     }
     let center = row()
         .items_center()
         .gap(8.0)
-        .child(button_placeholder(
-            k,
-            "transport-pause",
-            pause_label,
-            false,
-            false,
-            active,
-        ))
+        .child(pause)
         .child(start_stop)
-        .child(button_placeholder(
-            k,
-            "transport-next",
-            "Next",
-            false,
-            false,
-            is_playing,
-        ));
+        .child(next);
 
     let planned = format_planned_length(snapshot.planned_length_seconds);
     let left = row()
@@ -498,6 +504,7 @@ fn transport_row(k: &Kit, snapshot: &SessionSnapshot) -> El {
                 .radius(3.0)
                 .fill(k.panel_deep)
                 .border(1.0, k.border)
+                .on_press(|state: &mut State| state.toggle_planned_length_menu())
                 .child(text(planned).font(k.small()).color(k.text_soft)),
         );
 
@@ -1293,6 +1300,235 @@ fn crate_menu_overlay(k: &Kit, state: &State) -> El {
         }
     }
     menu
+}
+
+const PLANNED_LENGTH_OPTIONS: &[(&str, &str, Option<f64>)] = &[
+    ("planned-length-off", "Off", None),
+    ("planned-length-30m", "30 min", Some(1800.0)),
+    ("planned-length-1h", "1 h", Some(3600.0)),
+    ("planned-length-90m", "1.5 h", Some(5400.0)),
+    ("planned-length-2h", "2 h", Some(7200.0)),
+];
+
+fn planned_length_menu_overlay(k: &Kit) -> El {
+    let k = *k;
+    let mut menu = col()
+        .key("planned-length-menu")
+        .role("menu")
+        .label("Planned set length")
+        .anchored("planned-length", rune::Side::Bottom, Align::Start, 4.0)
+        .modal(true, |state: &mut State| state.close_planned_length_menu())
+        .w(150.0)
+        .gap(1.0)
+        .px(6.0)
+        .py(4.0)
+        .radius(3.0)
+        .fill(k.panel_deep)
+        .border(1.0, k.border);
+    for &(key, label, seconds) in PLANNED_LENGTH_OPTIONS {
+        menu = menu.child(planned_length_option(
+            k,
+            key,
+            label,
+            move |state: &mut State| {
+                state.choose_planned_length(seconds);
+            },
+        ));
+    }
+    menu.child(planned_length_option(
+        k,
+        "planned-length-custom",
+        "Custom…",
+        |state: &mut State| state.open_custom_planned_length_dialog(),
+    ))
+}
+
+fn planned_length_option(
+    k: Kit,
+    key: &'static str,
+    label: &'static str,
+    on_press: impl Fn(&mut State) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("menuitem")
+        .label(label)
+        .h(22.0)
+        .px(6.0)
+        .items_center()
+        .radius(2.0)
+        .on_press(on_press)
+        .child(text(label).font(k.small()).color(k.text_soft))
+}
+
+fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
+    let k = *k;
+    let can_confirm = planned_length_minutes_to_seconds(&state.planned_length_input.text).is_some();
+    let cancel = row()
+        .key("planned-length-cancel")
+        .role("button")
+        .label("Cancel")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(|state: &mut State| state.cancel_custom_planned_length_dialog())
+        .child(text("Cancel").font(k.small()).color(k.text));
+    let confirm_style = if can_confirm {
+        (k.accent, k.accent_strong, k.current_badge_fg)
+    } else {
+        (k.panel_deep, k.border_soft, k.muted)
+    };
+    let mut confirm = row()
+        .key("planned-length-confirm")
+        .role("button")
+        .label("Set planned length")
+        .aria_disabled(!can_confirm)
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(confirm_style.0)
+        .border(1.0, confirm_style.1)
+        .child(
+            text("Set")
+                .font(TextStyle::new(11.0, 600.0))
+                .color(confirm_style.2),
+        );
+    if can_confirm {
+        confirm = confirm.on_press(|state: &mut State| state.confirm_custom_planned_length());
+    }
+    let panel = col()
+        .key("planned-length-dialog")
+        .role("dialog")
+        .label("Custom planned length")
+        .modal(true, |state: &mut State| {
+            state.cancel_custom_planned_length_dialog()
+        })
+        .w(320.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text("Custom planned length")
+                .key("planned-length-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text("Planned set length in minutes.")
+                .key("planned-length-dialog-body")
+                .font(k.small())
+                .color(k.muted)
+                .wrap(),
+        )
+        .child(
+            text_input(&state.planned_length_input, TextStyle::new(12.0, 400.0))
+                .key("planned-length-input")
+                .role("textbox")
+                .label("Planned length in minutes")
+                .single_line()
+                .h(30.0)
+                .w_full()
+                .px(8.0)
+                .align_y(Align::Center)
+                .radius(3.0)
+                .fill(k.panel_deep)
+                .border(1.0, k.border)
+                .color(k.text)
+                .placeholder("Minutes", k.dim)
+                .autofocus()
+                .on_edit(|state: &mut State| &mut state.planned_length_input)
+                .on_submit(|state: &mut State, _| state.confirm_custom_planned_length()),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(6.0)
+                .child(cancel)
+                .child(confirm),
+        );
+    el().key("planned-length-dialog-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .center()
+        .child(panel)
+}
+
+fn stop_dialog_overlay(k: &Kit) -> El {
+    let k = *k;
+    let cancel = row()
+        .key("stop-cancel")
+        .role("button")
+        .label("Cancel")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(k.button)
+        .border(1.0, k.button_border)
+        .on_press(|state: &mut State| state.cancel_stop())
+        .child(text("Cancel").font(k.small()).color(k.text));
+    let confirm = row()
+        .key("stop-confirm")
+        .role("button")
+        .label("End session")
+        .h(28.0)
+        .px(11.0)
+        .items_center()
+        .justify_center()
+        .radius(3.0)
+        .fill(Color::srgb(0xd94c4f))
+        .border(1.0, Color::srgb(0xe26669))
+        .on_press(|state: &mut State| state.confirm_stop())
+        .child(text("End session").font(k.small()).color(Color::WHITE));
+    let panel = col()
+        .key("stop-dialog")
+        .role("dialog")
+        .label("End the session? Music fades out.")
+        .modal(true, |state: &mut State| state.cancel_stop())
+        .w(320.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text("Stop Automix")
+                .key("stop-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text("End the session? Music fades out.")
+                .key("stop-dialog-body")
+                .font(k.small())
+                .color(k.muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .gap(6.0)
+                .child(cancel)
+                .child(confirm),
+        );
+    el().key("stop-dialog-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .center()
+        .child(panel)
 }
 
 fn small_bar_button(
@@ -3463,5 +3699,153 @@ mod tests {
             "texts: {texts}"
         );
         assert!(texts.contains("0 warnings · 0 errors"), "texts: {texts}");
+    }
+
+    #[test]
+    fn transport_controls_reflect_playing_paused_and_stopped_state() {
+        let playing = render(scene_state("playing"));
+        let playing_text = all_text(&playing);
+        assert!(playing_text.contains("Pause"), "texts: {playing_text}");
+        assert!(playing_text.contains("Stop"), "texts: {playing_text}");
+        assert!(playing_text.contains("Next"), "texts: {playing_text}");
+        let enabled = |rt: &rune::Runtime<State>, key: &str| {
+            !rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .disabled
+        };
+        assert!(enabled(&playing, "transport-pause"));
+        assert!(enabled(&playing, "transport-start-stop"));
+        assert!(enabled(&playing, "transport-next"));
+
+        let mut paused_state = scene_state("playing");
+        paused_state.snapshot.playback_state = TransportState::Paused;
+        paused_state.snapshot.transition = None;
+        let paused = render(paused_state);
+        let paused_text = all_text(&paused);
+        assert!(paused_text.contains("Resume"), "texts: {paused_text}");
+        assert!(paused_text.contains("Stop"), "texts: {paused_text}");
+        assert!(enabled(&paused, "transport-pause"));
+        assert!(enabled(&paused, "transport-start-stop"));
+        assert!(!enabled(&paused, "transport-next"));
+
+        let stopped = render(scene_state("ordered"));
+        let stopped_text = all_text(&stopped);
+        assert!(
+            stopped_text.contains("Start Automix"),
+            "texts: {stopped_text}"
+        );
+        assert!(!enabled(&stopped, "transport-pause"));
+        assert!(enabled(&stopped, "transport-start-stop"));
+        assert!(!enabled(&stopped, "transport-next"));
+    }
+
+    #[test]
+    fn stop_confirmation_asks_before_stopping_and_cancel_keeps_playing() {
+        let mut rt = render(scene_state("playing"));
+        click_key(&mut rt, "transport-start-stop", Mods::NONE);
+        assert!(has_key(&rt, "stop-dialog"));
+        assert!(rt.state.stop_confirmation);
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("End the session? Music fades out."),
+            "texts: {texts}"
+        );
+        click_key(&mut rt, "stop-cancel", Mods::NONE);
+        assert!(!has_key(&rt, "stop-dialog"));
+        assert!(!rt.state.stop_confirmation);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Playing);
+
+        click_key(&mut rt, "transport-start-stop", Mods::NONE);
+        assert!(has_key(&rt, "stop-dialog"));
+        click_key(&mut rt, "stop-confirm", Mods::NONE);
+        assert!(!has_key(&rt, "stop-dialog"));
+        assert!(!rt.state.stop_confirmation);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Playing);
+    }
+
+    #[test]
+    fn planned_length_control_offers_every_option_and_custom_dialog_validates_minutes() {
+        let mut rt = render(scene_state("playing"));
+        assert!(
+            all_text(&rt).contains("1.5 h"),
+            "active snapshot planned length should show 1.5 h"
+        );
+        click_key(&mut rt, "planned-length", Mods::NONE);
+        assert!(has_key(&rt, "planned-length-menu"));
+        let texts = all_text(&rt);
+        for label in ["Off", "30 min", "1 h", "1.5 h", "2 h", "Custom…"] {
+            assert!(
+                texts.contains(label),
+                "missing planned option {label}: {texts}"
+            );
+        }
+        for key in [
+            "planned-length-off",
+            "planned-length-30m",
+            "planned-length-1h",
+            "planned-length-90m",
+            "planned-length-2h",
+            "planned-length-custom",
+        ] {
+            assert!(has_key(&rt, key), "missing planned option {key}");
+        }
+
+        click_key(&mut rt, "planned-length-custom", Mods::NONE);
+        assert!(!has_key(&rt, "planned-length-menu"));
+        assert!(has_key(&rt, "planned-length-dialog"));
+        let confirm_disabled = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("planned-length-confirm"))
+                .unwrap_or_else(|| panic!("missing planned-length-confirm"))
+                .disabled
+        };
+        assert!(
+            confirm_disabled(&rt),
+            "empty custom length should disable Set"
+        );
+        click_key(&mut rt, "planned-length-input", Mods::NONE);
+        for ch in "45".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::NONE,
+            });
+        }
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.planned_length_input.text, "45");
+        assert!(!confirm_disabled(&rt));
+        click_key(&mut rt, "planned-length-confirm", Mods::NONE);
+        assert!(!has_key(&rt, "planned-length-dialog"));
+        assert!(!rt.state.planned_length_dialog_open);
+        assert!(rt.state.planned_length_input.text.is_empty());
+    }
+
+    #[test]
+    fn planned_length_label_reflects_snapshot_values() {
+        for (seconds, expected) in [
+            (None, "Off"),
+            (Some(1800.0), "30 min"),
+            (Some(3600.0), "1 h"),
+            (Some(5400.0), "1.5 h"),
+            (Some(7200.0), "2 h"),
+            (Some(2700.0), "45 min"),
+        ] {
+            let mut state = scene_state("playing");
+            state.snapshot.planned_length_seconds = seconds;
+            let rt = render(state);
+            let planned = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("planned-length"))
+                .expect("planned length control");
+            let label = planned.label.unwrap_or_default();
+            assert_eq!(label, "Planned set length");
+            assert!(
+                all_text(&rt).contains(expected),
+                "expected planned label {expected:?}"
+            );
+        }
     }
 }

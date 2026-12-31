@@ -10,10 +10,11 @@ use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
     CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
     DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
-    MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, ORDER_QUEUE_METHOD, OrderMode, PreloadLock,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
-    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, ReanalyseTracksRequest,
-    RemoveQueueEntryRequest, RenameCrateRequest, RequestId, START_METHOD, SessionSnapshot,
+    MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode,
+    PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
+    REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
+    ReanalyseTracksRequest, RemoveQueueEntryRequest, RenameCrateRequest, RequestId,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetPlannedLengthRequest,
     TransportState,
 };
 use rune::{AppHandle, FileDialogOptions, Mods, TextEdit, Tx};
@@ -144,6 +145,10 @@ pub struct State {
     pub(crate) queue_drop_hint: Option<(usize, bool)>,
     pub(crate) crate_dialog: Option<CrateDialog>,
     pub(crate) ordering_dialog: Option<OrderingDialog>,
+    pub(crate) stop_confirmation: bool,
+    pub(crate) planned_length_menu_open: bool,
+    pub(crate) planned_length_dialog_open: bool,
+    pub(crate) planned_length_input: TextEdit,
     pub(crate) dialog_name: TextEdit,
     pub(crate) start_warning: Option<String>,
     pub(crate) action_error: Option<String>,
@@ -176,6 +181,10 @@ impl Default for State {
             queue_drop_hint: None,
             crate_dialog: None,
             ordering_dialog: None,
+            stop_confirmation: false,
+            planned_length_menu_open: false,
+            planned_length_dialog_open: false,
+            planned_length_input: TextEdit::new(""),
             dialog_name: TextEdit::new(""),
             start_warning: None,
             action_error: None,
@@ -698,6 +707,82 @@ impl State {
         self.ordering_dialog = None;
     }
 
+    pub fn toggle_pause_resume(&mut self) {
+        match self.snapshot.playback_state {
+            TransportState::Playing => self.send_transport_intent(PAUSE_METHOD),
+            TransportState::Paused => self.send_transport_intent(RESUME_METHOD),
+            TransportState::Stopped => {}
+        }
+    }
+
+    pub fn next_track(&mut self) {
+        if self.snapshot.playback_state == TransportState::Playing {
+            self.send_transport_intent(NEXT_METHOD);
+        }
+    }
+
+    pub fn request_stop(&mut self) {
+        if self.snapshot.playback_state != TransportState::Stopped {
+            self.stop_confirmation = true;
+            self.planned_length_menu_open = false;
+        }
+    }
+
+    pub fn cancel_stop(&mut self) {
+        self.stop_confirmation = false;
+    }
+
+    pub fn confirm_stop(&mut self) {
+        self.stop_confirmation = false;
+        self.send_transport_intent(STOP_METHOD);
+    }
+
+    fn send_transport_intent(&mut self, method: &str) {
+        self.send_intent(method, serde_json::json!({}));
+    }
+
+    pub fn toggle_planned_length_menu(&mut self) {
+        self.planned_length_menu_open = !self.planned_length_menu_open;
+    }
+
+    pub fn close_planned_length_menu(&mut self) {
+        self.planned_length_menu_open = false;
+    }
+
+    pub fn choose_planned_length(&mut self, seconds: Option<f64>) {
+        self.planned_length_menu_open = false;
+        self.set_planned_length(seconds);
+    }
+
+    pub fn open_custom_planned_length_dialog(&mut self) {
+        self.planned_length_menu_open = false;
+        self.planned_length_input = TextEdit::new("");
+        self.planned_length_dialog_open = true;
+    }
+
+    pub fn cancel_custom_planned_length_dialog(&mut self) {
+        self.planned_length_dialog_open = false;
+        self.planned_length_input = TextEdit::new("");
+    }
+
+    pub fn confirm_custom_planned_length(&mut self) {
+        let Some(seconds) = planned_length_minutes_to_seconds(&self.planned_length_input.text)
+        else {
+            return;
+        };
+        self.planned_length_dialog_open = false;
+        self.planned_length_input = TextEdit::new("");
+        self.set_planned_length(Some(seconds));
+    }
+
+    fn set_planned_length(&mut self, seconds: Option<f64>) {
+        let params = serde_json::to_value(SetPlannedLengthRequest {
+            planned_length_seconds: seconds,
+        })
+        .expect("set_planned_length params serialize");
+        self.send_intent(SET_PLANNED_LENGTH_METHOD, params);
+    }
+
     fn refuse_start(&mut self, message: &str) {
         self.start_warning = Some(message.to_string());
         self.sync_notices();
@@ -1001,6 +1086,9 @@ impl State {
                 let ordered = snapshot.queue_ordered;
                 let playing = snapshot.playback_state != TransportState::Stopped
                     || snapshot.current_track_id.is_some();
+                if snapshot.playback_state == TransportState::Stopped {
+                    self.stop_confirmation = false;
+                }
                 self.snapshot = snapshot;
                 if playing {
                     self.ordering_dialog = None;
@@ -1104,6 +1192,14 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
+pub(crate) fn planned_length_minutes_to_seconds(text: &str) -> Option<f64> {
+    let minutes: f64 = text.trim().parse().ok()?;
+    if !minutes.is_finite() || minutes <= 0.0 {
+        return None;
+    }
+    Some(minutes * 60.0)
+}
+
 pub(crate) fn queue_reorder_position(from: usize, target: usize, after: bool) -> usize {
     if target < from {
         target + usize::from(after)
@@ -1201,6 +1297,17 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(empty_snapshot()));
         state.apply_event(BrainEvent::Snapshot(first));
         assert!(state.notice_visible(&NoticeKey::Message("bad import".into())));
+    }
+
+    #[test]
+    fn custom_planned_length_minutes_accept_only_positive_finite_values() {
+        assert_eq!(planned_length_minutes_to_seconds("45"), Some(2700.0));
+        assert_eq!(planned_length_minutes_to_seconds(" 1.5 "), Some(90.0));
+        assert_eq!(planned_length_minutes_to_seconds("0"), None);
+        assert_eq!(planned_length_minutes_to_seconds("-5"), None);
+        assert_eq!(planned_length_minutes_to_seconds(""), None);
+        assert_eq!(planned_length_minutes_to_seconds("soon"), None);
+        assert_eq!(planned_length_minutes_to_seconds("inf"), None);
     }
 
     #[test]

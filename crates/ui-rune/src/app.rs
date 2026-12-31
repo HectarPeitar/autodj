@@ -1092,4 +1092,178 @@ mod tests {
         );
         assert_eq!(rt.request_close(), CloseResponse::Close);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn transport_pause_next_and_confirmed_stop_send_intents() {
+        let dir = temp_dir("transport-intents");
+        let intents = dir.join("intents.jsonl");
+        let startup = vec![
+            snapshot_line(&fixtures::active_snapshot()),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001]);
+
+        click_element(&mut rt, "transport-pause");
+        wait_for_intent(&intents, "\"method\":\"pause\"");
+        click_element(&mut rt, "transport-next");
+        wait_for_intent(&intents, "\"method\":\"next\"");
+
+        click_element(&mut rt, "transport-start-stop");
+        assert!(
+            rt.find("stop-dialog").is_some(),
+            "Stop asks for confirmation"
+        );
+        click_element(&mut rt, "stop-cancel");
+        assert!(rt.find("stop-dialog").is_none());
+        assert!(!rt.state.stop_confirmation);
+        assert_eq!(rt.state.snapshot.playback_state, TransportState::Playing);
+        let captured = fs::read_to_string(&intents).unwrap_or_default();
+        assert!(
+            !captured.contains("\"method\":\"stop\""),
+            "cancelling must not send stop: {captured}"
+        );
+
+        click_element(&mut rt, "transport-start-stop");
+        click_element(&mut rt, "stop-confirm");
+        let captured = wait_for_intent(&intents, "\"method\":\"stop\"");
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .collect();
+        let methods: Vec<&str> = requests
+            .iter()
+            .filter_map(|request| request["method"].as_str())
+            .collect();
+        assert_eq!(
+            methods,
+            vec!["pause", "next", "stop"],
+            "captured: {captured}"
+        );
+        for request in &requests {
+            assert_eq!(request["params"], serde_json::json!({}));
+        }
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paused_transport_offers_resume_and_sends_resume_intent() {
+        let dir = temp_dir("resume-intent");
+        let intents = dir.join("intents.jsonl");
+        let mut paused = fixtures::active_snapshot();
+        paused.playback_state = TransportState::Paused;
+        paused.transition = None;
+        let startup = vec![
+            snapshot_line(&paused),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001]);
+        let texts = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(texts.contains("Resume"), "texts: {texts}");
+        assert!(texts.contains("Paused"), "texts: {texts}");
+
+        click_element(&mut rt, "transport-pause");
+        let captured = wait_for_intent(&intents, "\"method\":\"resume\"");
+        assert!(
+            captured.contains("\"method\":\"resume\""),
+            "captured: {captured}"
+        );
+        assert!(
+            !captured.contains("\"method\":\"pause\""),
+            "captured: {captured}"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn planned_length_menu_sends_each_option_and_custom_minutes() {
+        let dir = temp_dir("planned-intents");
+        let intents = dir.join("intents.jsonl");
+        let startup = vec![
+            snapshot_line(&fixtures::active_snapshot()),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001]);
+
+        for key in [
+            "planned-length-30m",
+            "planned-length-1h",
+            "planned-length-90m",
+            "planned-length-2h",
+            "planned-length-off",
+        ] {
+            click_element(&mut rt, "planned-length");
+            assert!(rt.find("planned-length-menu").is_some());
+            click_element(&mut rt, key);
+            assert!(rt.find("planned-length-menu").is_none());
+        }
+
+        click_element(&mut rt, "planned-length");
+        click_element(&mut rt, "planned-length-custom");
+        assert!(rt.find("planned-length-dialog").is_some());
+        click_element(&mut rt, "planned-length-input");
+        for ch in "45".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: Mods::NONE,
+            });
+        }
+        rt.frame(2.0 / 60.0);
+        click_element(&mut rt, "planned-length-confirm");
+        assert!(rt.find("planned-length-dialog").is_none());
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents).unwrap_or_default();
+            if captured.lines().count() >= 6 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<serde_json::Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|request| request["method"] == "set_planned_length")
+            .collect();
+        let lengths: Vec<serde_json::Value> = requests
+            .iter()
+            .map(|request| request["params"]["planned_length_seconds"].clone())
+            .collect();
+        assert_eq!(
+            lengths,
+            vec![
+                serde_json::json!(1800.0),
+                serde_json::json!(3600.0),
+                serde_json::json!(5400.0),
+                serde_json::json!(7200.0),
+                serde_json::Value::Null,
+                serde_json::json!(2700.0),
+            ],
+            "captured: {captured}"
+        );
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+    }
 }

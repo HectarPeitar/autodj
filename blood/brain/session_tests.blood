@@ -1788,6 +1788,43 @@ test "planned length can be set, changed mid-session and cleared with validation
 }
 
 
+test "each standard and custom planned length option applies while stopped and during playback" {
+    let stopped = Session.new()
+    queue_analysed(mut stopped, sample_features_with(10u64, 120.0, "8A"))
+    queue_analysed(mut stopped, sample_features_with(11u64, 121.0, "8A"))
+    for seconds in [1800.0f64, 3600.0, 5400.0, 7200.0, 2700.0] {
+        let _ = stopped.order_queue()?
+        assert Session.snapshot(stopped).queue_ordered
+        let _ = stopped.set_planned_length(.Some(seconds))?
+        let snapshot = Session.snapshot(stopped)
+        assert snapshot.planned_length_seconds == .Some(seconds)
+        assert !snapshot.queue_ordered
+    }
+    let _ = stopped.set_planned_length(.None)?
+    let cleared = Session.snapshot(stopped)
+    assert cleared.planned_length_seconds is .None
+    assert !cleared.queue_ordered
+
+    let playing = start_session_with_tracks([10u64, 11u64, 12u64])
+    playing.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: 10u64 })
+    let next_id = Session.snapshot(playing).next_track_id
+    for seconds in [1800.0f64, 3600.0, 5400.0, 7200.0, 2700.0, 0.0] {
+        let _ = playing.set_planned_length(.Some(seconds))?
+        let snapshot = Session.snapshot(playing)
+        assert snapshot.planned_length_seconds == .Some(seconds)
+        assert snapshot.current_track_id == .Some(10u64)
+        assert snapshot.next_track_id == next_id
+        assert snapshot.playback_state == protocol.TransportState.Playing
+        assert snapshot.queue_ordered
+    }
+    let _ = playing.set_planned_length(.None)?
+    let cleared_playing = Session.snapshot(playing)
+    assert cleared_playing.planned_length_seconds is .None
+    assert cleared_playing.current_track_id == .Some(10u64)
+    assert cleared_playing.next_track_id == next_id
+    assert cleared_playing.playback_state == protocol.TransportState.Playing
+}
+
 test "planned set length reshapes the upcoming Queue while preserving Pins and locked next" {
     let session = Session.new()
     let energies: [u8; 10] = [7u8, 3u8, 9u8, 5u8, 3u8, 8u8, 4u8, 6u8, 7u8, 5u8]
