@@ -1946,9 +1946,7 @@ fn queue_row(
         .on_payload_hover(move |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| {
             match hover.phase() {
                 PayloadHoverPhase::Enter | PayloadHoverPhase::Over => {
-                    let after = hover
-                        .point()
-                        .is_some_and(|point| point.y >= QUEUE_ROW_HEIGHT * 0.5);
+                    let after = hover.point().is_some_and(|point| drop_after_row(point.y));
                     let dragged = hover
                         .downcast_ref::<QueueDrag>()
                         .map(|drag| drag.track_id);
@@ -1971,8 +1969,7 @@ fn queue_row(
         .on_payload_drop(
             move |state: &mut State, payload: &DragPayload, point: PointerEvent, _tx: &mut Tx| {
                 if let Some(drag) = payload.downcast_ref::<QueueDrag>() {
-                    let after = point.y >= QUEUE_ROW_HEIGHT * 0.5;
-                    state.drop_queue_entry(drag.track_id, track_id, after);
+                    state.drop_queue_entry(drag.track_id, track_id, drop_after_row(point.y));
                 }
             },
         )
@@ -1995,6 +1992,10 @@ fn queue_row(
                 .on_press(move |state: &mut State| state.remove_queue_entry(index))
                 .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.dim)),
         )
+}
+
+fn drop_after_row(y: f32) -> bool {
+    y >= QUEUE_ROW_HEIGHT * 0.5
 }
 
 fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
@@ -3186,10 +3187,20 @@ mod tests {
     #[test]
     fn queue_rows_drag_reorder_with_a_drop_hint() {
         let mut state = scene_state("playing");
+        state.snapshot.playback_state = TransportState::Stopped;
+        state.snapshot.current_track_id = None;
+        state.snapshot.next_track_id = None;
+        state.snapshot.transition = None;
+        state.snapshot.preload_lock = PreloadLock {
+            active: false,
+            track_id: None,
+        };
         state.snapshot.queue = vec![1_000_001, 1_000_003, 1_000_004];
+        state.snapshot.pins = vec![0];
         let mut rt = render(state);
         let (source, _) = rt.presented("queue-row-2").expect("source row");
         let (target, _) = rt.presented("queue-row-0").expect("target row");
+        assert_eq!(source[3], QUEUE_ROW_HEIGHT);
         let from = (source[0] + source[2] * 0.5, source[1] + source[3] * 0.5);
         let to = (target[0] + target[2] * 0.5, target[1] + target[3] * 0.2);
 

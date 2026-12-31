@@ -454,6 +454,14 @@ mod tests {
         let dir = temp_dir("queue-drag");
         let intents_file = dir.join("intents.jsonl");
         let mut session = fixtures::active_snapshot();
+        session.playback_state = autodj_protocol::TransportState::Stopped;
+        session.current_track_id = None;
+        session.next_track_id = None;
+        session.transition = None;
+        session.preload_lock = autodj_protocol::PreloadLock {
+            active: false,
+            track_id: None,
+        };
         session.queue = vec![1_000_001, 1_000_003, 1_000_004];
         session.pins = vec![0];
         let snapshot = Message::event(

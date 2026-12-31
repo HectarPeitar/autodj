@@ -948,6 +948,12 @@ test "dragging a track to position 0 before Play pins the opener and replaces an
     let unpinned = Session.snapshot(session)
     assert unpinned.queue == [12u64, 10u64, 11u64]
     assert unpinned.pins.len() == 0u64
+
+    let _ = session.move_queue_entry(2u64, 0u64)?
+    let _ = session.move_queue_entry(2u64, 1u64)?
+    let kept = Session.snapshot(session)
+    assert kept.queue == [11u64, 10u64, 12u64]
+    assert kept.pins == [0u64]
 }
 
 test "playing Queue moves pin the row and protect rows up to the latest Pin" {

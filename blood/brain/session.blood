@@ -752,17 +752,10 @@ pub fn Session.move_queue_entry(
     }
     if active_session {
         s.pins = pins_after_move(std.mem.take(mut s.pins), from_position, to_position)
-    } else if to_position == 0u64 {
+    } else if to_position == 0u64 || (from_position != 0u64 && s.pins.contains(0u64)) {
         s.pins = [0u64]
     } else {
-        let mapped = std.Vec.new<u64>()
-        for pin in std.mem.take(mut s.pins) {
-            let moved = map_pin_move(pin, from_position, to_position)
-            if moved == 0u64 {
-                mapped.push(0u64)
-            }
-        }
-        s.pins = mapped
+        s.pins = []
     }
     s.head_preserved = false
     let next_changed = s.sync_next_and_clear_pair()
