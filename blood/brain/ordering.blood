@@ -1480,15 +1480,21 @@ pub fn plan_queue(features: [autodj.brain.protocol.TrackFeatures], input: OrderI
 }
 
 /// Orders only the rows after the latest Pin, seeding the suffix with the
-/// preserved head and any pinned opener.
+/// preserved head and any pinned opener. Energy aware is the only UI order.
 pub fn order_after_latest_pin(
     features: [autodj.brain.protocol.TrackFeatures],
-    input: OrderInput,
+    planned_length_seconds: Option<f64>,
+    history: Vec<Option<str>>,
+    previous_track_id: Option<u64>,
+    pins: Vec<u64>,
+    old_queue: Vec<u64>,
+    preserve_head: bool,
+    mixing: Mixing,
 ) -> QueueOrder {
-    let queue = input.old_queue.clone()
-    let boundary: Option<u64> = match latest_pin(input.pins) {
+    let queue = old_queue.clone()
+    let boundary: Option<u64> = match latest_pin(pins.clone()) {
         .Some(pin) => .Some(pin),
-        .None => if input.pin_active_head && queue.len() > 0u64 { .Some(0u64) } else { .None },
+        .None => if preserve_head && queue.len() > 0u64 { .Some(0u64) } else { .None },
     }
     let preserve_count = match boundary {
         .Some(pin) => {
@@ -1508,72 +1514,63 @@ pub fn order_after_latest_pin(
         }
         i += 1u64
     }
-    if suffix.len() == 0u64 {
-        let placements = explain_queue(features, ExplanationInput {
+    let combined = std.Vec.new<u64>()
+    for track_id in prefix.clone() {
+        combined.push(track_id)
+    }
+    let notes = std.Vec.new<str>()
+    if suffix.len() > 0u64 {
+        let suffix_history = std.Vec.new<Option<str>>()
+        for entry in history.clone() {
+            suffix_history.push(entry.clone())
+        }
+        for track_id in prefix {
+            suffix_history.push(feature_artist(features, track_id))
+        }
+        let suffix_previous: Option<u64> = if preserve_count > 0u64 {
+            .Some(queue[preserve_count - 1u64])
+        } else {
+            previous_track_id
+        }
+        let suffix_input = OrderInput {
             order_mode: .EnergyAware,
-            queue: queue.clone(),
-            history: input.history.clone(),
-            pins: input.pins.clone(),
-            previous_track_id: input.previous_track_id,
-            planned_length_seconds: input.planned_length_seconds,
-            mixing: input.mixing,
-            preserved_head: false,
-        })
-        return QueueOrder {
-            queue: queue,
-            pins: input.pins.clone(),
-            placements: placements,
-            notes: [],
-            preserved_head: false,
+            planned_length_seconds: planned_length_seconds,
+            tracks: suffix.clone(),
+            history: suffix_history,
+            previous_track_id: suffix_previous,
+            pins: [],
+            old_queue: suffix.clone(),
+            pin_active_head: false,
+            mixing: mixing,
+        }
+        let suffix_plan = plan_queue(features, suffix_input)
+        for track_id in suffix_plan.queue {
+            combined.push(track_id)
+        }
+        for note in suffix_plan.notes {
+            notes.push(note.clone())
         }
     }
-    let suffix_history = std.Vec.new<Option<str>>()
-    for entry in input.history.clone() {
-        suffix_history.push(entry.clone())
-    }
-    for track_id in prefix.clone() {
-        suffix_history.push(feature_artist(features, track_id))
-    }
-    let previous_track_id: Option<u64> = if preserve_count > 0u64 {
-        .Some(queue[preserve_count - 1u64])
-    } else {
-        input.previous_track_id
-    }
-    let suffix_input = OrderInput {
-        order_mode: .EnergyAware,
-        planned_length_seconds: input.planned_length_seconds,
-        tracks: suffix.clone(),
-        history: suffix_history,
-        previous_track_id: previous_track_id,
-        pins: [],
-        old_queue: suffix.clone(),
-        pin_active_head: false,
-        mixing: input.mixing,
-    }
-    let suffix_plan = plan_queue(features, suffix_input)
-    let combined = std.Vec.new<u64>()
-    for track_id in prefix {
-        combined.push(track_id)
-    }
-    for track_id in suffix_plan.queue {
-        combined.push(track_id)
-    }
+    let preserved_head = preserve_head
+        && queue.len() > 0u64
+        && combined.len() > 0u64
+        && combined[0u64] == queue[0u64]
     let placements = explain_queue(features, ExplanationInput {
         order_mode: .EnergyAware,
         queue: combined.clone(),
-        history: input.history.clone(),
-        pins: input.pins.clone(),
-        previous_track_id: input.previous_track_id,
-        planned_length_seconds: input.planned_length_seconds,
-        mixing: input.mixing,
-        preserved_head: false,
+        history: history.clone(),
+        pins: pins.clone(),
+        previous_track_id: previous_track_id,
+        planned_length_seconds: planned_length_seconds,
+        mixing: mixing,
+        preserved_head: preserved_head,
     })
     QueueOrder {
         queue: combined,
-        pins: input.pins.clone(),
+        pins: pins.clone(),
         placements: placements,
-        notes: suffix_plan.notes,
-        preserved_head: false,
+        notes: notes,
+        preserved_head: preserved_head,
     }
 }
 

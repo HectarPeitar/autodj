@@ -27,6 +27,10 @@ const NOT_ANALYSED_QUEUE_REASON: &str =
 const ORDERING_DIALOG_MIN_VISIBLE_SECONDS: f64 = 0.5;
 const START_EMPTY_QUEUE_WARNING: &str =
     "Queue is empty; open a Crate or add tracks to the Queue to start Automix";
+const START_NEEDS_TWO_ANALYSED_WARNING: &str =
+    "Add at least two analysed tracks to the Queue to start Automix";
+const ORDER_NEEDS_TWO_ANALYSED_REASON: &str =
+    "Order queue needs at least two analysed queued tracks";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum NoticeKey {
@@ -158,7 +162,9 @@ pub struct State {
     pub(crate) planned_length_input: TextEdit,
     pub(crate) start_seed: Option<StartSeed>,
     pub(crate) dialog_name: TextEdit,
-    pub(crate) start_warning: Option<String>,
+    pub(crate) ordering_progress_phase: f32,
+    pub(crate) start_request: Option<RequestId>,
+    pub(crate) retry_start_after_snapshot: bool,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
     pub(crate) next_request_id: u64,
@@ -196,7 +202,9 @@ impl Default for State {
             planned_length_input: TextEdit::new(""),
             start_seed: None,
             dialog_name: TextEdit::new(""),
-            start_warning: None,
+            ordering_progress_phase: 0.0,
+            start_request: None,
+            retry_start_after_snapshot: false,
             action_error: None,
             response_errors: BTreeMap::new(),
             next_request_id: 1,
@@ -249,9 +257,6 @@ impl State {
                 .iter()
                 .map(|error| NoticeKey::Message(error.message.clone())),
         );
-        if let Some(warning) = &self.start_warning {
-            keys.push(NoticeKey::Message(warning.clone()));
-        }
         if let Some(error) = &self.action_error {
             keys.push(NoticeKey::Message(error.clone()));
         }
@@ -672,27 +677,56 @@ impl State {
         self.send_intent(ADD_TO_QUEUE_METHOD, params);
     }
 
+    pub(crate) fn order_queue_disabled_reason(&self) -> Option<&'static str> {
+        if self.analysed_queued_count() < 2 {
+            Some(ORDER_NEEDS_TWO_ANALYSED_REASON)
+        } else {
+            None
+        }
+    }
+
     pub fn order_queue(&mut self) {
-        if self.snapshot.queue.len() < 2 {
+        if self.order_queue_disabled_reason().is_some() {
             return;
         }
         self.send_intent(ORDER_QUEUE_METHOD, serde_json::json!({}));
     }
 
-    pub fn start_automix(&mut self) {
-        if self.start_warning.take().is_some() {
-            self.sync_notices();
+    /// Warning shown next to the transport while Start is gated.
+    pub(crate) fn start_gating_warning(&self) -> Option<String> {
+        if self.session_active() {
+            return None;
         }
+        if self.snapshot.queue.is_empty() {
+            if matches!(self.library_view, LibraryView::Crate(_)) && self.current_crate().is_some()
+            {
+                return None;
+            }
+            return Some(START_EMPTY_QUEUE_WARNING.to_string());
+        }
+        if self.analysed_queued_count() < 2 {
+            if let Some(warning) = self
+                .snapshot
+                .warnings
+                .iter()
+                .find(|warning| warning.code == "not_enough_tracks")
+            {
+                return Some(warning.message.clone());
+            }
+            return Some(START_NEEDS_TWO_ANALYSED_WARNING.to_string());
+        }
+        None
+    }
+
+    pub fn start_automix(&mut self) {
         if self.start_seed.is_some() {
             return;
         }
         if self.snapshot.queue.is_empty() {
             let LibraryView::Crate(crate_id) = self.library_view else {
-                self.refuse_start(START_EMPTY_QUEUE_WARNING);
                 return;
             };
             if self.current_crate().is_none() {
-                self.refuse_start(START_EMPTY_QUEUE_WARNING);
                 return;
             }
             let params = serde_json::to_value(QueueCrateRequest { crate_id })
@@ -709,11 +743,7 @@ impl State {
     }
 
     fn start_current_queue(&mut self) {
-        let analysed = self.analysed_queued_count();
-        if analysed < 2 {
-            let message =
-                format!("Start needs at least two analysed queued tracks; {analysed} analysed");
-            self.refuse_start(&message);
+        if self.analysed_queued_count() < 2 {
             return;
         }
         if self.snapshot.queue_ordered {
@@ -758,12 +788,11 @@ impl State {
     }
 
     pub(crate) fn session_active(&self) -> bool {
-        self.snapshot.playback_state != TransportState::Stopped
-            || self.snapshot.current_track_id.is_some()
+        snapshot_session_active(&self.snapshot)
     }
 
     pub(crate) fn request_window_close(&mut self) -> CloseResponse {
-        if self.session_active() {
+        if self.session_active() && !matches!(self.connection, ConnectionState::Failed { .. }) {
             self.close_confirmation = true;
             CloseResponse::Defer
         } else {
@@ -836,13 +865,8 @@ impl State {
         self.send_intent(SET_PLANNED_LENGTH_METHOD, params);
     }
 
-    fn refuse_start(&mut self, message: &str) {
-        self.start_warning = Some(message.to_string());
-        self.sync_notices();
-    }
-
     fn send_start(&mut self) {
-        self.send_intent(START_METHOD, serde_json::json!({}));
+        self.start_request = self.send_intent_with_id(START_METHOD, serde_json::json!({}));
     }
 
     fn analysed_queued_count(&self) -> usize {
@@ -1137,8 +1161,7 @@ impl State {
                     return false;
                 }
                 let ordered = snapshot.queue_ordered;
-                let playing = snapshot.playback_state != TransportState::Stopped
-                    || snapshot.current_track_id.is_some();
+                let playing = snapshot_session_active(&snapshot);
                 if snapshot.playback_state == TransportState::Stopped {
                     self.stop_confirmation = false;
                     self.close_confirmation = false;
@@ -1151,9 +1174,13 @@ impl State {
                     dialog.ordered = true;
                 }
                 let seeded = self.start_seed.is_some_and(|seed| seed.response_ok);
+                let retry_start = self.retry_start_after_snapshot;
+                self.retry_start_after_snapshot = false;
                 self.sync_notices();
                 if seeded {
                     self.start_seed = None;
+                    self.start_current_queue();
+                } else if retry_start && !self.session_active() && !ordered {
                     self.start_current_queue();
                 }
                 if !matches!(self.connection, ConnectionState::Connected) {
@@ -1182,6 +1209,20 @@ impl State {
                         return false;
                     }
                     self.start_seed = None;
+                }
+                if self.start_request == Some(id) {
+                    self.start_request = None;
+                    if let Err(error) = &result
+                        && error.code == "not_ordered"
+                    {
+                        if self.snapshot.queue_ordered {
+                            self.retry_start_after_snapshot = true;
+                            return false;
+                        }
+                        self.start_current_queue();
+                        self.sync_notices();
+                        return true;
+                    }
                 }
                 let cleared_local = self.action_error.take().is_some();
                 let mut cancelled_dialog = false;
@@ -1212,6 +1253,8 @@ impl State {
                 }
                 self.retire_link();
                 self.start_seed = None;
+                self.start_request = None;
+                self.retry_start_after_snapshot = false;
                 self.ordering_dialog = None;
                 self.connection = ConnectionState::Failed { code, message };
                 true
@@ -1252,16 +1295,28 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
             deadline
         }
     };
-    if !dialog.ordered {
-        return false;
+    let ordered = dialog.ordered;
+    let phase = ((now * 0.9) % 1.0) as f32;
+    let mut changed = false;
+    if (state.ordering_progress_phase - phase).abs() > 1e-4 {
+        state.ordering_progress_phase = phase;
+        changed = true;
+    }
+    tx.wake_after(Duration::ZERO);
+    if !ordered {
+        return changed;
     }
     if now < deadline {
         tx.wake_at(deadline);
-        return false;
+        return changed;
     }
     state.ordering_dialog = None;
     state.send_start();
     true
+}
+
+fn snapshot_session_active(snapshot: &SessionSnapshot) -> bool {
+    snapshot.playback_state != TransportState::Stopped || snapshot.current_track_id.is_some()
 }
 
 pub(crate) fn planned_length_minutes_to_seconds(text: &str) -> Option<f64> {

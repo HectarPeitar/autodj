@@ -487,9 +487,16 @@ mod tests {
             serde_json::to_value(session).expect("snapshot JSON"),
         )
         .to_json_line();
+        let mut library_snapshot = fixtures::library_snapshot();
+        let track = library_snapshot
+            .tracks
+            .iter_mut()
+            .find(|track| track.track_id == 1_000_004)
+            .expect("track 1000004");
+        track.analysis_status = AnalysisStatus::Analysed;
         let library = Message::event(
             LIBRARY_SNAPSHOT_EVENT,
-            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            serde_json::to_value(library_snapshot).expect("library JSON"),
         )
         .to_json_line();
         let brain = dir.join("brain");
@@ -1646,8 +1653,12 @@ mod tests {
             "texts: {texts}"
         );
         assert!(
-            texts.contains("Start needs at least two analysed queued tracks; 1 analysed"),
+            texts.contains("Add at least two analysed tracks to the Queue to start Automix"),
             "texts: {texts}"
+        );
+        assert!(
+            rt.state.start_gating_warning().is_some(),
+            "Start stays gated after a short crate seed"
         );
         let captured = fs::read_to_string(&intents).unwrap_or_default();
         assert!(
@@ -1802,5 +1813,125 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.find("close-dialog").is_none());
         assert!(rt.window_closed());
+    }
+
+    #[test]
+    fn close_after_brain_link_failure_is_not_trapped_by_active_session() {
+        let mut state = fixtures::scene_state("playing");
+        state.connection = ConnectionState::Failed {
+            code: "link_error",
+            message: "The link to the Brain closed unexpectedly.".into(),
+        };
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!(rt.find("error-screen").is_some());
+        assert!(rt.state.session_active());
+        assert_eq!(rt.request_close(), CloseResponse::Close);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.window_closed());
+    }
+
+    #[test]
+    fn ordering_progress_bar_advances_while_the_dialog_is_open() {
+        let state = fixtures::scene_state("ordering");
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let (first, _) = rt
+            .presented("ordering-progress-chunk")
+            .expect("progress chunk");
+        rt.frame(0.25);
+        let (second, _) = rt
+            .presented("ordering-progress-chunk")
+            .expect("progress chunk");
+        assert!(
+            second[0] > first[0] + 1.0,
+            "progress chunk should advance: {first:?} -> {second:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_ordered_start_retries_through_the_ordering_dialog() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("start-stale");
+        let intents_file = dir.join("intents.jsonl");
+        let ordered = snapshot_line(&stopped_session(true, vec![1_000_001, 1_000_000]));
+        let unordered = snapshot_line(&stopped_session(false, vec![1_000_001, 1_000_000]));
+        let reordered = snapshot_line(&stopped_session(true, vec![1_000_000, 1_000_001]));
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
+                   case \"$line\" in\n\
+                     *order_queue*)\n\
+                       printf '{{\"type\":\"response\",\"id\":%s,\"ok\":{{}}}}\\n' \"$id\"\n\
+                       printf '%s\\n' '{}'\n\
+                       ;;\n\
+                     *start*)\n\
+                       printf '{{\"type\":\"response\",\"id\":%s,\"error\":{{\"code\":\"not_ordered\",\"message\":\"Start needs an ordered Queue; order the queue first\"}}}}\\n' \"$id\"\n\
+                       printf '%s\\n' '{}'\n\
+                       ;;\n\
+                   esac\n\
+                 done",
+                ordered.trim_end(),
+                library.trim_end(),
+                intents_file.display(),
+                reordered.trim_end(),
+                unordered.trim_end()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut rt = connect_start_brain(brain, vec![1_000_001, 1_000_000]);
+        click_element(&mut rt, "transport-start-stop");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && rt.find("ordering-dialog").is_none() {
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            rt.find("ordering-dialog").is_some(),
+            "stale ordered Start should retry through the ordering dialog"
+        );
+        let captured = fs::read_to_string(&intents_file).unwrap_or_default();
+        let methods: Vec<String> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|request| request["method"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            methods.first().map(String::as_str),
+            Some("start"),
+            "captured: {captured}"
+        );
+        assert!(
+            methods.iter().any(|method| method == "order_queue"),
+            "captured: {captured}"
+        );
+        assert!(
+            !rt.state
+                .response_errors
+                .values()
+                .any(|message| message.contains("not_ordered")),
+            "stale not_ordered refusal is retried instead of surfaced"
+        );
+        close_after_test(&mut rt);
     }
 }

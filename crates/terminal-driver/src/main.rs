@@ -8,8 +8,9 @@ use autodj_protocol::{
     ArmResponse, CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest,
     DELETE_CRATE_METHOD, DeleteCrateRequest, Event, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
     MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
-    MoveQueueEntryRequest, NEXT_METHOD, OrderMode, PAUSE_METHOD, PhraseFeatures,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD,
+    PhraseFeatures, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
+    REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
@@ -899,6 +900,7 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
                 .map_err(|error| format!("invalid queue_crate params: {error}"))?;
             Ok(to_params(QUEUE_CRATE_METHOD, params))
         }
+        "order_queue" if args.len() == 1 => Ok(no_params(ORDER_QUEUE_METHOD)),
         "move_queue_entry" if args.len() == 3 => {
             let from_position = parse_id("from position", &args[1])?;
             let to_position = parse_id("to position", &args[2])?;
@@ -956,6 +958,7 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         "remove_from_crate" => Err(usage("remove_from_crate <crate-id> <track-id>...")),
         "add_to_queue" => Err(usage("add_to_queue <track-id>")),
         "queue_crate" => Err(usage("queue_crate <crate-id>")),
+        "order_queue" => Err(usage("order_queue")),
         "move_queue_entry" => Err(usage("move_queue_entry <from-position> <to-position>")),
         "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),
         "set_order_mode" => Err(usage("set_order_mode <mode>")),

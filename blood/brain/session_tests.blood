@@ -1579,6 +1579,61 @@ test "Order queue during the Preload lock keeps the locked next track at the Que
     assert after.transition == transition_before
 }
 
+test "Order queue while playing changes next and clears the stale transition" {
+    let session = Session.new()
+    session.finish_analysis(sample_features_with_energy(10u64, 120.0, .Some(2u8)))
+    session.finish_analysis(sample_features_with_energy(11u64, 121.0, .Some(9u8)))
+    session.finish_analysis(sample_features_with_energy(12u64, 122.0, .Some(4u8)))
+    session.finish_analysis(sample_features_with_energy(13u64, 123.0, .Some(7u8)))
+    session.current_track_id = .Some(10u64)
+    session.next_track_id = .Some(11u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.pool = [10u64, 11u64, 12u64, 13u64]
+    session.queue = [11u64, 12u64, 13u64]
+    session.queue_ordered = true
+    session.apply_mix_plan(.Fallback {
+        from_track_id: 10u64,
+        to_track_id: 11u64,
+        reason: protocol.MixPlanFallbackReason.NoUsablePlan,
+        message: "no phrase mix fits",
+    })
+    session.apply_arm_response(protocol.ArmResponse {
+        deck: 1u64,
+        track_id: 11u64,
+        mode: protocol.ArmMode.DefaultFade,
+        mix_point: 160.0,
+        mix_end: 162.0,
+        plan: .None,
+        warning: .None,
+        fallback_reason: .None,
+    })
+    assert Session.snapshot(session).transition is .Some(_)
+    let ordered = session.order_queue()?
+    assert ordered.next_changed
+    let snapshot = Session.snapshot(session)
+    assert snapshot.next_track_id == .Some(12u64)
+    assert snapshot.transition is .None
+    assert !snapshot.preload_lock.active
+    assert snapshot.queue_ordered
+}
+
+test "failed analysis of an unqueued track leaves Queue ordering untouched" {
+    let session = Session.new()
+    queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
+    queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    let _ = session.order_queue()?
+    assert Session.snapshot(session).queue_ordered
+    session.finish_analysis(sample_features_with(20u64, 124.0, "8A"))
+    session.fail_analysis(protocol.AnalysisFailure {
+        track_id: 20u64,
+        code: "analysis_failed",
+        message: "could not decode audio",
+    })
+    let snapshot = Session.snapshot(session)
+    assert snapshot.queue_ordered
+    assert snapshot.queue == [10u64, 11u64]
+}
+
 test "unlocked Queue edits change next and clear the stale transition" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64])
     session.apply_mix_plan(.Planned {

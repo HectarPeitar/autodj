@@ -60,7 +60,7 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         root = root.child(close_dialog_overlay(&k));
     }
     if state.order_queue_in_progress() {
-        root = root.child(ordering_dialog_overlay(&k));
+        root = root.child(ordering_dialog_overlay(&k, state));
     }
     root
 }
@@ -467,17 +467,22 @@ fn transport_row(k: &Kit, state: &State) -> El {
         pause = pause.on_press(|state: &mut State| state.toggle_pause_resume());
     }
     let start_stop_label = if active { "Stop" } else { "Start Automix" };
+    let gate_warning = state.start_gating_warning();
+    let start_enabled = active || gate_warning.is_none();
     let mut start_stop = button_placeholder(
         k,
         "transport-start-stop",
         start_stop_label,
         !active,
         active,
-        true,
+        start_enabled,
     );
+    if let Some(warning) = &gate_warning {
+        start_stop = start_stop.description(warning.clone());
+    }
     if active {
         start_stop = start_stop.on_press(|state: &mut State| state.request_stop());
-    } else {
+    } else if start_enabled {
         start_stop = start_stop.on_press(|state: &mut State| state.start_automix());
     }
     let mut next = button_placeholder(k, "transport-next", "Next", false, false, is_playing);
@@ -605,15 +610,25 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .child(playback)
         .child(lock_chip);
 
-    col()
+    let mut transport = col()
         .key("transport-row")
         .role("region")
         .label("Transport")
         .w_full()
         .px(14.0)
         .pt(2.0)
-        .child(main)
-        .child(status)
+        .child(main);
+    if let Some(warning) = gate_warning {
+        transport = transport.child(
+            row()
+                .key("start-gate-warning")
+                .role("status")
+                .w_full()
+                .justify_center()
+                .child(text(warning).font(k.small()).color(k.amber)),
+        );
+    }
+    transport.child(status)
 }
 
 fn bottom_columns(k: &Kit, state: &State) -> El {
@@ -814,7 +829,10 @@ fn library_rail(k: &Kit, state: &State) -> El {
     );
     rail_children.push(el().grow(1.0).min_h(0.0));
 
-    let diagnostics = collect_diagnostics(snapshot, state);
+    let diagnostics: Vec<DiagnosticEntry> = collect_diagnostics(snapshot, state)
+        .into_iter()
+        .filter(|entry| state.notice_visible(&entry.key))
+        .collect();
     let warning_count = diagnostics
         .iter()
         .filter(|entry| entry.severity == Severity::Warning)
@@ -1364,46 +1382,29 @@ fn planned_length_option(
         .child(text(label).font(k.small()).color(k.text_soft))
 }
 
+fn modal_scrim(key: &str, panel: El) -> El {
+    el().key(key)
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.45))
+        .center()
+        .child(panel)
+}
+
 fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
     let k = *k;
     let can_confirm = planned_length_minutes_to_seconds(&state.planned_length_input.text).is_some();
-    let cancel = row()
-        .key("planned-length-cancel")
-        .role("button")
-        .label("Cancel")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(k.button)
-        .border(1.0, k.button_border)
-        .on_press(|state: &mut State| state.cancel_custom_planned_length_dialog())
-        .child(text("Cancel").font(k.small()).color(k.text));
-    let confirm_style = if can_confirm {
-        (k.accent, k.accent_strong, k.current_badge_fg)
-    } else {
-        (k.panel_deep, k.border_soft, k.muted)
-    };
-    let mut confirm = row()
-        .key("planned-length-confirm")
-        .role("button")
-        .label("Set planned length")
-        .aria_disabled(!can_confirm)
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(confirm_style.0)
-        .border(1.0, confirm_style.1)
-        .child(
-            text("Set")
-                .font(TextStyle::new(11.0, 600.0))
-                .color(confirm_style.2),
-        );
+    let cancel = button_placeholder(k, "planned-length-cancel", "Cancel", false, false, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.cancel_custom_planned_length_dialog());
+    let mut confirm = button_placeholder(
+        k,
+        "planned-length-confirm",
+        "Set planned length",
+        true,
+        false,
+        can_confirm,
+    );
     if can_confirm {
-        confirm = confirm.on_press(|state: &mut State| state.confirm_custom_planned_length());
+        confirm = confirm.on_press(|state: &mut State, _tx: &mut Tx| state.confirm_custom_planned_length());
     }
     let panel = col()
         .key("planned-length-dialog")
@@ -1459,41 +1460,15 @@ fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
                 .child(cancel)
                 .child(confirm),
         );
-    el().key("planned-length-dialog-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .center()
-        .child(panel)
+    modal_scrim("planned-length-dialog-scrim", panel)
 }
 
 fn stop_dialog_overlay(k: &Kit) -> El {
     let k = *k;
-    let cancel = row()
-        .key("stop-cancel")
-        .role("button")
-        .label("Cancel")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(k.button)
-        .border(1.0, k.button_border)
-        .on_press(|state: &mut State| state.cancel_stop())
-        .child(text("Cancel").font(k.small()).color(k.text));
-    let confirm = row()
-        .key("stop-confirm")
-        .role("button")
-        .label("End session")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(Color::srgb(0xd94c4f))
-        .border(1.0, Color::srgb(0xe26669))
-        .on_press(|state: &mut State| state.confirm_stop())
-        .child(text("End session").font(k.small()).color(Color::WHITE));
+    let cancel = button_placeholder(k, "stop-cancel", "Cancel", false, false, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.cancel_stop());
+    let confirm = button_placeholder(k, "stop-confirm", "End session", false, true, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.confirm_stop());
     let panel = col()
         .key("stop-dialog")
         .role("dialog")
@@ -1527,41 +1502,15 @@ fn stop_dialog_overlay(k: &Kit) -> El {
                 .child(cancel)
                 .child(confirm),
         );
-    el().key("stop-dialog-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .center()
-        .child(panel)
+    modal_scrim("stop-dialog-scrim", panel)
 }
 
 fn close_dialog_overlay(k: &Kit) -> El {
     let k = *k;
-    let cancel = row()
-        .key("close-cancel")
-        .role("button")
-        .label("Cancel")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(k.button)
-        .border(1.0, k.button_border)
-        .on_press(|state: &mut State| state.cancel_close())
-        .child(text("Cancel").font(k.small()).color(k.text));
-    let confirm = row()
-        .key("close-confirm")
-        .role("button")
-        .label("Close window")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(Color::srgb(0xd94c4f))
-        .border(1.0, Color::srgb(0xe26669))
-        .on_press(|state: &mut State, tx: &mut Tx| state.confirm_close(tx))
-        .child(text("Close window").font(k.small()).color(Color::WHITE));
+    let cancel = button_placeholder(k, "close-cancel", "Cancel", false, false, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.cancel_close());
+    let confirm = button_placeholder(k, "close-confirm", "Close window", false, true, true)
+        .on_press(|state: &mut State, tx: &mut Tx| state.confirm_close(tx));
     let panel = col()
         .key("close-dialog")
         .role("dialog")
@@ -1595,11 +1544,7 @@ fn close_dialog_overlay(k: &Kit) -> El {
                 .child(cancel)
                 .child(confirm),
         );
-    el().key("close-dialog-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .center()
-        .child(panel)
+    modal_scrim("close-dialog-scrim", panel)
 }
 
 fn small_bar_button(
@@ -1706,13 +1651,6 @@ fn collect_diagnostics(snapshot: &SessionSnapshot, state: &State) -> Vec<Diagnos
             key: NoticeKey::Message(warning.clone()),
             severity: Severity::Warning,
             message: warning.clone(),
-        });
-    }
-    if let Some(message) = &state.start_warning {
-        out.push(DiagnosticEntry {
-            key: NoticeKey::Message(message.clone()),
-            severity: Severity::Warning,
-            message: message.clone(),
         });
     }
     for Diagnostic { message, .. } in &snapshot.errors {
@@ -1958,7 +1896,8 @@ fn table_value(k: Kit, value: String, numeric: bool) -> El {
 fn queue_panel(k: &Kit, state: &State) -> El {
     let k = *k;
     let snapshot = &state.snapshot;
-    let can_order = snapshot.queue.len() >= 2;
+    let order_reason = state.order_queue_disabled_reason();
+    let can_order = order_reason.is_none();
     let (order_bg, order_border, order_fg) = if !can_order {
         (k.panel_deep, k.border_soft, k.muted)
     } else if !snapshot.queue_ordered {
@@ -1983,7 +1922,9 @@ fn queue_panel(k: &Kit, state: &State) -> El {
                 .font(TextStyle::new(11.5, 600.0))
                 .color(order_fg),
         );
-    if can_order {
+    if let Some(reason) = order_reason {
+        order_button = order_button.description(reason);
+    } else {
         order_button = order_button.on_press(|state: &mut State| state.order_queue());
     }
     let ordered = snapshot.queue_ordered;
@@ -2460,45 +2401,18 @@ fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
                 .on_submit(|state: &mut State, _| state.confirm_crate_dialog()),
         );
     }
-    let cancel = row()
-        .key("crate-dialog-cancel")
-        .role("button")
-        .label("Cancel")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(k.button)
-        .border(1.0, k.button_border)
-        .on_press(|state: &mut State| state.cancel_crate_dialog())
-        .child(text("Cancel").font(k.small()).color(k.text));
-    let confirm_style = if !can_confirm {
-        (k.panel_deep, k.border_soft, k.muted)
-    } else if danger {
-        (k.red, k.red, Color::WHITE)
-    } else {
-        (k.accent, k.accent_strong, k.current_badge_fg)
-    };
-    let mut confirm = row()
-        .key("crate-dialog-confirm")
-        .role("button")
-        .label(confirm_label)
-        .aria_disabled(!can_confirm)
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(confirm_style.0)
-        .border(1.0, confirm_style.1)
-        .child(
-            text(confirm_label)
-                .font(TextStyle::new(11.0, 600.0))
-                .color(confirm_style.2),
-        );
+    let cancel = button_placeholder(k, "crate-dialog-cancel", "Cancel", false, false, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.cancel_crate_dialog());
+    let mut confirm = button_placeholder(
+        k,
+        "crate-dialog-confirm",
+        confirm_label,
+        !danger,
+        danger,
+        can_confirm,
+    );
     if can_confirm {
-        confirm = confirm.on_press(|state: &mut State| state.confirm_crate_dialog());
+        confirm = confirm.on_press(|state: &mut State, _tx: &mut Tx| state.confirm_crate_dialog());
     }
     panel = panel.child(
         row()
@@ -2508,17 +2422,12 @@ fn crate_dialog_overlay(k: &Kit, state: &State) -> Option<El> {
             .child(cancel)
             .child(confirm),
     );
-    Some(
-        el().key("crate-dialog-scrim")
-            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(0.45))
-            .center()
-            .child(panel),
-    )
+    Some(modal_scrim("crate-dialog-scrim", panel))
 }
 
-fn ordering_dialog_overlay(k: &Kit) -> El {
+fn ordering_dialog_overlay(k: &Kit, state: &State) -> El {
     let k = *k;
+    let phase = state.ordering_progress_phase.clamp(0.0, 1.0);
     let progress = row()
         .key("ordering-progress")
         .role("progressbar")
@@ -2527,20 +2436,16 @@ fn ordering_dialog_overlay(k: &Kit) -> El {
         .h(6.0)
         .radius(3.0)
         .fill(k.track)
-        .child(el().w(120.0).h(6.0).radius(3.0).fill(k.accent));
-    let cancel = row()
-        .key("ordering-cancel")
-        .role("button")
-        .label("Cancel")
-        .h(28.0)
-        .px(11.0)
-        .items_center()
-        .justify_center()
-        .radius(3.0)
-        .fill(k.button)
-        .border(1.0, k.button_border)
-        .on_press(|state: &mut State| state.cancel_start_ordering())
-        .child(text("Cancel").font(k.small()).color(k.text));
+        .child(
+            el().key("ordering-progress-chunk")
+                .absolute_frac(phase * 0.72, 0.0)
+                .w_frac(0.28)
+                .h(6.0)
+                .radius(3.0)
+                .fill(k.accent),
+        );
+    let cancel = button_placeholder(k, "ordering-cancel", "Cancel", false, false, true)
+        .on_press(|state: &mut State, _tx: &mut Tx| state.cancel_start_ordering());
     let panel = col()
         .key("ordering-dialog")
         .role("dialog")
@@ -2568,11 +2473,7 @@ fn ordering_dialog_overlay(k: &Kit) -> El {
         )
         .child(progress)
         .child(row().w_full().justify_end().child(cancel));
-    el().key("ordering-dialog-scrim")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(Color::BLACK.alpha(0.45))
-        .center()
-        .child(panel)
+    modal_scrim("ordering-dialog-scrim", panel)
 }
 
 fn error_screen(k: &Kit, code: &str, message: &str, log_directory: Option<&str>) -> El {
@@ -2719,7 +2620,7 @@ fn button_placeholder(
     } else if primary {
         (k.accent, k.accent_strong, k.current_badge_fg)
     } else if danger {
-        (Color::srgb(0xd94c4f), Color::srgb(0xe26669), Color::WHITE)
+        (k.danger, k.danger_border, Color::WHITE)
     } else {
         (k.button, k.button_border, k.text)
     };
@@ -3206,6 +3107,19 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("order-queue"))
             .expect("ordered order button");
         assert!(!button.disabled);
+
+        let mut unanalysed = scene_state("unordered");
+        unanalysed.snapshot.queue = vec![1_000_002, 1_000_003];
+        let rt = render(unanalysed);
+        let button = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("order-queue"))
+            .expect("unanalysed order button");
+        assert!(
+            button.disabled,
+            "Order queue needs at least two analysed queued tracks"
+        );
     }
 
     #[test]
@@ -3774,9 +3688,14 @@ mod tests {
     }
 
     #[test]
-    fn start_refuses_empty_all_tracks_and_short_queues_with_visible_warnings() {
-        let mut empty = render(scene_state("idle"));
-        click_key(&mut empty, "transport-start-stop", Mods::NONE);
+    fn start_is_disabled_with_visible_warnings_for_empty_and_short_queues() {
+        let empty = render(scene_state("idle"));
+        let start = empty
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("transport-start-stop"))
+            .expect("start button");
+        assert!(start.disabled, "Start is gated with an empty All tracks view");
         assert!(!has_key(&empty, "ordering-dialog"));
         let texts = all_text(&empty);
         assert!(
@@ -3785,23 +3704,45 @@ mod tests {
             ),
             "texts: {texts}"
         );
-        assert!(texts.contains("1 warning · 0 errors"), "texts: {texts}");
+        assert!(has_key(&empty, "start-gate-warning"));
+        assert!(texts.contains("0 warnings · 0 errors"), "texts: {texts}");
 
-        for (queue, analysed) in [(vec![1_000_001], 1), (vec![1_000_002, 1_000_003], 0)] {
+        for queue in [vec![1_000_001], vec![1_000_002, 1_000_003]] {
             let mut state = scene_state("unordered");
             state.snapshot.queue = queue;
             state.snapshot.warnings.clear();
             state.snapshot.errors.clear();
             state.snapshot.log_directory = None;
-            let mut rt = render(state);
-            click_key(&mut rt, "transport-start-stop", Mods::NONE);
+            let rt = render(state);
+            let start = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.key.as_deref() == Some("transport-start-stop"))
+                .expect("start button");
+            assert!(start.disabled, "Start is gated below two analysed queued tracks");
             assert!(!has_key(&rt, "ordering-dialog"));
-            let expected =
-                format!("Start needs at least two analysed queued tracks; {analysed} analysed");
             let texts = all_text(&rt);
-            assert!(texts.contains(&expected), "missing {expected:?}: {texts}");
-            assert!(texts.contains("1 warning · 0 errors"), "texts: {texts}");
+            assert!(
+                texts.contains("Add at least two analysed tracks to the Queue to start Automix"),
+                "texts: {texts}"
+            );
+            assert!(texts.contains("0 warnings · 0 errors"), "texts: {texts}");
         }
+
+        let mut warned = scene_state("unordered");
+        warned.snapshot.queue = vec![1_000_001];
+        warned.snapshot.warnings = vec![Diagnostic {
+            code: "not_enough_tracks".into(),
+            message: "Start needs at least two analysed queued tracks; 1 analysed".into(),
+            track_id: None,
+            path: None,
+        }];
+        let rt = render(warned);
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("Start needs at least two analysed queued tracks; 1 analysed"),
+            "Start shows the Brain's warning when gated: {texts}"
+        );
     }
 
     #[test]

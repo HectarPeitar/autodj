@@ -296,6 +296,17 @@ autodj/
 
 Settled design: `docs/phase-4-ui.md`, ADR-0004.
 
+Implementation status: Library and Crates landed in #26–#29. The Order/Start slice
+landed in #48–#53 — Queue ordered state (`queue_ordered`), `Order queue`, Start
+gating and ordering dialog, empty-Crate seeding, playing suffix reorder,
+transport controls/planned length, Stop/close confirmations and Preload-lock
+refusal — with protocol fixtures, Brain tests and headless Rune tests; the
+terminal driver gained `order_queue` and orders the Queue before `start`. The
+remaining Phase 4 items below (Queue runout estimate, Queue-end setting, live
+telemetry, waveforms/art/master levels, manual crossover override) are still
+open. Phase 4.1 boxes stay unticked until the real windowed run with an audio
+device verifies them.
+
 - [x] Rune shell connects to Brain and renders Session state.
 - [x] Persistent Library import, status and re-analysis.
 - [x] Persistent Crates managed from the Library.
@@ -312,7 +323,7 @@ Manual Default fade adjustment is deferred to Phase 5.5.
 
 ### Phase 4.1: Real-app verification checklist
 
-Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders.
+Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. For #48–#53 the implementation and headless tests are complete; those boxes stay unticked until this windowed/audio pass is run.
 
 #### Queue, ordering and playback (#28, #29, #30, #31)
 
