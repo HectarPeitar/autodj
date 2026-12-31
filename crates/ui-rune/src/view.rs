@@ -1842,7 +1842,7 @@ fn queue_row(
                 .items_center()
                 .gap(5.0)
                 .child(
-                    text(artist)
+                    text(artist.clone())
                         .font(TextStyle::new(10.5, 400.0))
                         .color(k.muted)
                         .grow(1.0)
@@ -1903,6 +1903,14 @@ fn queue_row(
                 )
                 .child(text(duration_text).font(k.numeric_small()).color(k.muted)),
         );
+    let (drop_top, drop_bottom, drop_color) = if drop_before {
+        (2.0, 0.0, k.accent)
+    } else if drop_after {
+        (0.0, 2.0, k.accent)
+    } else {
+        (0.0, 1.0, k.border_soft)
+    };
+    let drag_preview = format!("{title} — {artist}");
     row()
         .key(format!("queue-row-{index}"))
         .w_full()
@@ -1911,19 +1919,7 @@ fn queue_row(
         .py(8.0)
         .gap(9.0)
         .items_center()
-        .border_sides(
-            [
-                if drop_before { 2.0 } else { 0.0 },
-                0.0,
-                if drop_after { 2.0 } else { 1.0 },
-                0.0,
-            ],
-            if drop_before || drop_after {
-                k.accent
-            } else {
-                k.border_soft
-            },
-        )
+        .border_sides([drop_top, 0.0, drop_bottom, 0.0], drop_color)
         .fill(if locked {
             k.accent_soft
         } else if index % 2 == 1 {
@@ -1939,7 +1935,7 @@ fn queue_row(
                 .contains(&track_id)
                 .then(|| DragPayload::new(QueueDrag { track_id }))
         })
-        .drag_preview_label("queue row")
+        .drag_preview_label(drag_preview)
         .on_payload_drag_start(|state: &mut State, _, _| state.queue_drop_hint = None)
         .on_payload_drag_end(|state: &mut State, _, _| state.queue_drop_hint = None)
         .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<QueueDrag>())
@@ -3209,6 +3205,12 @@ mod tests {
         rt.pointer_move(from.0 + 12.0, from.1 + 2.0);
         rt.frame(1.0 / 60.0);
         assert!(rt.is_app_dragging(), "Queue row drag should start");
+        assert_eq!(
+            rt.active_app_drag()
+                .and_then(|drag| drag.preview_label().map(str::to_owned))
+                .as_deref(),
+            Some("Title 1000004 — Unknown artist")
+        );
         rt.pointer_move(to.0, to.1);
         rt.frame(2.0 / 60.0);
         assert_eq!(rt.state.queue_drop_hint, Some((1_000_001, false)));
