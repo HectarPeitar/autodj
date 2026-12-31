@@ -55,6 +55,19 @@ target/debug/autodj-ui-rune --scene playing --snap target/ui-playing.png --size 
 
 Headless scenes are `idle`, `analysing`, `playing` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it. On Linux/WSLg the file pickers use the XDG FileChooser portal (`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gtk`); Windows uses the native dialog.
 
+### Run the Phase 4 capability spike
+
+`crates/ui-spike` is a throwaway Rune window for the drag/reorder, multi-select,
+crossover handle and full-width waveform spike (no product logic is shared with
+the UI):
+
+```sh
+cargo run -p autodj-ui-spike --offline
+target/debug/autodj-ui-spike --scene crossover --snap target/spike.png --size 1280x800
+```
+
+Findings, measurements and Rune workarounds are in `docs/phase-4-spike.md`.
+
 Local development resolves the sibling openDJ checkout through `.cargo/config.toml`; see `docs/agents/rust.md` and `docs/agents/blood.md` for build and test notes.
 
 ## Licence

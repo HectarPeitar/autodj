@@ -306,8 +306,8 @@ internal to the Brain for tests).
   (bar snapping, clamps/minimum overlap/playback-position guard, re-arm, custom
   snapshot flag, Reset/clear rules, logs).
 - Rune headless snapshots from fixture snapshots/library/live events for all
-  listed UI states, including a custom override state; Rune spike still
-  required for drag/reorder, crossover drag input and full-width waveform
-  rendering performance.
+  listed UI states, including a custom override state; the drag/reorder,
+  crossover drag input and full-width waveform rendering spike is complete
+  (findings, timings and workarounds in `docs/phase-4-spike.md`).
 - Default fade manual adjustment tests (free movement, explicit fade window in
   Engine) land with Phase 5.5.
