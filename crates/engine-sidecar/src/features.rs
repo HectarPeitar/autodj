@@ -28,6 +28,10 @@ impl FeatureStore {
             CREATE TABLE IF NOT EXISTS autodj_track_failures (
                 track_id INTEGER PRIMARY KEY,
                 message TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autodj_track_waveforms (
+                track_id INTEGER PRIMARY KEY,
+                slices BLOB NOT NULL
             )",
         )
         .map_err(|error| format!("failed to create feature store table: {error}"))?;
@@ -85,6 +89,48 @@ impl FeatureStore {
             failures.insert(track_id, message);
         }
         Ok(failures)
+    }
+
+    pub fn save_waveform(&self, track_id: usize, slices: &[[u8; 4]]) -> Result<(), String> {
+        let blob: Vec<u8> = slices
+            .iter()
+            .flat_map(|slice| slice.iter().copied())
+            .collect();
+        self.db
+            .execute(
+                "INSERT INTO autodj_track_waveforms (track_id, slices) VALUES (?1, ?2)
+                 ON CONFLICT(track_id) DO UPDATE SET slices = excluded.slices",
+                params![track_id as i64, blob],
+            )
+            .map_err(|error| format!("failed to save waveform summary: {error}"))?;
+        Ok(())
+    }
+
+    pub fn load_waveform(&self, track_id: usize) -> Result<Option<Vec<[u8; 4]>>, String> {
+        let blob: Option<Vec<u8>> = self
+            .db
+            .query_row(
+                "SELECT slices FROM autodj_track_waveforms WHERE track_id = ?1",
+                [track_id as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("failed to read waveform summary: {error}"))?;
+        match blob {
+            Some(blob) => {
+                if blob.len() % 4 != 0 {
+                    return Err(format!(
+                        "stored waveform summary for track {track_id} is malformed"
+                    ));
+                }
+                let slices = blob
+                    .chunks_exact(4)
+                    .map(|chunk| [chunk[0], chunk[1], chunk[2], chunk[3]])
+                    .collect();
+                Ok(Some(slices))
+            }
+            None => Ok(None),
+        }
     }
 
     pub fn load(&self, track_id: usize) -> Result<Option<TrackFeatures>, String> {

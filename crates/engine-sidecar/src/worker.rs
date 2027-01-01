@@ -34,6 +34,7 @@ pub enum WorkerEvent {
         track: Box<Track>,
         phrase_markers: Vec<Marker>,
         features: Box<TrackFeatures>,
+        waveform: Vec<[u8; 4]>,
     },
     Failed {
         track_id: usize,
@@ -138,6 +139,7 @@ fn run_analysis(batches: Receiver<Vec<AnalyseTask>>, events: Sender<WorkerEvent>
                 track: Box::new(analysed.track),
                 phrase_markers: analysed.phrase_markers,
                 features: Box::new(analysed.features),
+                waveform: analysed.waveform,
             }),
             Err(message) => events.send(WorkerEvent::Failed {
                 track_id,

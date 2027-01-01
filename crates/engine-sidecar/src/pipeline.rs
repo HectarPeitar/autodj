@@ -22,6 +22,7 @@ pub struct AnalysedTrack {
     pub track: Track,
     pub phrase_markers: Vec<Marker>,
     pub features: TrackFeatures,
+    pub waveform: Vec<[u8; 4]>,
 }
 
 struct Progress<F> {
@@ -121,12 +122,14 @@ pub fn analyse_track(
             .collect()
     };
     let features = features_from(&updated, &analysis);
+    let waveform = analysis.waveform.overview(cache::OVERVIEW_SLICES);
     updated.waveform = Arc::default();
     progress.set(1.0);
     Ok(AnalysedTrack {
         track: updated,
         phrase_markers,
         features,
+        waveform,
     })
 }
 

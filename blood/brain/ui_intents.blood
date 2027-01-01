@@ -731,3 +731,48 @@ pub fn handle_set_master_gain_intent(
         },
     }
 }
+
+pub fn handle_get_track_waveform_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.TrackWaveformRequest>(params) {
+        .Some(request) => match encode_params(request) {
+            .Some(encoded) => {
+                let engine_id = next_engine_id
+                next_engine_id += 1u64
+                let engine_request = protocol.Message.Request {
+                    id: engine_id,
+                    method: protocol.TRACK_WAVEFORM_METHOD,
+                    params: encoded,
+                }
+                if send_engine(mut logs, mut engine, engine_request) {
+                    pending.push(PendingRequest {
+                        engine_id: engine_id,
+                        ui_id: .Some(id),
+                        kind: .TrackWaveform,
+                        total_paths: 0u64,
+                    })
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            },
+            .None => {
+                log("failed to encode track_waveform request params")
+                .ExitError
+            },
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid get_track_waveform params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}

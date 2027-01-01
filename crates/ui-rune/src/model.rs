@@ -1,7 +1,7 @@
 //! UI-owned state: the latest Session and Library snapshots, the Brain link,
 //! local search/sort controls and failure status.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -9,18 +9,19 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
     CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DEFAULT_MASTER_GAIN,
-    DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
-    LibrarySnapshot, LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest,
+    DELETE_CRATE_METHOD, DeleteCrateRequest, GET_TRACK_WAVEFORM_METHOD, IMPORT_LIBRARY_METHOD,
+    ImportLibraryRequest, LibrarySnapshot, LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest,
     MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
     QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    SetPlannedLengthRequest, TransportState,
+    SetPlannedLengthRequest, TrackWaveformRequest, TrackWaveformResponse, TransportState,
 };
 use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
+use crate::waveform::WaveformSummary;
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
 const NOT_ANALYSED_QUEUE_REASON: &str =
@@ -169,6 +170,8 @@ pub struct State {
     pub(crate) retry_start_after_snapshot: bool,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
+    pub(crate) waveforms: HashMap<usize, WaveformSummary>,
+    pub(crate) pending_waveforms: HashMap<RequestId, usize>,
     pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
@@ -210,6 +213,8 @@ impl Default for State {
             retry_start_after_snapshot: false,
             action_error: None,
             response_errors: BTreeMap::new(),
+            waveforms: HashMap::new(),
+            pending_waveforms: HashMap::new(),
             next_request_id: 1,
             link: None,
             fixture: false,
@@ -1088,6 +1093,9 @@ impl State {
     }
 
     pub fn request_reanalyse(&mut self, track_id: usize) {
+        self.waveforms.remove(&track_id);
+        self.pending_waveforms
+            .retain(|_, pending| *pending != track_id);
         let params = serde_json::to_value(ReanalyseTracksRequest {
             track_ids: vec![track_id],
         })
@@ -1159,6 +1167,29 @@ impl State {
         }
     }
 
+    fn request_current_waveforms(&mut self) {
+        if self.fixture || self.link.is_none() {
+            return;
+        }
+        for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
+            .into_iter()
+            .flatten()
+        {
+            if self.waveforms.contains_key(&track_id)
+                || self.pending_waveforms.values().any(|pending| *pending == track_id)
+            {
+                continue;
+            }
+            let params = serde_json::to_value(TrackWaveformRequest { track_id })
+                .expect("get_track_waveform params serialize");
+            if let Some(request_id) =
+                self.send_intent_with_id(GET_TRACK_WAVEFORM_METHOD, params)
+            {
+                self.pending_waveforms.insert(request_id, track_id);
+            }
+        }
+    }
+
     /// Applies a Brain event; returns whether the view changed.
     pub fn apply_event(&mut self, event: BrainEvent) -> bool {
         match event {
@@ -1185,6 +1216,7 @@ impl State {
                     self.live = None;
                 }
                 self.snapshot = snapshot;
+                self.request_current_waveforms();
                 if playing {
                     self.ordering_dialog = None;
                     self.start_seed = None;
@@ -1228,6 +1260,22 @@ impl State {
                 true
             }
             BrainEvent::Response { id, result } => {
+                if let Some(track_id) = self.pending_waveforms.remove(&id) {
+                    let cached = match result {
+                        Ok(value) => serde_json::from_value::<TrackWaveformResponse>(value)
+                            .ok()
+                            .filter(|response| response.track_id == track_id)
+                            .map(|response| {
+                                (track_id, WaveformSummary::from_response(&response))
+                            }),
+                        Err(_) => None,
+                    };
+                    if let Some((track_id, summary)) = cached {
+                        self.waveforms.insert(track_id, summary);
+                        return true;
+                    }
+                    return false;
+                }
                 if self.start_seed.is_some_and(|seed| seed.request == id) {
                     if result.is_ok() {
                         // The Brain sends the seeded snapshot after the response.
@@ -1640,5 +1688,55 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
         assert!(state.apply_event(link_closed()));
         assert!(matches!(state.connection, ConnectionState::Failed { .. }));
+    }
+
+    #[test]
+    fn waveform_responses_cache_by_track_and_lazy_failures_stay_quiet() {
+        let mut state = State::default();
+        state.pending_waveforms.insert(7, 10);
+        let payload = serde_json::to_value(TrackWaveformResponse {
+            track_id: 10,
+            slices: vec![[200, 190, 80, 64], [0, 0, 85, 85]],
+        })
+        .expect("encode waveform response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 7,
+            result: Ok(payload),
+        }));
+        assert!(!state.pending_waveforms.contains_key(&7));
+        let cached = state.waveforms.get(&10).expect("cached waveform");
+        assert_eq!(cached.bands.len(), 2);
+        assert!(state.response_errors.is_empty());
+
+        state.pending_waveforms.insert(8, 11);
+        assert!(!state.apply_event(response_error(
+            8,
+            "not_analysed",
+            "track 11 has not been analysed",
+        )));
+        assert!(!state.pending_waveforms.contains_key(&8));
+        assert!(!state.waveforms.contains_key(&11));
+        assert!(
+            state.response_errors.is_empty(),
+            "lazy waveform failures must not surface as response errors"
+        );
+        assert!(
+            state
+                .notices
+                .iter()
+                .all(|notice| !matches!(notice.key, NoticeKey::Request(8)))
+        );
+    }
+
+    #[test]
+    fn reanalysis_request_drops_cached_and_pending_waveforms() {
+        let mut state = State::default();
+        state
+            .waveforms
+            .insert(10, WaveformSummary::from_slices(&[[200, 190, 80, 64]]));
+        state.pending_waveforms.insert(3, 10);
+        state.request_reanalyse(10);
+        assert!(!state.waveforms.contains_key(&10));
+        assert!(state.pending_waveforms.is_empty());
     }
 }

@@ -16,6 +16,7 @@ pub const ADD_TO_CRATE_METHOD: str = "add_to_crate"
 pub const REMOVE_FROM_CRATE_METHOD: str = "remove_from_crate"
 pub const LIBRARY_LIST_METHOD: str = "library_list"
 pub const TRACK_FEATURES_METHOD: str = "track_features"
+pub const TRACK_WAVEFORM_METHOD: str = "track_waveform"
 pub const MIX_PLAN_METHOD: str = "mix_plan"
 pub const ARM_METHOD: str = "arm"
 pub const DISARM_METHOD: str = "disarm"
@@ -38,6 +39,7 @@ pub const ORDER_QUEUE_METHOD: str = "order_queue"
 pub const START_METHOD: str = "start"
 pub const SET_ORDER_MODE_METHOD: str = "set_order_mode"
 pub const SET_PLANNED_LENGTH_METHOD: str = "set_planned_length"
+pub const GET_TRACK_WAVEFORM_METHOD: str = "get_track_waveform"
 
 pub const PLAYBACK_STATE_EVENT: str = "playback_state"
 pub const PLAYBACK_POSITION_EVENT: str = "playback_position"
@@ -248,6 +250,17 @@ pub struct AnalyseResponse {
 @derive(std.Json, std.Eq, Copy)
 pub struct TrackFeaturesRequest {
     pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct TrackWaveformRequest {
+    pub track_id: u64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct TrackWaveformResponse {
+    pub track_id: u64,
+    pub slices: Vec<Vec<u8>>,
 }
 
 @derive(std.Json, std.Eq, Copy)

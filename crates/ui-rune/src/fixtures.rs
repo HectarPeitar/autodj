@@ -9,6 +9,7 @@ use autodj_protocol::{
 };
 
 use crate::model::{ConnectionState, LibraryView, OrderingDialog, State, empty_snapshot};
+use crate::waveform::WaveformSummary;
 
 const PROTOCOL_FIXTURE: &str = include_str!("../../../fixtures/protocol/ui_brain.jsonl");
 
@@ -186,7 +187,38 @@ fn scene_playing(state: &mut State) {
     state.snapshot = active_snapshot();
     state.library = library_snapshot();
     state.live = Some(live_event());
+    seed_waveforms(state);
     state.shutdown();
+}
+
+fn seed_waveforms(state: &mut State) {
+    let tracks = [
+        (state.snapshot.current_track_id, 1.0f32),
+        (state.snapshot.next_track_id, 2.0f32),
+    ];
+    for (track_id, seed) in tracks {
+        let Some(track_id) = track_id else {
+            continue;
+        };
+        let slices: Vec<[u8; 4]> = (0..256)
+            .map(|index| {
+                let phase = index as f32 / 256.0;
+                let envelope = (0.35
+                    + 0.55
+                        * (phase * 19.0 + seed).sin().abs()
+                        * (0.65 + 0.35 * (phase * 7.0 + seed).sin().abs()))
+                .clamp(0.0, 1.0);
+                let peak = (envelope * 255.0).round() as u8;
+                let rms = (envelope * 220.0).round() as u8;
+                let mid = (70.0 + 50.0 * (phase * 11.0 + seed).sin().abs()) as u8;
+                let high = (45.0 + 35.0 * (phase * 13.0 + seed).cos().abs()) as u8;
+                [peak, rms, mid, high]
+            })
+            .collect();
+        state
+            .waveforms
+            .insert(track_id, WaveformSummary::from_slices(&slices));
+    }
 }
 
 fn scene_fallback(state: &mut State) {

@@ -6,6 +6,7 @@ mod fixtures;
 mod model;
 mod theme;
 mod view;
+mod waveform;
 
 fn main() {
     app::build().run();
