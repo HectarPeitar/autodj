@@ -2033,6 +2033,7 @@ mod tests {
         let live = rt.state.live.clone().expect("session_live event reached the UI");
         assert_eq!(live.position, 12.5);
         assert_eq!(live.runout_seconds, 287.0);
+        assert_eq!(live.planned_remaining_seconds, Some(5387.5));
         assert_eq!(live.master_left, 0.62);
         assert_eq!(live.master_right, 0.48);
 

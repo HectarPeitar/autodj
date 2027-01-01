@@ -327,6 +327,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
         SessionLiveEvent {
             position: 12.5,
             runout_seconds: 287.0,
+            planned_remaining_seconds: Some(5387.5),
             master_left: 0.62,
             master_right: 0.48,
         }

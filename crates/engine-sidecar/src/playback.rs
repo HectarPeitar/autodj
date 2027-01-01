@@ -1303,8 +1303,6 @@ mod tests {
             assert!((playback.master_gain.get() - 0.8).abs() < 1e-9);
             let error = playback.set_master_gain(1.5).expect_err("out of range");
             assert_eq!(error.code, "invalid_request");
-            playback.vu_left.force(0.62);
-            playback.vu_right.force(0.48);
             playback.transport = Transport::Playing;
             playback.active = Some(ActiveTrack {
                 deck: 0,
@@ -1312,22 +1310,28 @@ mod tests {
                 duration: 10.0,
             });
             playback.decks[0].play.set_bool(true);
-            playback.tick(MASTER_LEVEL_EVENT_INTERVAL_SECONDS + 0.01);
-            let levels = playback
-                .take_events()
-                .into_iter()
-                .find_map(|event| match event {
+            let expected = MasterLevelsEvent {
+                left: 0.62,
+                right: 0.48,
+            };
+            // The openDJ engine thread can refresh the VU controls while this
+            // test forces them, so retry until a read lands on the forced pair.
+            let mut levels = None;
+            for _ in 0..100 {
+                playback.vu_left.force(expected.left);
+                playback.vu_right.force(expected.right);
+                playback.clock += MASTER_LEVEL_EVENT_INTERVAL_SECONDS + 0.01;
+                playback.emit_levels_if_due();
+                levels = playback.take_events().into_iter().find_map(|event| match event {
                     PlaybackEvent::MasterLevels(levels) => Some(levels),
                     _ => None,
-                })
-                .expect("master levels event");
-            assert_eq!(
-                levels,
-                MasterLevelsEvent {
-                    left: 0.62,
-                    right: 0.48,
+                });
+                if levels == Some(expected) {
+                    break;
                 }
-            );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(levels.expect("master levels event"), expected);
             playback.tick(0.01);
             assert!(playback.take_events().iter().all(|event| !matches!(
                 event,

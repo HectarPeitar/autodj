@@ -62,14 +62,21 @@ test "Session adopts master gain and levels and emits a live telemetry event" {
     assert Session.snapshot(session).master_gain == 0.8
     session.apply_master_levels(protocol.MasterLevelsEvent { left: 0.62, right: 0.48 })
     session.playback_position = 12.5
-    let live = Session.live_event(session)
+    let live = Session.live_event(session, 0.0)
     assert live.position == 12.5
     assert live.runout_seconds == 0.0
+    assert live.planned_remaining_seconds is .None
     assert live.master_left == 0.62
     assert live.master_right == 0.48
     let encoded = std.json.encode(live)
     assert encoded.contains("\"master_left\":0.62")
     assert encoded.contains("\"master_right\":0.48")
+
+    session.planned_length_seconds = .Some(1800.0)
+    session.mark_started(100.0)
+    assert Session.planned_remaining_seconds(session, 100.0) == .Some(1800.0)
+    assert std.f64.abs((Session.planned_remaining_seconds(session, 130.0) ?? -1.0) - 1770.0) < 1e-9
+    assert Session.planned_remaining_seconds(session, 3000.0) == .Some(0.0)
 }
 
 test "Queue runout estimate uses durations, overlaps, armed window and clamps at zero" {
@@ -2006,6 +2013,39 @@ test "removed Queue entries stay eligible for fresh passes" {
     assert order.contains(12u64)
 }
 
+test "tracks removed before Play never enter a fresh pass" {
+    let session = Session.new()
+    queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
+    queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
+    queue_analysed(mut session, sample_features_with(12u64, 122.0, "8A"))
+    queue_analysed(mut session, sample_features_with(13u64, 123.0, "8A"))
+    let _ = session.remove_queue_entry(3u64)?
+    let _ = session.remove_queue_entry(2u64)?
+    let before_start = Session.snapshot(session)
+    assert before_start.queue == [10u64, 11u64]
+    assert before_start.pool == [10u64, 11u64]
+
+    let _ = session.order_queue()?
+    let ordered = Session.snapshot(session).queue.clone()
+    let first = ordered[0u64]
+    let second = ordered[1u64]
+    let _ = session.begin_start()?
+    let started = Session.snapshot(session)
+    assert started.pool == ordered
+    assert started.pool.find_index { item => item == 12u64 || item == 13u64 } is .None
+
+    let _ = session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: first })
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(first),
+        to_track_id: second,
+    })
+    let next = session.start_fresh_pass(.Some(second))
+    assert next == .Some(first)
+    let repeated = Session.snapshot(session)
+    assert repeated.queue == [first]
+    assert repeated.pool == ordered
+}
+
 test "fresh pass order rotates the Pool and avoids an immediate repeat" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
@@ -2047,6 +2087,8 @@ test "fresh pass order handles one, two, removed and empty Pool cases" {
     queue_analysed(mut removed_from_queue, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut removed_from_queue, sample_features_with(11u64, 121.0, "8A"))
     queue_analysed(mut removed_from_queue, sample_features_with(12u64, 122.0, "8A"))
+    removed_from_queue.current_track_id = .Some(12u64)
+    removed_from_queue.playback_state = protocol.TransportState.Playing
     let _ = removed_from_queue.remove_queue_entry(1u64)?
     let order = fresh_pass_queue(removed_from_queue, .Some(12u64), 2u64)
     assert order.len() == 3u64
@@ -2174,6 +2216,86 @@ test "repeated fresh passes keep every Pool track and never repeat consecutively
     assert !stopped.fresh_pass_active
     assert stopped.current_track_id is .None
     assert stopped.next_track_id is .None
+}
+
+test "planned tail compares the current natural end with the armed next mix window" {
+    let session = Session.new()
+    let _ = session.finish_analysis(sample_features_duration(10u64, 200.0))
+    let _ = session.finish_analysis(sample_features_duration(11u64, 200.0))
+    let _ = session.finish_analysis(sample_features_duration(12u64, 200.0))
+    let _ = session.add_to_queue(10u64)?
+    let _ = session.add_to_queue(11u64)?
+    let _ = session.add_to_queue(12u64)?
+    let _ = session.order_queue()?
+    let _ = session.begin_start()?
+    session.apply_play_response(protocol.PlayResponse {
+        deck: 0u64,
+        track_id: Session.snapshot(session).current_track_id ?? 0u64,
+    })
+    session.mark_started(100.0)
+    session.playback_position = 20.0
+    session.pending_plan = .Some(sample_plan(160.0, 192.0))
+    // current ends at 180 s; next at 160-20 + 200 = 340 s.
+    session.planned_length_seconds = .Some(300.0)
+    assert !Session.planned_tail_should_stop(session, 100.0)
+    session.planned_length_seconds = .Some(200.0)
+    assert Session.planned_tail_should_stop(session, 100.0)
+
+    // An incoming cue advances the next end by its in_point.
+    session.planned_length_seconds = .Some(250.0)
+    session.pending_plan = .Some(protocol.MixPlan {
+        in_point: 40.0,
+        ..sample_plan(160.0, 192.0)
+    })
+    // next ends at 160-20 + 160 = 300 s, closer to 250 than 180 s.
+    assert !Session.planned_tail_should_stop(session, 100.0)
+
+    // A target already behind playback always stops after the current track.
+    session.planned_length_seconds = .Some(30.0)
+    assert Session.planned_tail_should_stop(session, 150.0)
+}
+
+test "planned tail clears upcoming Queue entries and lets the current track finish" {
+    let session = Session.new()
+    let _ = session.finish_analysis(sample_features_duration(10u64, 15.0))
+    let _ = session.finish_analysis(sample_features_duration(11u64, 15.0))
+    let _ = session.finish_analysis(sample_features_duration(12u64, 15.0))
+    let _ = session.add_to_queue(10u64)?
+    let _ = session.add_to_queue(11u64)?
+    let _ = session.add_to_queue(12u64)?
+    let _ = session.order_queue()?
+    let _ = session.begin_start()?
+    let current = Session.snapshot(session).current_track_id ?? 0u64
+    session.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: current })
+    session.mark_started(100.0)
+    session.planned_length_seconds = .Some(20.0)
+    // current ends at 15 s; next default-fade end at 13 + 15 = 28 s.
+    assert Session.planned_tail_should_stop(session, 100.0)
+    session.apply_planned_tail_stop()
+    let final = Session.snapshot(session)
+    assert final.current_track_id == .Some(current)
+    assert final.next_track_id is .None
+    assert final.queue.len() == 0u64
+    assert final.pins.len() == 0u64
+    assert final.playback_state == protocol.TransportState.Playing
+    assert session.planned_tail_final
+
+    let finished = session.apply_track_finished(protocol.TrackFinishedEvent {
+        deck: 0u64,
+        track_id: current,
+        position: 15.0,
+        duration: 15.0,
+    })
+    assert finished
+    assert session.planned_tail_final
+    assert Session.snapshot(session).current_track_id is .None
+    session.apply_stop()
+    assert !session.planned_tail_final
+
+    session.apply_planned_tail_stop()
+    session.planned_tail_final = true
+    let _ = session.set_planned_length(.Some(30.0))?
+    assert !session.planned_tail_final
 }
 
 test "planned-end policy starts a fresh pass only before the planned end" {

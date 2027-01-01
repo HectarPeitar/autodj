@@ -249,6 +249,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
                         let live = params_of<SessionLiveEvent>(data)?
                         assert live.position == 12.5
                         assert live.runout_seconds == 287.0
+                        assert live.planned_remaining_seconds == .Some(5387.5)
                         assert live.master_left == 0.62
                         assert live.master_right == 0.48
                         live_seen = true

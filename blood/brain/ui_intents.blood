@@ -577,11 +577,21 @@ pub fn handle_set_planned_length_intent(
             }
             match result {
                 .Ok(outcome) => {
-                    let elapsed = session.elapsed_seconds(clock_seconds())
+                    let now = clock_seconds()
+                    let elapsed = session.elapsed_seconds(now)
                     log_ordering(mut logs, session, "planned_length_set")
                     log_next_track(mut logs, session, "planned_length_set", .Some(elapsed))
+                    let stopped_for_plan = if session.has_armed_transition() {
+                        apply_planned_tail_if_needed(mut logs, mut session, now)
+                    } else {
+                        false
+                    }
                     if reply_ok_and_snapshot(mut logs, id, session) {
-                        sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, outcome.next_changed)
+                        if stopped_for_plan {
+                            send_disarm(mut logs, mut engine, mut pending, mut next_engine_id)
+                        } else {
+                            sync_engine_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id, outcome.next_changed)
+                        }
                     } else {
                         .ExitOk
                     }

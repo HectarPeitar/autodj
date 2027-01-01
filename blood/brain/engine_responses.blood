@@ -11,7 +11,7 @@ pub fn handle_engine_response(
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
         logs.error(err.code, err.message, .None, .None)
     }
@@ -22,10 +22,10 @@ pub fn handle_engine_response(
         .Reanalyse => handle_reanalyse_response(mut logs, mut session, request, move ok, move error, line),
         .StartMixPlan => handle_start_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
         .StartPlay => handle_start_play_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
-        .StartArm => handle_start_arm_response(mut logs, mut session, request, move ok, move error, line),
+        .StartArm => handle_start_arm_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
         .Next => handle_next_response(mut logs, mut session, request, move ok, move error, line),
         .AdvanceMixPlan => handle_advance_mix_plan_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
-        .AdvanceArm => handle_advance_arm_response(mut logs, mut session, move ok, move error, line),
+        .AdvanceArm => handle_advance_arm_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
         .Pause | .Resume => handle_playback_response(mut logs, mut session, request, move ok, move error, line),
         .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
         .SetMasterGain => handle_set_master_gain_response(mut logs, mut session, request, move ok, move error, line),
@@ -335,7 +335,7 @@ pub fn handle_start_play_response(
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
         session.apply_stop()
         fail_ui_request(mut logs, mut session, request, err)
@@ -344,7 +344,14 @@ pub fn handle_start_play_response(
         match move decoded {
             .Some(play_response) => {
                 session.apply_play_response(play_response)
-                if session.next_track_id is .Some(_) {
+                let stopped_for_plan = apply_planned_tail_if_needed(mut logs, mut session, clock_seconds())
+                if stopped_for_plan {
+                    let sent = match request.ui_id {
+                        .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
+                        .None => send_snapshot(mut logs, session),
+                    }
+                    if sent { .Continue } else { .ExitOk }
+                } else if session.next_track_id is .Some(_) {
                     send_arm_request(
                         mut logs,
                         mut engine,
@@ -370,12 +377,15 @@ pub fn handle_start_play_response(
 
 pub fn handle_start_arm_response(
     mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
     mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
     request: PendingRequest,
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
         session.clear_start_pending()
         fail_ui_request(mut logs, mut session, request, err)
@@ -385,13 +395,20 @@ pub fn handle_start_arm_response(
             .Some(arm_response) => {
                 let before_lock = session.preload_lock
                 session.apply_arm_response(arm_response)
+                let stopped_for_plan = apply_planned_tail_if_needed(mut logs, mut session, clock_seconds())
                 log_lock_change(mut logs, before_lock, session.preload_lock, "start_arm", session.playback_position)
                 log_arm_transition(mut logs, session, "start_arm")
                 let sent = match request.ui_id {
                     .Some(ui_id) => reply_ok_and_snapshot(mut logs, ui_id, session),
                     .None => send_snapshot(mut logs, session),
                 }
-                if sent { .Continue } else { .ExitOk }
+                if !sent {
+                    .ExitOk
+                } else if stopped_for_plan {
+                    send_disarm(mut logs, mut engine, mut pending, mut next_engine_id)
+                } else {
+                    .Continue
+                }
             },
             .None => malformed_payload(mut logs, line, "arm response payload"),
         }
@@ -437,10 +454,12 @@ pub fn handle_advance_mix_plan_response(
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
         log_mix_plan_error(mut logs, mut session, err.code, err.message)
-        if session.next_track_id is .Some(_) {
+        if apply_planned_tail_if_needed(mut logs, mut session, clock_seconds()) {
+            if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+        } else if session.next_track_id is .Some(_) {
             send_arm_request(
                 mut logs,
                 mut engine,
@@ -460,7 +479,9 @@ pub fn handle_advance_mix_plan_response(
         match move decoded {
             .Some(response) => {
                 session.apply_mix_plan(move response)
-                if session.next_track_id is .Some(_) {
+                if apply_planned_tail_if_needed(mut logs, mut session, clock_seconds()) {
+                    if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+                } else if session.next_track_id is .Some(_) {
                     send_arm_request(
                         mut logs,
                         mut engine,
@@ -483,11 +504,14 @@ pub fn handle_advance_mix_plan_response(
 
 pub fn handle_advance_arm_response(
     mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
     mut session: Session,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
     move ok: std.FieldPatch<std.json.Value>,
     move error: Option<protocol.ResponseError>,
     line: str,
-) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
         session.clear_start_pending()
         session.record_error(err.code, err.message)
@@ -498,9 +522,16 @@ pub fn handle_advance_arm_response(
             .Some(arm_response) => {
                 let before_lock = session.preload_lock
                 session.apply_arm_response(arm_response)
+                let stopped_for_plan = apply_planned_tail_if_needed(mut logs, mut session, clock_seconds())
                 log_lock_change(mut logs, before_lock, session.preload_lock, "advance_arm", session.playback_position)
                 log_arm_transition(mut logs, session, "advance_arm")
-                if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
+                if !send_snapshot(mut logs, session) {
+                    .ExitOk
+                } else if stopped_for_plan {
+                    send_disarm(mut logs, mut engine, mut pending, mut next_engine_id)
+                } else {
+                    .Continue
+                }
             },
             .None => malformed_payload(mut logs, line, "arm response payload"),
         }

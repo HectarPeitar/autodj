@@ -183,6 +183,8 @@ pub struct SessionSnapshot {
 pub struct SessionLiveEvent {
     pub position: f64,
     pub runout_seconds: f64,
+    #[serde(default)]
+    pub planned_remaining_seconds: Option<f64>,
     pub master_left: f64,
     pub master_right: f64,
 }

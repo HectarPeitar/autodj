@@ -154,6 +154,15 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .radius(2.0)
                 .fill(k.track)
                 .child(gain_fill),
+        )
+        .child(
+            el().key("master-gain-thumb")
+                .absolute((88.0 - 9.0) * gain as f32, 2.0)
+                .size(9.0, 14.0)
+                .radius(2.0)
+                .fill(k.accent_strong)
+                .border(1.0, k.accent)
+                .a11y_hidden(),
         );
     let master = row()
         .key("master-controls")
@@ -163,10 +172,12 @@ fn top_bar(k: &Kit, state: &State) -> El {
         .child(section(k, "Master"))
         .child(gain_slider)
         .child(
-            text(format!("{:.0}%", gain * 100.0))
-                .key("master-gain-value")
-                .font(k.numeric_small())
-                .color(k.text_soft),
+            row().w(34.0).justify_end().child(
+                text(format!("{:.0}%", gain * 100.0))
+                    .key("master-gain-value")
+                    .font(k.numeric_small())
+                    .color(k.text_soft),
+            ),
         )
         .child(vu_meter(k, state.live.as_ref()));
 
@@ -317,7 +328,7 @@ fn waveform_strip(
             .px(8.0)
             .py(6.0)
             .child(overlay)
-            .child(waveform_pending(k, format!("{key}-pending"), 40.0))
+            .child(waveform_pending(k, format!("{key}-pending"), 32.0))
     } else {
         col()
             .w_full()
@@ -482,6 +493,7 @@ fn deck_card(
         .h(104.0)
         .min_w(0.0)
         .px(10.0)
+        .py(9.0)
         .gap(12.0)
         .items_center()
         .radius(4.0)
@@ -553,7 +565,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .key("transport-planned")
         .items_center()
         .gap(8.0)
-        .child(section(k, "Planned length"))
+        .child(section(k, "Planned set length"))
         .child(
             row()
                 .key("planned-length")
@@ -582,8 +594,11 @@ fn transport_row(k: &Kit, state: &State) -> El {
                 .gap(7.0)
                 .child(section(k, "Queue ends in"))
                 .child(
-                    text(format_runout(
-                        state.live.as_ref().map(|live| live.runout_seconds),
+                    text(format_planned_remaining(
+                        state
+                            .live
+                            .as_ref()
+                            .and_then(|live| live.planned_remaining_seconds),
                     ))
                     .key("transport-runout-value")
                     .font(k.numeric())
@@ -596,6 +611,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
 
     let main = el()
         .w_full()
+        .min_h(36.0)
         .grid_columns(&[
             GridTrack::new(0.0, 1.0),
             GridTrack::auto(),
@@ -1458,7 +1474,7 @@ fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
     let mut confirm = button_placeholder(
         k,
         "planned-length-confirm",
-        "Set planned length",
+        "Set length",
         true,
         false,
         can_confirm,
@@ -1469,7 +1485,7 @@ fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
     let panel = col()
         .key("planned-length-dialog")
         .role("dialog")
-        .label("Custom planned length")
+        .label("Custom planned set length")
         .modal(true, |state: &mut State| {
             state.cancel_custom_planned_length_dialog()
         })
@@ -1481,7 +1497,7 @@ fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
         .fill(k.panel)
         .border(1.0, k.border)
         .child(
-            text("Custom planned length")
+            text("Custom planned set length")
                 .key("planned-length-dialog-title")
                 .font(TextStyle::new(14.0, 600.0))
                 .color(k.text),
@@ -1497,7 +1513,7 @@ fn planned_length_dialog_overlay(k: &Kit, state: &State) -> El {
             text_input(&state.planned_length_input, TextStyle::new(12.0, 400.0))
                 .key("planned-length-input")
                 .role("textbox")
-                .label("Planned length in minutes")
+                .label("Planned set length in minutes")
                 .single_line()
                 .h(30.0)
                 .w_full()
@@ -2892,17 +2908,25 @@ fn format_remaining(seconds: f64) -> String {
     format!("-{}", format_time(seconds))
 }
 
-fn format_runout(seconds: Option<f64>) -> String {
+fn format_clock(seconds: Option<f64>) -> String {
     let Some(seconds) = seconds.filter(|seconds| seconds.is_finite()) else {
-        return "~—".to_string();
+        return "—".to_string();
     };
     let total = seconds.max(0.0).round() as u64;
     format!(
-        "~{}:{:02}:{:02}",
+        "{}:{:02}:{:02}",
         total / 3600,
         (total / 60) % 60,
         total % 60
     )
+}
+
+fn format_runout(seconds: Option<f64>) -> String {
+    format!("~{}", format_clock(seconds))
+}
+
+fn format_planned_remaining(seconds: Option<f64>) -> String {
+    format_clock(seconds)
 }
 
 fn transport_label(state: TransportState) -> &'static str {
@@ -3382,6 +3406,10 @@ mod tests {
             .expect("master gain slider");
         assert!(!slider.disabled, "master gain slider should be enabled");
         assert_eq!(slider.label.as_deref(), Some("Master gain"));
+        let (thumb, _) = rt
+            .presented("master-gain-thumb")
+            .expect("master gain slider should show a thumb");
+        assert!(thumb[2] > 0.0 && thumb[3] > 0.0, "slider thumb hidden: {thumb:?}");
         let vu = elements
             .iter()
             .find(|element| element.key.as_deref() == Some("master-vu"))
@@ -3404,6 +3432,7 @@ mod tests {
         assert!(texts.contains("Ends in ~— · 1 track"), "texts: {texts}");
         assert!(texts.contains("Queue ends in"), "texts: {texts}");
         assert!(texts.contains("~—"), "texts: {texts}");
+        assert!(texts.contains("—"), "texts: {texts}");
         let current_time = rt
             .elements()
             .into_iter()
@@ -3421,6 +3450,7 @@ mod tests {
         let texts = all_text(&rt);
         assert!(texts.contains("Ends in ~0:04:47 · 1 track"), "texts: {texts}");
         assert!(texts.contains("~0:04:47"), "texts: {texts}");
+        assert!(texts.contains("1:29:48"), "texts: {texts}");
         let current_time = rt
             .elements()
             .into_iter()
@@ -4127,7 +4157,7 @@ mod tests {
                 .elements()
                 .into_iter()
                 .find(|element| element.key.as_deref() == Some("planned-length"))
-                .expect("planned length control");
+                .expect("planned set length control");
             let label = planned.label.unwrap_or_default();
             assert_eq!(label, "Planned set length");
             assert!(

@@ -44,7 +44,7 @@ One traversal of the **Pool** through the **Queue**. When the **Queue** runs out
 One continuous party run, with its own **Pool**, **Queue**, current **Track**, transitions and logs, driven by one **Brain**.
 
 **Planned set length**:
-An optional target duration for a **Session**. When set, the **Brain** finishes the cool-down and ends the **Session** at that point instead of starting a fresh **Pass**.
+An optional target duration for a **Session**. When set, the **Brain** chooses the natural end of a **Track** closest to that target instead of starting another **Pass**: it clears the remaining **Queue** entries, never cuts the playing **Track**, and ends the **Session** when that final **Track** finishes.
 
 **Queue end behaviour**:
 The **Session** rule for what happens when the **Queue** runs out without a **Planned set length**: **Repeat** replays the **Track**s already played in the **Session** in a fresh **Pass**; **Stop** ends the **Session**.

@@ -407,7 +407,7 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
             let now = clock_seconds()
             if now - last_live_emit >= 0.1 {
                 last_live_emit = now
-                if !send_live(mut logs, session) {
+                if !send_live(mut logs, session, now) {
                     shutdown_reason = "ui_live_write_failed"
                     exit_code = 0u8
                     running = false
@@ -781,6 +781,21 @@ fn begin_playback_flow(
     }
 }
 
+fn apply_planned_tail_if_needed(
+    mut logs: SessionLog,
+    mut session: Session,
+    now_seconds: f64,
+) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    if session.planned_tail_should_stop(now_seconds) {
+        let elapsed = session.elapsed_seconds(now_seconds)
+        session.apply_planned_tail_stop()
+        log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+        true
+    } else {
+        false
+    }
+}
+
 fn decide_playback_continuation(
     mut logs: SessionLog,
     mut session: Session,
@@ -793,7 +808,10 @@ fn decide_playback_continuation(
 ) -> ContinuationDecision needs { std.sys.Stdio, std.sys.Fs } {
     let start: Option<PlaybackStart> = .None
     let planned_stop = false
-    if session.current_track_id is .None {
+    if session.planned_tail_final {
+        planned_stop = true
+        log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+    } else if session.current_track_id is .None {
         if session.queue.len() > 0u64 {
             session.pass_number = prior_pass_number
             session.fresh_pass_active = prior_fresh_pass_active
@@ -1108,8 +1126,8 @@ fn send_library_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.s
     send_ui_event(mut logs, protocol.LIBRARY_SNAPSHOT_EVENT, value)
 }
 
-fn send_live(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
-    let value = match encode_params(Session.live_event(s)) {
+fn send_live(mut logs: SessionLog, s: Session, now_seconds: f64) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    let value = match encode_params(Session.live_event(s, now_seconds)) {
         .Some(value) => value,
         .None => {
             log("failed to encode the live Session event")

@@ -68,8 +68,10 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
     renaming or deleting a Crate never changes the Queue (including the Crate a
     Queue was seeded from).
 - **Queue end**:
-  - Planned set length set: finish the cool-down and stop at the planned end
-    (existing rule) regardless of Queue end behaviour.
+  - Planned set length set: choose the natural track end closest to the target
+    (from the ordered Queue and Repeat passes) regardless of Queue end
+    behaviour; drop upcoming Queue entries once the current track is the final
+    one and let it play out — no hard cut.
   - Otherwise when the Queue drains: **Repeat** (default) starts a fresh Pass
     over the tracks already played in this Session (auto-advancing to the first
     track) or **Stop** ends the Session. Setting persists across launches and
@@ -79,10 +81,15 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   durations, minus one overlap estimate per transition (current→first queued and
   between queued pairs). The current→next transition uses the armed plan's
   actual overlap when known; every other transition uses a default 15 s. Clamp
-  at zero. Shown in the Queue panel header (`Ends in ~1:23:45 · N tracks`) and
-  beside the transport when a planned length is set (`Queue ends in
-  ~1:23:45`), where the planned end sits too. Updated from `session_live`; in
-  Repeat mode it counts until the current pass's Queue drains.
+  at zero. Shown in the Queue panel header (`Ends in ~1:23:45 · N tracks`).
+  It is separate from the middle transport timer: when a planned set length is
+  set, the transport shows the planned-set countdown (`Queue ends in 0:29:59`)
+  instead, updated from `session_live`. In Repeat mode the Queue runout counts
+  until the current pass's Queue drains. When the planned set length is set,
+  the Brain compares the current track's natural end with the candidate next
+  track's end (using the actual MixPlan or the Engine Default fade) and stops
+  arming further tracks when the current end is closer to the target; the
+  final track plays out and the Session ends on `track_finished`.
 
 ### Manual crossover adjustment (v1)
 
@@ -119,7 +126,7 @@ section titles. Built from a small `Kit` derived from that palette on top of
 │ [art] Title — Artist      3:45   128 BPM   9A   [waveform pending]    │
 ├ transport row ────────────────────────────────────────────────────────┤
 │        [Pause/Resume]  [Start Automix / Stop]  [Next]                │
-│        Planned length: [Off ▾]        Queue ends in ~…               │
+│        Planned set length: [Off ▾]    Queue ends in ~…               │
 ├ bottom: three columns ────────────────────────────────────────────────┤
 │ Library rail         │ song list (+ search)        │ Queue            │
 │ All tracks (N)       │ Title Artist Length BPM Key │ [Order queue]    │
@@ -164,8 +171,8 @@ section titles. Built from a small `Kit` derived from that palette on top of
   fades out and returns the window to the stopped state ready for another
   Session. Start is disabled with the Brain's warning when gated. Planned set length dropdown
   (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) sits with the transport; when
-  a planned length is set the Queue runout timer sits beside it. Stop/Start
-  primary; Next available while playing.
+  a planned set length is set the planned-set countdown sits beside it.
+  Stop/Start primary; Next available while playing.
 - **Bottom left — Library rail**: `All tracks (N)`, import buttons (Add songs,
   Add folder), flat `Crates` list, `+ New crate`, session warnings/errors count
   and log folder link. Selecting All tracks or a Crate switches the middle list
@@ -266,7 +273,8 @@ internal to the Brain for tests).
   (id, name, track ids); sent at startup and after imports, analysis changes,
   re-analysis and crate edits.
 - `session_live` (~10 Hz while playing): playback position, Queue runout
-  seconds, master L/R levels.
+  seconds, planned-set remaining seconds when a planned set length is set, and
+  master L/R levels.
 - `get_track_waveform` / `get_track_art` responses with compact payloads.
 
 ### Brain ↔ Engine

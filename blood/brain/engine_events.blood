@@ -295,9 +295,31 @@ pub fn handle_transition_finished_event(
     match move decoded {
         .Some(finished) => {
             let before_lock = session.preload_lock
+            let incoming_position = match session.transition.clone() {
+                .Some(status) => {
+                    let span = status.mix_end - status.mix_point
+                    let overlap = if std.f64.is_finite(span) {
+                        std.num.max(span, 0.0)
+                    } else {
+                        0.0
+                    }
+                    let in_point = match session.last_arm_plan {
+                        .Some(plan) => {
+                            if std.f64.is_finite(plan.in_point) {
+                                std.num.max(plan.in_point, 0.0)
+                            } else {
+                                0.0
+                            }
+                        },
+                        .None => 0.0,
+                    }
+                    in_point + overlap
+                },
+                .None => 0.0,
+            }
             let changed = session.apply_transition_finished(finished)
             if changed {
-                let planned_stop = false
+                let _ = session.update_playback_position(incoming_position)
                 if session.next_track_id is .None {
                     match session.current_track_id {
                         .Some(current_id) => {
@@ -307,7 +329,7 @@ pub fn handle_transition_finished_event(
                                 log_ordering(mut logs, session, "fresh_pass")
                                 log_next_track(mut logs, session, "fresh_pass", .Some(elapsed))
                             } else {
-                                planned_stop = true
+                                session.apply_planned_tail_stop()
                                 log_next_track(mut logs, session, "planned_end", .Some(elapsed))
                             }
                         },
@@ -320,11 +342,7 @@ pub fn handle_transition_finished_event(
                 if !send_snapshot(mut logs, session) {
                     return .ExitOk
                 }
-                if planned_stop {
-                    request_stop_engine(mut logs, mut engine, mut pending, mut next_engine_id)
-                } else {
-                    arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id)
-                }
+                arm_next_pair(mut logs, mut engine, session, mut pending, mut next_engine_id)
             } else {
                 .Continue
             }

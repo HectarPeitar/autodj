@@ -3,6 +3,7 @@ namespace autodj.brain
 
 pub const PRELOAD_LOCK_SECONDS: f64 = 60.0
 pub const DEFAULT_OVERLAP_SECONDS: f64 = 15.0
+pub const ENGINE_DEFAULT_FADE_SECONDS: f64 = 2.0
 pub const NOT_ANALYSED_QUEUE_MESSAGE: str = "Songs need to be analysed before they can be added to the queue"
 
 @derive(std.Eq)
@@ -30,6 +31,7 @@ pub struct Session {
     pub started_at_seconds: Option<f64>,
     pub pass_number: u64,
     pub fresh_pass_active: bool,
+    pub planned_tail_final: bool,
     pub preload_lock: protocol.PreloadLock,
     pub transition: Option<protocol.TransitionStatus>,
     pub pending_plan: Option<protocol.MixPlan>,
@@ -122,6 +124,7 @@ pub fn Session.new() -> Session {
         started_at_seconds: .None,
         pass_number: 0u64,
         fresh_pass_active: false,
+        planned_tail_final: false,
         preload_lock: protocol.PreloadLock { active: false, track_id: .None },
         transition: .None,
         pending_plan: .None,
@@ -501,7 +504,7 @@ fn Session.clear_pair_state(mut s: Session) -> () {
     s.last_arm_plan = .None
 }
 
-fn Session.remove_track(mut s: Session, track_id: u64) -> () {
+fn Session.remove_from_pool(mut s: Session, track_id: u64) -> () {
     let kept_pool = std.Vec.new<u64>()
     for id in move std.mem.take(mut s.pool) {
         if id != track_id {
@@ -509,6 +512,10 @@ fn Session.remove_track(mut s: Session, track_id: u64) -> () {
         }
     }
     s.pool = kept_pool
+}
+
+fn Session.remove_track(mut s: Session, track_id: u64) -> () {
+    s.remove_from_pool(track_id)
 
     let kept_features = std.Vec.new<protocol.TrackFeatures>()
     for features in move std.mem.take(mut s.track_features) {
@@ -857,6 +864,9 @@ pub fn Session.remove_queue_entry(
     if removed is .None {
         fail QueueEditRejected { code: "invalid_request", message: "queue position out of range" }
     }
+    if s.is_stopped() {
+        s.remove_from_pool(track_id)
+    }
     s.pins = pins_after_removal(std.mem.take(mut s.pins), position)
     s.mark_queue_edited()
     s.head_preserved = false
@@ -955,6 +965,7 @@ pub fn Session.set_planned_length(
         .None => (),
     }
     s.planned_length_seconds = planned_length_seconds
+    s.planned_tail_final = false
     s.mark_queue_edited()
     if !s.is_stopped() {
         s.apply_suffix_order()
@@ -1047,10 +1058,143 @@ pub fn Session.queue_runout_seconds(s: Session) -> f64 {
     }
 }
 
-pub fn Session.live_event(s: Session) -> protocol.SessionLiveEvent {
+pub fn Session.planned_remaining_seconds(s: Session, now_seconds: f64) -> Option<f64> {
+    match s.planned_length_seconds {
+        .Some(planned) => {
+            if std.f64.is_finite(planned) {
+                let remaining = planned - s.elapsed_seconds(now_seconds)
+                if remaining > 0.0 {
+                    .Some(std.num.min(remaining, planned))
+                } else {
+                    .Some(0.0)
+                }
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn Session.next_mix_window(s: Session, current_id: u64, next_id: u64) -> (f64, f64) {
+    let default_point = std.num.max(s.track_duration(current_id) - ENGINE_DEFAULT_FADE_SECONDS, 0.0)
+    match s.pending_plan {
+        .Some(plan) => {
+            if std.f64.is_finite(plan.start) && std.f64.is_finite(plan.in_point) {
+                (std.num.max(plan.start, 0.0), std.num.max(plan.in_point, 0.0))
+            } else {
+                (default_point, 0.0)
+            }
+        },
+        .None => match s.transition.clone() {
+            .Some(status) => {
+                if status.to_track_id == next_id && std.f64.is_finite(status.mix_point) {
+                    let in_point = match s.last_arm_plan {
+                        .Some(plan) => {
+                            if std.f64.is_finite(plan.in_point) {
+                                std.num.max(plan.in_point, 0.0)
+                            } else {
+                                0.0
+                            }
+                        },
+                        .None => 0.0,
+                    }
+                    (std.num.max(status.mix_point, 0.0), in_point)
+                } else {
+                    (default_point, 0.0)
+                }
+            },
+            .None => (default_point, 0.0),
+        },
+    }
+}
+
+pub fn Session.next_track_end_seconds(s: Session, now_seconds: f64) -> Option<f64> {
+    let current_id = match s.current_track_id {
+        .Some(id) => id,
+        .None => return .None,
+    }
+    let next_id = match s.next_track_id {
+        .Some(id) => id,
+        .None => return .None,
+    }
+    let elapsed = s.elapsed_seconds(now_seconds)
+    let window = s.next_mix_window(current_id, next_id)
+    let position = if std.f64.is_finite(s.playback_position) {
+        std.num.max(s.playback_position, 0.0)
+    } else {
+        0.0
+    }
+    let wait = std.num.max(window.0 - position, 0.0)
+    let next_remaining = std.num.max(s.track_duration(next_id) - window.1, 0.0)
+    .Some(elapsed + wait + next_remaining)
+}
+
+pub fn Session.has_armed_transition(s: Session) -> bool {
+    match s.transition.clone() {
+        .Some(status) => status.state == protocol.TransitionState.Armed,
+        .None => false,
+    }
+}
+
+/// Whether the current track is the closest natural end to the planned set
+/// length, so the next candidate should not be armed and the current track
+/// should play out instead.
+pub fn Session.planned_tail_should_stop(s: Session, now_seconds: f64) -> bool {
+    if s.transition is .Some(_) && !s.has_armed_transition() {
+        return false
+    }
+    let target = match s.planned_length_seconds {
+        .Some(value) => {
+            if std.f64.is_finite(value) {
+                value
+            } else {
+                return false
+            }
+        },
+        .None => return false,
+    }
+    let current_id = match s.current_track_id {
+        .Some(id) => id,
+        .None => return false,
+    }
+    let next_end = match s.next_track_end_seconds(now_seconds) {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let elapsed = s.elapsed_seconds(now_seconds)
+    if elapsed >= target {
+        return true
+    }
+    let position = if std.f64.is_finite(s.playback_position) {
+        std.num.max(s.playback_position, 0.0)
+    } else {
+        0.0
+    }
+    let current_remaining = std.num.max(s.track_duration(current_id) - position, 0.0)
+    let stop_end = elapsed + current_remaining
+    let stop_error = std.f64.abs(stop_end - target)
+    let next_error = std.f64.abs(next_end - target)
+    stop_error <= next_error
+}
+
+/// Makes the current track the final track: drops upcoming Queue entries and
+/// clears the next pair so the track plays out without a hard cut.
+pub fn Session.apply_planned_tail_stop(mut s: Session) -> () {
+    s.queue = []
+    s.pins = []
+    s.next_track_id = .None
+    s.queue_ordered = false
+    s.head_preserved = false
+    s.clear_pair_state()
+    s.planned_tail_final = true
+}
+
+pub fn Session.live_event(s: Session, now_seconds: f64) -> protocol.SessionLiveEvent {
     protocol.SessionLiveEvent {
         position: s.playback_position,
         runout_seconds: s.queue_runout_seconds(),
+        planned_remaining_seconds: s.planned_remaining_seconds(now_seconds),
         master_left: s.master_left,
         master_right: s.master_right,
     }
@@ -1212,9 +1356,8 @@ pub fn Session.begin_start(mut s: Session) -> StartPlan fails { StartRejected } 
     s.clear_warning_code("not_ordered")
     s.clear_warning_code("already_playing")
     s.clear_warning_code("transition_fallback")
-    for track_id in s.queue.clone() {
-        s.ensure_pooled(track_id)
-    }
+    s.pool = s.queue.clone()
+    s.planned_tail_final = false
     s.played_tracks = []
     s.last_audio_error = .None
     let from_track_id = s.queue[0u64]
@@ -1322,6 +1465,7 @@ pub fn Session.apply_arm_response(mut s: Session, response: protocol.ArmResponse
     }
     s.transition = .Some(move decision.status)
     s.next_track_id = .Some(to_track_id)
+    s.planned_tail_final = false
     s.pending_plan = .None
     s.pending_fallback_reason = .None
     s.pending_fallback_message = .None
@@ -1464,6 +1608,7 @@ pub fn Session.apply_stop(mut s: Session) -> () {
     s.head_preserved = false
     s.started_at_seconds = .None
     s.last_audio_error = .None
+    s.planned_tail_final = false
 }
 
 pub fn Session.clear_start_pending(mut s: Session) -> () {
