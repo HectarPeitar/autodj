@@ -1,7 +1,7 @@
 //! UI-owned state: the latest Session and Library snapshots, the Brain link,
 //! local search/sort controls and failure status.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -176,8 +176,9 @@ pub struct State {
     pub(crate) retry_start_after_snapshot: bool,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
-    pub(crate) waveforms: HashMap<usize, WaveformSummary>,
-    pub(crate) pending_waveforms: HashMap<RequestId, usize>,
+    pub(crate) waveforms: BTreeMap<usize, Option<WaveformSummary>>,
+    pub(crate) pending_waveforms: BTreeMap<RequestId, usize>,
+    cancelled_lazy: BTreeSet<RequestId>,
     pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
@@ -221,8 +222,9 @@ impl Default for State {
             retry_start_after_snapshot: false,
             action_error: None,
             response_errors: BTreeMap::new(),
-            waveforms: HashMap::new(),
-            pending_waveforms: HashMap::new(),
+            waveforms: BTreeMap::new(),
+            pending_waveforms: BTreeMap::new(),
+            cancelled_lazy: BTreeSet::new(),
             next_request_id: 1,
             link: None,
             fixture: false,
@@ -1100,11 +1102,12 @@ impl State {
         });
     }
 
+    pub(crate) fn waveform(&self, track_id: usize) -> Option<&WaveformSummary> {
+        self.waveforms.get(&track_id).and_then(Option::as_ref)
+    }
+
     pub fn request_reanalyse(&mut self, track_id: usize) {
-        self.invalidate_art(track_id);
-        self.waveforms.remove(&track_id);
-        self.pending_waveforms
-            .retain(|_, pending| *pending != track_id);
+        self.invalidate_lazy(track_id);
         let params = serde_json::to_value(ReanalyseTracksRequest {
             track_ids: vec![track_id],
         })
@@ -1112,12 +1115,22 @@ impl State {
         self.send_intent(REANALYSE_TRACKS_METHOD, params);
     }
 
-    fn invalidate_art(&mut self, track_id: usize) {
+    fn invalidate_lazy(&mut self, track_id: usize) {
         self.art.remove(&track_id);
-        self.pending_art.retain(|_, pending| *pending != track_id);
+        cancel_pending_lazy(&mut self.pending_art, track_id, &mut self.cancelled_lazy);
+        self.waveforms.remove(&track_id);
+        cancel_pending_lazy(
+            &mut self.pending_waveforms,
+            track_id,
+            &mut self.cancelled_lazy,
+        );
     }
 
-    fn deck_art_track_ids(&self) -> Vec<usize> {
+    fn deck_media_track_ids<T>(
+        &self,
+        cache: &BTreeMap<usize, T>,
+        pending: &BTreeMap<RequestId, usize>,
+    ) -> Vec<usize> {
         let mut track_ids = Vec::new();
         for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
             .into_iter()
@@ -1125,17 +1138,22 @@ impl State {
         {
             if track_ids.contains(&track_id)
                 || !self.track_is_analysed(track_id)
-                || self.art.contains_key(&track_id)
-                || self
-                    .pending_art
-                    .values()
-                    .any(|pending| *pending == track_id)
+                || cache.contains_key(&track_id)
+                || pending.values().any(|pending| *pending == track_id)
             {
                 continue;
             }
             track_ids.push(track_id);
         }
         track_ids
+    }
+
+    fn deck_art_track_ids(&self) -> Vec<usize> {
+        self.deck_media_track_ids(&self.art, &self.pending_art)
+    }
+
+    fn deck_waveform_track_ids(&self) -> Vec<usize> {
+        self.deck_media_track_ids(&self.waveforms, &self.pending_waveforms)
     }
 
     /// Lazily requests cover art for the current and next decks when it is not cached or in flight.
@@ -1202,6 +1220,7 @@ impl State {
                 }
                 self.link = Some(link);
                 self.request_deck_art();
+                self.request_current_waveforms();
                 false
             }
             Err(message) => {
@@ -1221,15 +1240,7 @@ impl State {
         if self.fixture || self.link.is_none() {
             return;
         }
-        for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
-            .into_iter()
-            .flatten()
-        {
-            if self.waveforms.contains_key(&track_id)
-                || self.pending_waveforms.values().any(|pending| *pending == track_id)
-            {
-                continue;
-            }
+        for track_id in self.deck_waveform_track_ids() {
             let params = serde_json::to_value(TrackWaveformRequest { track_id })
                 .expect("get_track_waveform params serialize");
             if let Some(request_id) =
@@ -1305,7 +1316,7 @@ impl State {
                 }
                 for track in &library.tracks {
                     if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
-                        self.invalidate_art(track.track_id);
+                        self.invalidate_lazy(track.track_id);
                     }
                 }
                 self.library = library;
@@ -1314,9 +1325,13 @@ impl State {
                     self.connection = ConnectionState::Connected;
                 }
                 self.request_deck_art();
+                self.request_current_waveforms();
                 true
             }
             BrainEvent::Response { id, result } => {
+                if self.cancelled_lazy.remove(&id) {
+                    return false;
+                }
                 if let Some(track_id) = self.pending_art.remove(&id) {
                     let pixels = match &result {
                         Ok(value) =>
@@ -1331,21 +1346,16 @@ impl State {
                     return true;
                 }
                 if let Some(track_id) = self.pending_waveforms.remove(&id) {
-                    let cached = match &result {
+                    let summary = match &result {
                         Ok(value) =>
                             serde_json::from_value::<TrackWaveformResponse>(value.clone())
                                 .ok()
                                 .filter(|response| response.track_id == track_id)
-                                .map(|response| {
-                                    (track_id, WaveformSummary::from_response(&response))
-                                }),
+                                .map(|response| WaveformSummary::from_response(&response)),
                         Err(_) => None,
                     };
-                    if let Some((track_id, summary)) = cached {
-                        self.waveforms.insert(track_id, summary);
-                        return true;
-                    }
-                    return false;
+                    self.waveforms.insert(track_id, summary);
+                    return true;
                 }
                 if self.start_seed.is_some_and(|seed| seed.request == id) {
                     if result.is_ok() {
@@ -1460,6 +1470,21 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.ordering_dialog = None;
     state.send_start();
     true
+}
+
+fn cancel_pending_lazy(
+    pending: &mut BTreeMap<RequestId, usize>,
+    track_id: usize,
+    cancelled: &mut BTreeSet<RequestId>,
+) {
+    pending.retain(|request, pending_track| {
+        if *pending_track == track_id {
+            cancelled.insert(*request);
+            false
+        } else {
+            true
+        }
+    });
 }
 
 fn snapshot_session_active(snapshot: &SessionSnapshot) -> bool {
@@ -1871,35 +1896,107 @@ mod tests {
         assert!(state.art[&1_000_003].is_none());
     }
 
-    #[test]
-    fn reanalyse_and_unanalysed_library_status_invalidate_cached_art() {
-        let mut state = State::default();
-        state.art.insert(1_000_000, None);
-        state.pending_art.insert(11, 1_000_000);
-        state.request_reanalyse(1_000_000);
-        assert!(!state.art.contains_key(&1_000_000));
-        assert!(state.pending_art.is_empty());
+    fn cached_waveform() -> Option<WaveformSummary> {
+        Some(WaveformSummary::from_slices(&[[200, 190, 80, 64]]))
+    }
 
-        let mut library = LibrarySnapshot::default();
-        library.tracks.push(LibraryTrack {
-            track_id: 1_000_001,
-            title: "Analysing".into(),
+    fn library_track(track_id: usize, title: &str, analysis_status: AnalysisStatus) -> LibraryTrack {
+        LibraryTrack {
+            track_id,
+            title: title.into(),
             artist: None,
             album: None,
             duration: 0.0,
             bpm: 0.0,
             key: String::new(),
             energy_rating: None,
-            analysis_status: AnalysisStatus::Analysing { progress: 0.5 },
-        });
+            analysis_status,
+        }
+    }
+
+    #[test]
+    fn reanalyse_and_unanalysed_library_status_invalidate_cached_art_and_waveforms() {
+        let mut state = State::default();
+        state.art.insert(1_000_000, None);
+        state.pending_art.insert(11, 1_000_000);
+        state.waveforms.insert(1_000_000, cached_waveform());
+        state.pending_waveforms.insert(12, 1_000_000);
+        state.request_reanalyse(1_000_000);
+        assert!(!state.art.contains_key(&1_000_000));
+        assert!(state.pending_art.is_empty());
+        assert!(!state.waveforms.contains_key(&1_000_000));
+        assert!(state.pending_waveforms.is_empty());
+
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1_000_001,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
         state.art.insert(1_000_001, None);
+        state.waveforms.insert(1_000_001, cached_waveform());
+        state.pending_waveforms.insert(13, 1_000_001);
         state.apply_event(BrainEvent::LibrarySnapshot(library.clone()));
         assert!(!state.art.contains_key(&1_000_001));
+        assert!(!state.waveforms.contains_key(&1_000_001));
+        assert!(state.pending_waveforms.is_empty());
 
         state.art.insert(1_000_001, None);
+        state.waveforms.insert(1_000_001, cached_waveform());
         library.tracks[0].analysis_status = AnalysisStatus::Analysed;
         state.apply_event(BrainEvent::LibrarySnapshot(library));
         assert!(state.art.contains_key(&1_000_001));
+        assert!(state.waveforms.contains_key(&1_000_001));
+    }
+
+    #[test]
+    fn cancelled_lazy_requests_ignore_late_success_and_error_replies() {
+        let mut state = State::default();
+        state.pending_art.insert(21, 1_000_000);
+        state.pending_waveforms.insert(22, 1_000_000);
+        state.request_reanalyse(1_000_000);
+        assert!(!state.apply_event(response_error(21, "not_analysed", "missing features")));
+        let payload = serde_json::to_value(TrackWaveformResponse {
+            track_id: 1_000_000,
+            slices: vec![[200, 190, 80, 64]],
+        })
+        .expect("encode waveform response");
+        assert!(!state.apply_event(BrainEvent::Response {
+            id: 22,
+            result: Ok(payload),
+        }));
+        assert!(state.art.is_empty());
+        assert!(state.waveforms.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
+
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1_000_001,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        state.pending_art.insert(23, 1_000_001);
+        state.pending_waveforms.insert(24, 1_000_001);
+        state.apply_event(BrainEvent::LibrarySnapshot(library));
+        let payload = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_001,
+            art: None,
+        })
+        .expect("encode art response");
+        assert!(!state.apply_event(BrainEvent::Response {
+            id: 23,
+            result: Ok(payload),
+        }));
+        assert!(!state.apply_event(response_error(
+            24,
+            "waveform_unavailable",
+            "waveform summary for track 1000001 is unavailable",
+        )));
+        assert!(state.art.is_empty());
+        assert!(state.waveforms.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
     }
 
     #[test]
@@ -1908,28 +2005,12 @@ mod tests {
         state.snapshot.current_track_id = Some(1);
         state.snapshot.next_track_id = Some(2);
         let mut library = LibrarySnapshot::default();
-        library.tracks.push(LibraryTrack {
-            track_id: 1,
-            title: "Analysing".into(),
-            artist: None,
-            album: None,
-            duration: 0.0,
-            bpm: 0.0,
-            key: String::new(),
-            energy_rating: None,
-            analysis_status: AnalysisStatus::Analysing { progress: 0.5 },
-        });
-        library.tracks.push(LibraryTrack {
-            track_id: 2,
-            title: "Analysed".into(),
-            artist: None,
-            album: None,
-            duration: 0.0,
-            bpm: 0.0,
-            key: String::new(),
-            energy_rating: None,
-            analysis_status: AnalysisStatus::Analysed,
-        });
+        library.tracks.push(library_track(
+            1,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        library.tracks.push(library_track(2, "Analysed", AnalysisStatus::Analysed));
         state.library = library.clone();
         assert_eq!(state.deck_art_track_ids(), vec![2]);
 
@@ -1946,6 +2027,35 @@ mod tests {
     }
 
     #[test]
+    fn deck_waveform_requests_skip_unanalysed_cached_failed_and_pending_tracks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        library.tracks.push(library_track(2, "Analysed", AnalysisStatus::Analysed));
+        state.library = library.clone();
+        assert_eq!(state.deck_waveform_track_ids(), vec![2]);
+
+        state.waveforms.insert(2, cached_waveform());
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.waveforms.insert(2, None);
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.waveforms.clear();
+        state.pending_waveforms.insert(10, 2);
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.pending_waveforms.clear();
+
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.library = library;
+        assert_eq!(state.deck_waveform_track_ids(), vec![1, 2]);
+    }
+
+    #[test]
     fn waveform_responses_cache_by_track_and_lazy_failures_stay_quiet() {
         let mut state = State::default();
         state.pending_waveforms.insert(7, 10);
@@ -1959,18 +2069,27 @@ mod tests {
             result: Ok(payload),
         }));
         assert!(!state.pending_waveforms.contains_key(&7));
-        let cached = state.waveforms.get(&10).expect("cached waveform");
+        let cached = state
+            .waveform(10)
+            .expect("cached waveform");
         assert_eq!(cached.bands.len(), 2);
         assert!(state.response_errors.is_empty());
 
         state.pending_waveforms.insert(8, 11);
-        assert!(!state.apply_event(response_error(
+        assert!(state.apply_event(response_error(
             8,
             "not_analysed",
             "track 11 has not been analysed",
         )));
         assert!(!state.pending_waveforms.contains_key(&8));
-        assert!(!state.waveforms.contains_key(&11));
+        assert!(matches!(state.waveforms.get(&11), Some(None)));
+        state.pending_waveforms.insert(9, 12);
+        assert!(state.apply_event(response_error(
+            9,
+            "waveform_unavailable",
+            "waveform summary for track 12 is unavailable",
+        )));
+        assert!(matches!(state.waveforms.get(&12), Some(None)));
         assert!(
             state.response_errors.is_empty(),
             "lazy waveform failures must not surface as response errors"
@@ -1979,16 +2098,14 @@ mod tests {
             state
                 .notices
                 .iter()
-                .all(|notice| !matches!(notice.key, NoticeKey::Request(8)))
+                .all(|notice| !matches!(notice.key, NoticeKey::Request(8) | NoticeKey::Request(9)))
         );
     }
 
     #[test]
     fn reanalysis_request_drops_cached_and_pending_waveforms() {
         let mut state = State::default();
-        state
-            .waveforms
-            .insert(10, WaveformSummary::from_slices(&[[200, 190, 80, 64]]));
+        state.waveforms.insert(10, cached_waveform());
         state.pending_waveforms.insert(3, 10);
         state.request_reanalyse(10);
         assert!(!state.waveforms.contains_key(&10));

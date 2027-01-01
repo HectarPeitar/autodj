@@ -741,33 +741,31 @@ pub fn handle_get_track_art_intent(
     params: std.json.Value,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     match decode_ui_params<protocol.TrackArtRequest>(params) {
-        .Some(request) => {
-            match encode_params(protocol.TrackArtRequest { track_id: request.track_id }) {
-                .Some(engine_params) => {
-                    let engine_id = next_engine_id
-                    next_engine_id += 1u64
-                    let engine_request = protocol.Message.Request {
-                        id: engine_id,
-                        method: protocol.TRACK_ART_METHOD,
-                        params: engine_params,
-                    }
-                    if send_engine(mut logs, mut engine, engine_request) {
-                        pending.push(PendingRequest {
-                            engine_id: engine_id,
-                            ui_id: .Some(id),
-                            kind: .TrackArt,
-                            total_paths: 0u64,
-                        })
-                        .Continue
-                    } else {
-                        .ExitOk
-                    }
-                },
-                .None => {
-                    log("failed to encode track_art request params")
-                    .ExitError
-                },
-            }
+        .Some(request) => match encode_params(request) {
+            .Some(engine_params) => {
+                let engine_id = next_engine_id
+                next_engine_id += 1u64
+                let engine_request = protocol.Message.Request {
+                    id: engine_id,
+                    method: protocol.TRACK_ART_METHOD,
+                    params: engine_params,
+                }
+                if send_engine(mut logs, mut engine, engine_request) {
+                    pending.push(PendingRequest {
+                        engine_id: engine_id,
+                        ui_id: .Some(id),
+                        kind: .TrackArt,
+                        total_paths: 0u64,
+                    })
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            },
+            .None => {
+                log("failed to encode track_art request params")
+                .ExitError
+            },
         },
         .None => {
             if reply_error(mut logs, id, "invalid_request", "invalid get_track_art params") {

@@ -307,21 +307,46 @@ struct CrossoverPreview<'a> {
     geometry: CrossoverGeometry,
 }
 
+fn transition_matches_pair(
+    transition: &TransitionStatus,
+    outgoing_id: Option<usize>,
+    incoming_id: Option<usize>,
+) -> bool {
+    let (Some(outgoing_id), Some(incoming_id)) = (outgoing_id, incoming_id) else {
+        return false;
+    };
+    transition.to_track_id == incoming_id
+        && transition
+            .from_track_id
+            .is_none_or(|from| from == outgoing_id)
+}
+
+fn transition_for_pair(snapshot: &SessionSnapshot) -> Option<&TransitionStatus> {
+    let transition = snapshot.transition.as_ref()?;
+    transition_matches_pair(
+        transition,
+        snapshot.current_track_id,
+        snapshot.next_track_id,
+    )
+    .then_some(transition)
+}
+
+fn transition_marker_colors(k: Kit, fade: bool) -> (Color, Color) {
+    if fade {
+        (k.amber, k.amber)
+    } else {
+        (k.accent_strong, k.teal)
+    }
+}
+
 fn crossover_preview_context(state: &State) -> Option<CrossoverPreview<'_>> {
     let snapshot = &state.snapshot;
     if snapshot.playback_state != TransportState::Playing {
         return None;
     }
-    let transition = snapshot.transition.as_ref()?;
+    let transition = transition_for_pair(snapshot)?;
     let outgoing_id = snapshot.current_track_id?;
     let incoming_id = snapshot.next_track_id?;
-    if transition.to_track_id != incoming_id
-        || transition
-            .from_track_id
-            .is_some_and(|from| from != outgoing_id)
-    {
-        return None;
-    }
     let outgoing = find_track(snapshot, outgoing_id)?;
     let incoming = find_track(snapshot, incoming_id)?;
     let geometry = CrossoverGeometry::from_transition(
@@ -348,8 +373,8 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
     let geometry = preview.geometry;
     let outgoing_phrases = Arc::new(phrases_from_features(&preview.outgoing.phrases));
     let incoming_phrases = Arc::new(phrases_from_features(&preview.incoming.phrases));
-    let outgoing_summary = state.waveforms.get(&preview.outgoing_id);
-    let incoming_summary = state.waveforms.get(&preview.incoming_id);
+    let outgoing_summary = state.waveform(preview.outgoing_id);
+    let incoming_summary = state.waveform(preview.incoming_id);
     let version = crossover_version(
         outgoing_summary,
         &outgoing_phrases,
@@ -433,8 +458,7 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
             .a11y_hidden(),
     );
 
-    let first_marker = if fade { k.amber } else { k.accent_strong };
-    let second_marker = if fade { k.amber } else { k.teal };
+    let (first_marker, second_marker) = transition_marker_colors(k, fade);
     for (key, u, top, height, color) in [
         (
             "waveform-outgoing-mix-point",
@@ -610,7 +634,7 @@ fn crossover_chip_text(
 }
 
 fn crossover_chip(k: Kit, label: String, fade: bool) -> El {
-    let color = if fade { k.amber } else { k.accent_strong };
+    let (color, _) = transition_marker_colors(k, fade);
     let border = if fade {
         k.amber.alpha(0.42)
     } else {
@@ -674,7 +698,7 @@ fn waveform_strip(
         .child(text(right_text).font(k.numeric_small()).color(k.text_soft));
 
     let body = if let Some(features) = track {
-        let wave = match track_id.and_then(|id| state.waveforms.get(&id)) {
+        let wave = match track_id.and_then(|id| state.waveform(id)) {
             Some(summary) => waveform_panel(
                 k,
                 key,
@@ -683,7 +707,7 @@ fn waveform_strip(
                 summary,
                 features,
                 is_current,
-                snapshot.transition.as_ref(),
+                snapshot,
                 state.live.as_ref(),
             ),
             None => waveform_pending(k, format!("{key}-pending"), 32.0),
@@ -727,17 +751,12 @@ struct WaveMarker {
     color: Color,
 }
 
-fn wave_markers(
-    k: Kit,
-    is_current: bool,
-    transition: Option<&TransitionStatus>,
-) -> Vec<WaveMarker> {
-    let Some(transition) = transition else {
+fn wave_markers(k: Kit, is_current: bool, snapshot: &SessionSnapshot) -> Vec<WaveMarker> {
+    let Some(transition) = transition_for_pair(snapshot) else {
         return Vec::new();
     };
     let fade = transition.mode == ArmMode::DefaultFade;
-    let first = if fade { k.amber } else { k.accent_strong };
-    let second = if fade { k.amber } else { k.teal };
+    let (first, second) = transition_marker_colors(k, fade);
     if is_current {
         vec![
             WaveMarker {
@@ -767,12 +786,8 @@ fn wave_markers(
     }
 }
 
-fn wave_window(
-    k: Kit,
-    is_current: bool,
-    transition: Option<&TransitionStatus>,
-) -> Option<(f64, f64, Color)> {
-    let transition = transition?;
+fn wave_window(k: Kit, is_current: bool, snapshot: &SessionSnapshot) -> Option<(f64, f64, Color)> {
+    let transition = transition_for_pair(snapshot)?;
     if transition.mode != ArmMode::DefaultFade {
         return None;
     }
@@ -797,11 +812,11 @@ fn wave_overlays(
     key_prefix: &str,
     duration: f64,
     is_current: bool,
-    transition: Option<&TransitionStatus>,
+    snapshot: &SessionSnapshot,
     playhead_seconds: Option<f64>,
 ) -> Vec<El> {
     let mut overlays = Vec::new();
-    if let Some((from, to, color)) = wave_window(k, is_current, transition)
+    if let Some((from, to, color)) = wave_window(k, is_current, snapshot)
         && let (Some(start), Some(end)) = (
             timeline_fraction(from, duration),
             timeline_fraction(to, duration),
@@ -817,7 +832,7 @@ fn wave_overlays(
                 .a11y_hidden(),
         );
     }
-    for marker in wave_markers(k, is_current, transition) {
+    for marker in wave_markers(k, is_current, snapshot) {
         if let Some(frac) = timeline_fraction(marker.seconds, duration) {
             overlays.push(
                 el().key(format!("{key_prefix}-{}", marker.suffix))
@@ -877,7 +892,7 @@ fn waveform_panel(
     summary: &WaveformSummary,
     features: &TrackFeatures,
     is_current: bool,
-    transition: Option<&TransitionStatus>,
+    snapshot: &SessionSnapshot,
     live: Option<&SessionLiveEvent>,
 ) -> El {
     let duration = features.duration;
@@ -900,7 +915,7 @@ fn waveform_panel(
     } else {
         None
     };
-    for overlay in wave_overlays(k, key_prefix, duration, is_current, transition, playhead) {
+    for overlay in wave_overlays(k, key_prefix, duration, is_current, snapshot, playhead) {
         panel = panel.child(overlay);
     }
     panel
@@ -930,7 +945,7 @@ fn deck_cards(k: &Kit, state: &State) -> El {
                 .and_then(|art| art.as_ref()),
             snapshot
                 .current_track_id
-                .and_then(|id| state.waveforms.get(&id)),
+                .and_then(|id| state.waveform(id)),
         ))
         .child(deck_card(
             &k,
@@ -944,7 +959,7 @@ fn deck_cards(k: &Kit, state: &State) -> El {
                 .next_track_id
                 .and_then(|id| state.art.get(&id))
                 .and_then(|art| art.as_ref()),
-            snapshot.next_track_id.and_then(|id| state.waveforms.get(&id)),
+            snapshot.next_track_id.and_then(|id| state.waveform(id)),
         ))
 }
 
@@ -994,9 +1009,7 @@ fn deck_card(
             }
             _ => format_time(features.duration),
         },
-        Some(features) => match snapshot
-            .transition
-            .as_ref()
+        Some(features) => match transition_for_pair(snapshot)
             .filter(|transition| transition.in_point.is_finite())
         {
             Some(transition) => format_remaining(features.duration - transition.in_point),
@@ -1057,7 +1070,7 @@ fn deck_card(
                 summary,
                 features,
                 is_current,
-                snapshot.transition.as_ref(),
+                snapshot,
                 live,
             ),
             None => waveform_pending(k, format!("{key}-pending"), 34.0),
@@ -4076,6 +4089,41 @@ mod tests {
             (mini - expected).abs() < 0.03,
             "mini playhead at {mini}, expected {expected}"
         );
+    }
+
+    #[test]
+    fn stale_transition_does_not_mark_or_map_the_wrong_pair() {
+        for (from, to) in [(Some(999_999), 1_000_001), (Some(1_000_000), 999_999)] {
+            let mut state = scene_state("overview");
+            state.snapshot.transition = Some(TransitionStatus {
+                from_track_id: from,
+                to_track_id: to,
+                mode: ArmMode::PhrasePlan,
+                state: TransitionState::Armed,
+                mix_point: 20.0,
+                mix_end: 28.0,
+                in_point: 8.0,
+                in_end: 16.0,
+                progress: 0.0,
+                fallback_reason: None,
+                warning: None,
+            });
+            let rt = render(state);
+            assert!(!has_key(&rt, "waveform-crossover"));
+            for key in [
+                "waveform-current-mix-point",
+                "waveform-current-mix-end",
+                "waveform-next-mix-in",
+                "waveform-next-overlap-end",
+                "deck-current-mix-point",
+                "deck-current-mix-end",
+                "deck-next-mix-in",
+                "deck-next-overlap-end",
+            ] {
+                assert!(!has_key(&rt, key), "stale transition marked {key}");
+            }
+            assert_eq!(deck_time(&rt, "deck-next-time"), "3:00");
+        }
     }
 
     #[test]

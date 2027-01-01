@@ -5683,6 +5683,12 @@ done"#,
         entry["data"]["method"] == "get_track_art"
             && entry["data"]["params"]["track_id"] == 100
     }));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "not_analysed"
+            && entry["data"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("404"))
+    }));
     let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
     assert!(events_named(&engine_logs, "engine_request").iter().any(|entry| {
         entry["data"]["method"] == "track_art" && entry["data"]["params"]["track_id"] == 100
@@ -5730,7 +5736,12 @@ while read line; do
 done"#,
     );
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
-    handshake_and_snapshot(&mut brain);
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
     let mut snapshots = Vec::new();
     let mut libraries = Vec::new();
     let initial_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
@@ -5804,4 +5815,11 @@ done"#,
             && stderr.contains("\"track_id\":101"),
         "Brain should forward lazy waveform reads to the Engine: {stderr}"
     );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "waveform_unavailable"
+            && entry["data"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("101"))
+    }));
 }

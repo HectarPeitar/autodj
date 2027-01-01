@@ -47,6 +47,17 @@ fn write_file(path: &Path, bytes: &[u8]) {
     fs::write(path, bytes).expect("write test image");
 }
 
+fn stored_art_len(root: &Path, track_id: usize) -> Option<usize> {
+    let db = rusqlite::Connection::open(root.join("library.sqlite")).expect("open library");
+    db.query_row(
+        "SELECT length(rgba) FROM autodj_track_art WHERE track_id = ?1",
+        [track_id as i64],
+        |row| row.get::<_, i64>(0),
+    )
+    .ok()
+    .map(|len| len as usize)
+}
+
 #[test]
 fn analysis_extracts_album_named_cover_and_serves_it_after_restart() {
     let temp = TempDir::new("art-persist");
@@ -73,10 +84,14 @@ fn analysis_extracts_album_named_cover_and_serves_it_after_restart() {
         )),
         "analysis should finish even with cover extraction"
     );
-    let stored = art(&mut engine, 3, track_id);
-    assert_eq!(stored, expected_art(track_id, SAMPLE_RGBA_BASE64));
+    assert!(
+        stored_art_len(root, track_id).is_some(),
+        "analysis should persist cover art before any lazy read"
+    );
     fs::remove_file(root.join("night drive.png")).expect("remove album image");
     fs::remove_file(root.join("scan.png")).expect("remove extra image");
+    let stored = art(&mut engine, 3, track_id);
+    assert_eq!(stored, expected_art(track_id, SAMPLE_RGBA_BASE64));
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 
@@ -235,6 +250,29 @@ fn track_art_reports_unknown_and_unanalysed_tracks() {
     let missing = engine.query_art(5, 999_999_999);
     let error = missing.error.expect("missing track art error");
     assert_eq!(error.code, "track_not_found");
+    assert!(!error.message.is_empty());
+    let output = engine.finish_clean();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+}
+
+#[test]
+fn track_art_reports_library_read_failure_as_library_failed() {
+    let temp = TempDir::new("art-library-failed");
+    let root = temp.path();
+    let wav = root.join("analysed.wav");
+    write_fixture_wav(&wav, 2);
+
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&wav]);
+    let track_id = imported.tracks[0].track_id;
+    let _ = analyse(&mut engine, 2, track_id);
+    let db = rusqlite::Connection::open(root.join("library.sqlite")).expect("open library");
+    db.execute_batch("DROP TABLE tracks;").expect("drop tracks table");
+    drop(db);
+
+    let response = engine.query_art(3, track_id);
+    let error = response.error.expect("library read error");
+    assert_eq!(error.code, "library_failed");
     assert!(!error.message.is_empty());
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
