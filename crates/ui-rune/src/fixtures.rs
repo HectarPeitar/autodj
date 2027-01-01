@@ -7,6 +7,7 @@ use autodj_protocol::{
     MixPlanFallbackReason, PreloadLock, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
     SessionLiveEvent, SessionSnapshot, TransitionState, TransportState,
 };
+use rune::Pixels;
 
 use crate::model::{ConnectionState, LibraryView, OrderingDialog, State, empty_snapshot};
 
@@ -180,12 +181,23 @@ fn scene_ordering(state: &mut State) {
     });
 }
 
+fn fixture_cover_pixels() -> Pixels {
+    Pixels::from_rgba(
+        2,
+        2,
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
+    )
+}
+
 fn scene_playing(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
     state.snapshot = active_snapshot();
     state.library = library_snapshot();
     state.live = Some(live_event());
+    state.art.insert(1_000_000, Some(fixture_cover_pixels()));
     state.shutdown();
 }
 

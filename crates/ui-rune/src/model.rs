@@ -8,17 +8,20 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
-    CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DEFAULT_MASTER_GAIN,
-    DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
-    LibrarySnapshot, LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest,
-    MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    CREATE_CRATE_METHOD, CoverArt, Crate, CrateTracksRequest, CreateCrateRequest,
+    DEFAULT_MASTER_GAIN, DELETE_CRATE_METHOD, DeleteCrateRequest, GET_TRACK_ART_METHOD,
+    IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
+    MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, MoveQueueEntryRequest, NEXT_METHOD,
+    ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD,
+    QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    SetPlannedLengthRequest, TransportState,
+    SetPlannedLengthRequest, TrackArtRequest, TrackArtResponse, TransportState,
 };
-use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, TextEdit, Tx};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, Pixels, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
 
@@ -145,6 +148,8 @@ pub struct State {
     pub snapshot: SessionSnapshot,
     pub library: LibrarySnapshot,
     pub live: Option<SessionLiveEvent>,
+    pub(crate) art: BTreeMap<usize, Option<Pixels>>,
+    pub(crate) pending_art: BTreeMap<RequestId, usize>,
     pub(crate) search: TextEdit,
     pub(crate) sort_column: LibrarySortColumn,
     pub(crate) sort_ascending: bool,
@@ -186,6 +191,8 @@ impl Default for State {
             snapshot: empty_snapshot(),
             library: LibrarySnapshot::default(),
             live: None,
+            art: BTreeMap::new(),
+            pending_art: BTreeMap::new(),
             search: TextEdit::new(""),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
@@ -1088,11 +1095,52 @@ impl State {
     }
 
     pub fn request_reanalyse(&mut self, track_id: usize) {
+        self.invalidate_art(track_id);
         let params = serde_json::to_value(ReanalyseTracksRequest {
             track_ids: vec![track_id],
         })
         .expect("reanalyse_tracks params serialize");
         self.send_intent(REANALYSE_TRACKS_METHOD, params);
+    }
+
+    fn invalidate_art(&mut self, track_id: usize) {
+        self.art.remove(&track_id);
+        self.pending_art.retain(|_, pending| *pending != track_id);
+    }
+
+    fn deck_art_track_ids(&self) -> Vec<usize> {
+        let mut track_ids = Vec::new();
+        for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
+            .into_iter()
+            .flatten()
+        {
+            if track_ids.contains(&track_id)
+                || !self.track_is_analysed(track_id)
+                || self.art.contains_key(&track_id)
+                || self
+                    .pending_art
+                    .values()
+                    .any(|pending| *pending == track_id)
+            {
+                continue;
+            }
+            track_ids.push(track_id);
+        }
+        track_ids
+    }
+
+    /// Lazily requests cover art for the current and next decks when it is not cached or in flight.
+    fn request_deck_art(&mut self) {
+        if self.fixture {
+            return;
+        }
+        for track_id in self.deck_art_track_ids() {
+            let params = serde_json::to_value(TrackArtRequest { track_id })
+                .expect("get_track_art params serialize");
+            if let Some(request) = self.send_intent_with_id(GET_TRACK_ART_METHOD, params) {
+                self.pending_art.insert(request, track_id);
+            }
+        }
     }
 
     /// Starts the Brain link on a background thread and routes its events into `handle`.
@@ -1144,6 +1192,7 @@ impl State {
                     return false;
                 }
                 self.link = Some(link);
+                self.request_deck_art();
                 false
             }
             Err(message) => {
@@ -1204,6 +1253,7 @@ impl State {
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
+                self.request_deck_art();
                 true
             }
             BrainEvent::Live(live) => {
@@ -1220,14 +1270,32 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                for track in &library.tracks {
+                    if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
+                        self.invalidate_art(track.track_id);
+                    }
+                }
                 self.library = library;
                 self.sanitize_library_view();
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
+                self.request_deck_art();
                 true
             }
             BrainEvent::Response { id, result } => {
+                if let Some(track_id) = self.pending_art.remove(&id) {
+                    let pixels = match result {
+                        Ok(value) => serde_json::from_value::<TrackArtResponse>(value)
+                            .ok()
+                            .filter(|response| response.track_id == track_id)
+                            .and_then(|response| response.art)
+                            .and_then(|art| decode_cover_pixels(&art)),
+                        Err(_) => None,
+                    };
+                    self.art.insert(track_id, pixels);
+                    return true;
+                }
                 if self.start_seed.is_some_and(|seed| seed.request == id) {
                     if result.is_ok() {
                         // The Brain sends the seeded snapshot after the response.
@@ -1376,6 +1444,17 @@ fn status_rank(status: &AnalysisStatus) -> u8 {
         AnalysisStatus::Analysed => 2,
         AnalysisStatus::Failed { .. } => 3,
     }
+}
+
+pub(crate) fn decode_cover_pixels(art: &CoverArt) -> Option<Pixels> {
+    let bytes = BASE64_STANDARD.decode(art.rgba_base64.as_bytes()).ok()?;
+    let expected = (art.width as usize)
+        .checked_mul(art.height as usize)?
+        .checked_mul(4)?;
+    if expected == 0 || bytes.len() != expected {
+        return None;
+    }
+    Some(Pixels::from_rgba(art.width, art.height, bytes))
 }
 
 pub fn empty_snapshot() -> SessionSnapshot {
@@ -1640,5 +1719,178 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
         assert!(state.apply_event(link_closed()));
         assert!(matches!(state.connection, ConnectionState::Failed { .. }));
+    }
+    #[test]
+    fn cover_art_bytes_decode_to_pixels_and_reject_malformed_payloads() {
+        let art = CoverArt {
+            width: 2,
+            height: 2,
+            rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+        };
+        let pixels = decode_cover_pixels(&art).expect("valid 2x2 cover");
+        assert_eq!(pixels.size(), (2, 2));
+        assert_eq!(
+            pixels.rgba(),
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
+            ]
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                width: 3,
+                height: 2,
+                ..art.clone()
+            })
+            .is_none(),
+            "wrong byte length is rejected"
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                rgba_base64: "not base64!".into(),
+                ..art.clone()
+            })
+            .is_none(),
+            "invalid base64 is rejected"
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                width: 0,
+                height: 0,
+                rgba_base64: String::new(),
+            })
+            .is_none(),
+            "empty art is rejected"
+        );
+    }
+
+    #[test]
+    fn lazy_art_responses_fill_the_cache_without_error_notices() {
+        let mut state = State::default();
+        state.pending_art.insert(7, 1_000_000);
+        let payload = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_000,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        })
+        .expect("encode art response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 7,
+            result: Ok(payload),
+        }));
+        assert!(state.art[&1_000_000].is_some());
+        assert!(state.pending_art.is_empty());
+
+        state.pending_art.insert(8, 1_000_001);
+        assert!(
+            state.apply_event(BrainEvent::Response {
+                id: 8,
+                result: Ok(serde_json::to_value(TrackArtResponse {
+                    track_id: 1_000_001,
+                    art: None,
+                })
+                .expect("encode null art response")),
+            })
+        );
+        assert!(state.art[&1_000_001].is_none());
+
+        state.pending_art.insert(9, 1_000_002);
+        assert!(state.apply_event(response_error(9, "not_analysed", "missing features")));
+        assert!(state.art[&1_000_002].is_none());
+        assert!(state.pending_art.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
+
+        state.pending_art.insert(10, 1_000_003);
+        let wrong_track = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_000,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        })
+        .expect("encode mismatched art response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 10,
+            result: Ok(wrong_track),
+        }));
+        assert!(state.art[&1_000_003].is_none());
+    }
+
+    #[test]
+    fn reanalyse_and_unanalysed_library_status_invalidate_cached_art() {
+        let mut state = State::default();
+        state.art.insert(1_000_000, None);
+        state.pending_art.insert(11, 1_000_000);
+        state.request_reanalyse(1_000_000);
+        assert!(!state.art.contains_key(&1_000_000));
+        assert!(state.pending_art.is_empty());
+
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(LibraryTrack {
+            track_id: 1_000_001,
+            title: "Analysing".into(),
+            artist: None,
+            album: None,
+            duration: 0.0,
+            bpm: 0.0,
+            key: String::new(),
+            energy_rating: None,
+            analysis_status: AnalysisStatus::Analysing { progress: 0.5 },
+        });
+        state.art.insert(1_000_001, None);
+        state.apply_event(BrainEvent::LibrarySnapshot(library.clone()));
+        assert!(!state.art.contains_key(&1_000_001));
+
+        state.art.insert(1_000_001, None);
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.apply_event(BrainEvent::LibrarySnapshot(library));
+        assert!(state.art.contains_key(&1_000_001));
+    }
+
+    #[test]
+    fn deck_art_requests_skip_unanalysed_cached_and_pending_tracks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(LibraryTrack {
+            track_id: 1,
+            title: "Analysing".into(),
+            artist: None,
+            album: None,
+            duration: 0.0,
+            bpm: 0.0,
+            key: String::new(),
+            energy_rating: None,
+            analysis_status: AnalysisStatus::Analysing { progress: 0.5 },
+        });
+        library.tracks.push(LibraryTrack {
+            track_id: 2,
+            title: "Analysed".into(),
+            artist: None,
+            album: None,
+            duration: 0.0,
+            bpm: 0.0,
+            key: String::new(),
+            energy_rating: None,
+            analysis_status: AnalysisStatus::Analysed,
+        });
+        state.library = library.clone();
+        assert_eq!(state.deck_art_track_ids(), vec![2]);
+
+        state.art.insert(2, None);
+        assert!(state.deck_art_track_ids().is_empty());
+        state.art.clear();
+        state.pending_art.insert(10, 2);
+        assert!(state.deck_art_track_ids().is_empty());
+        state.pending_art.clear();
+
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.library = library;
+        assert_eq!(state.deck_art_track_ids(), vec![1, 2]);
     }
 }

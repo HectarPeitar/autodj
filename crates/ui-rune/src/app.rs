@@ -1174,15 +1174,29 @@ mod tests {
         let methods: Vec<&str> = requests
             .iter()
             .filter_map(|request| request["method"].as_str())
+            .filter(|method| *method != "get_track_art")
             .collect();
         assert_eq!(
             methods,
             vec!["pause", "next", "stop"],
             "captured: {captured}"
         );
-        for request in &requests {
+        for request in requests
+            .iter()
+            .filter(|request| request["method"] != "get_track_art")
+        {
             assert_eq!(request["params"], serde_json::json!({}));
         }
+        let art_tracks: Vec<u64> = requests
+            .iter()
+            .filter(|request| request["method"] == "get_track_art")
+            .filter_map(|request| request["params"]["track_id"].as_u64())
+            .collect();
+        assert_eq!(
+            art_tracks,
+            vec![1_000_000, 1_000_001],
+            "lazy art fetches only current and next: {captured}"
+        );
         close_after_test(&mut rt);
     }
 
@@ -1979,6 +1993,108 @@ mod tests {
                 .values()
                 .any(|message| message.contains("not_ordered")),
             "stale not_ordered refusal is retried instead of surfaced"
+        );
+        close_after_test(&mut rt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn playing_session_lazily_fetches_and_renders_deck_cover_art() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("lazy-art");
+        let intents_file = dir.join("intents.jsonl");
+        let mut session = fixtures::active_snapshot();
+        session.queue = vec![1_000_001, 1_000_003];
+        let snapshot = snapshot_line(&session);
+        let library = Message::event(
+            LIBRARY_SNAPSHOT_EVENT,
+            serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do\n\
+                   printf '%s\\n' \"$line\" >> '{}'\n\
+                   id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n\
+                   case \"$line\" in\n\
+                     *'\"method\":\"get_track_art\"'*)\n\
+                       tid=$(printf '%s' \"$line\" | sed -n 's/.*\"track_id\":\\([0-9]*\\).*/\\1/p')\n\
+                       if [ \"$tid\" = \"1000000\" ]; then\n\
+                         printf '{{\"type\":\"response\",\"id\":%s,\"ok\":{{\"track_id\":1000000,\"art\":{{\"width\":2,\"height\":2,\"rgba_base64\":\"/wAA/wD/AP8AAP///////w==\"}}}}}}\\n' \"$id\"\n\
+                       else\n\
+                         printf '{{\"type\":\"response\",\"id\":%s,\"ok\":{{\"track_id\":1000001,\"art\":null}}}}\\n' \"$id\"\n\
+                       fi\n\
+                       ;;\n\
+                   esac\n\
+                 done",
+                snapshot.trim_end(),
+                library.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.art.contains_key(&1_000_000)
+                && rt.state.art.contains_key(&1_000_001)
+                && rt.state.pending_art.is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.art[&1_000_000].is_some(),
+            "current cover art decoded"
+        );
+        assert!(
+            rt.state.art[&1_000_001].is_none(),
+            "next track has no cover"
+        );
+        assert!(
+            !rt.state.art.contains_key(&1_000_003),
+            "queue tracks are not prefetched"
+        );
+        assert!(rt.state.pending_art.is_empty());
+        assert!(rt.state.response_errors.is_empty());
+        assert!(
+            rt.find("deck-current-art-image").is_some(),
+            "deck current should render cover art"
+        );
+        assert!(
+            rt.find("deck-next-art-placeholder").is_some(),
+            "deck next should keep the placeholder without a cover"
+        );
+
+        let captured = fs::read_to_string(&intents_file).unwrap_or_default();
+        let art_tracks: Vec<u64> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|request| request["method"] == "get_track_art")
+            .filter_map(|request| request["params"]["track_id"].as_u64())
+            .collect();
+        assert_eq!(
+            art_tracks,
+            vec![1_000_000, 1_000_001],
+            "only current and next art are requested: {captured}"
         );
         close_after_test(&mut rt);
     }

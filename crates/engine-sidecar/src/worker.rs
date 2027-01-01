@@ -4,7 +4,8 @@ use std::thread;
 
 use autodj_protocol::TrackFeatures;
 use opendj_engine::Track;
-use opendj_engine::track::Marker;
+use opendj_engine::cover::{self, Cover};
+use opendj_engine::track::{Marker, Source};
 
 use crate::import::{self, ResolvedImport};
 use autodj_engine_sidecar::pipeline;
@@ -34,6 +35,7 @@ pub enum WorkerEvent {
         track: Box<Track>,
         phrase_markers: Vec<Marker>,
         features: Box<TrackFeatures>,
+        art: Option<Cover>,
     },
     Failed {
         track_id: usize,
@@ -133,12 +135,19 @@ fn run_analysis(batches: Receiver<Vec<AnalyseTask>>, events: Sender<WorkerEvent>
             let _ = events.send(WorkerEvent::Progress { track_id, progress });
         });
         let sent = match result {
-            Ok(analysed) => events.send(WorkerEvent::Finished {
-                track_id,
-                track: Box::new(analysed.track),
-                phrase_markers: analysed.phrase_markers,
-                features: Box::new(analysed.features),
-            }),
+            Ok(analysed) => {
+                let art = match &analysed.track.source {
+                    Source::File(path) => cover::find(path, &analysed.track.album),
+                    _ => None,
+                };
+                events.send(WorkerEvent::Finished {
+                    track_id,
+                    track: Box::new(analysed.track),
+                    phrase_markers: analysed.phrase_markers,
+                    features: Box::new(analysed.features),
+                    art,
+                })
+            }
             Err(message) => events.send(WorkerEvent::Failed {
                 track_id,
                 code: "analysis_failed".into(),

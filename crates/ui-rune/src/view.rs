@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use rune::{
     Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
-    PayloadHoverPhase, Phase, PointerEvent, ScrollPos, ScrollSpec, TextCase, TextStyle, Tx, col, el,
-    row, text, text_input,
+    PayloadHoverPhase, Phase, Pixels, PointerEvent, ScrollPos, ScrollSpec, SurfaceFit, TextCase,
+    TextStyle, Tx, col, el, row, text, text_input,
 };
 
 use crate::model::{
@@ -372,6 +372,10 @@ fn deck_cards(k: &Kit, state: &State) -> El {
             snapshot.current_track_id,
             snapshot,
             state.live.as_ref(),
+            snapshot
+                .current_track_id
+                .and_then(|id| state.art.get(&id))
+                .and_then(|art| art.as_ref()),
         ))
         .child(deck_card(
             &k,
@@ -381,6 +385,10 @@ fn deck_cards(k: &Kit, state: &State) -> El {
             snapshot.next_track_id,
             snapshot,
             None,
+            snapshot
+                .next_track_id
+                .and_then(|id| state.art.get(&id))
+                .and_then(|art| art.as_ref()),
         ))
 }
 
@@ -392,16 +400,30 @@ fn deck_card(
     track_id: Option<usize>,
     snapshot: &SessionSnapshot,
     live: Option<&SessionLiveEvent>,
+    art_image: Option<&Pixels>,
 ) -> El {
     let k = *k;
     let track = track_id.and_then(|id| find_track(snapshot, id));
+    let art_content = match art_image {
+        Some(pixels) => el()
+            .key(format!("{key}-art-image"))
+            .size(84.0, 84.0)
+            .radius(3.0)
+            .pixels_fit(pixels, SurfaceFit::Fill),
+        None => el()
+            .key(format!("{key}-art-placeholder"))
+            .size(84.0, 84.0)
+            .center()
+            .child(note_placeholder(k)),
+    };
     let art = el()
+        .key(format!("{key}-art"))
         .size(84.0, 84.0)
         .radius(3.0)
         .fill(k.panel_deep)
         .border(1.0, k.border_soft)
         .center()
-        .child(note_placeholder(k));
+        .child(art_content);
     let tag_badge = if is_current {
         badge(tag, k.accent_soft, k.accent, k.accent_line)
     } else {
@@ -425,6 +447,7 @@ fn deck_card(
         .child(tag_badge)
         .child(
             text(title_text)
+                .key(format!("{key}-title"))
                 .font(k.deck_title())
                 .color(if track.is_some() { k.text } else { k.muted })
                 .grow(1.0)
@@ -438,7 +461,7 @@ fn deck_card(
         );
 
     let meta_left = match track {
-        Some(features) => track_facts(k, features),
+        Some(features) => track_facts(k, key, features),
         None => text(if is_current {
             "Stopped"
         } else {
@@ -2773,12 +2796,14 @@ fn folder_mark(k: Kit) -> El {
     el().size(10.0, 8.0).radius(1.5).border(1.5, k.muted)
 }
 
-fn track_facts(k: Kit, features: &TrackFeatures) -> El {
+fn track_facts(k: Kit, key: &str, features: &TrackFeatures) -> El {
     row()
+        .key(format!("{key}-facts"))
         .items_center()
         .gap(5.0)
         .child(
             text(format_bpm(features.bpm))
+                .key(format!("{key}-bpm"))
                 .font(k.numeric_small())
                 .color(k.text),
         )
@@ -2790,6 +2815,7 @@ fn track_facts(k: Kit, features: &TrackFeatures) -> El {
             } else {
                 features.key.clone()
             })
+            .key(format!("{key}-key"))
             .font(k.numeric_small())
             .color(k.text),
         )
@@ -4165,5 +4191,36 @@ mod tests {
                 "expected planned label {expected:?}"
             );
         }
+    }
+    #[test]
+    fn playing_fixture_renders_cover_art_and_full_deck_metadata() {
+        let rt = render(scene_state("playing"));
+        assert!(has_key(&rt, "deck-current-art-image"));
+        assert!(has_key(&rt, "deck-next-art-placeholder"));
+        let elements = rt.elements();
+        let text_for = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .and_then(|element| element.text.clone())
+                .unwrap_or_else(|| panic!("{key} missing"))
+        };
+        assert_eq!(text_for("deck-current-title"), "Track 1000000 — artist-a");
+        assert_eq!(text_for("deck-current-bpm"), "120");
+        assert_eq!(text_for("deck-current-key"), "8B");
+        assert_eq!(text_for("deck-current-time"), "-0:28");
+        assert_eq!(text_for("deck-next-title"), "Track 1000001");
+        assert_eq!(text_for("deck-next-bpm"), "126");
+        assert_eq!(text_for("deck-next-key"), "9A");
+        assert_eq!(text_for("deck-next-time"), "3:00");
+    }
+
+    #[test]
+    fn deck_cards_without_cover_art_keep_placeholders() {
+        let rt = render(scene_state("idle"));
+        assert!(has_key(&rt, "deck-current-art-placeholder"));
+        assert!(has_key(&rt, "deck-next-art-placeholder"));
+        assert!(!has_key(&rt, "deck-current-art-image"));
+        assert!(!has_key(&rt, "deck-next-art-image"));
     }
 }

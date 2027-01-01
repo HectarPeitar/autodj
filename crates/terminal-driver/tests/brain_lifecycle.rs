@@ -11,14 +11,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CREATE_CRATE_METHOD, Crate,
-    DELETE_CRATE_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CoverArt, CREATE_CRATE_METHOD, Crate,
+    DELETE_CRATE_METHOD, GET_TRACK_ART_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse,
+    LIBRARY_SNAPSHOT_EVENT,
     LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason,
     NEXT_METHOD, ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
     REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
     SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    TransitionState, TransportState,
+    TrackArtResponse, TransitionState, TransportState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav, write_wav};
@@ -5562,4 +5563,128 @@ done"#,
     assert!(engine_events
         .iter()
         .any(|entry| entry["data"]["engine_event"] == "master_levels"));
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_proxies_lazy_cover_art_and_keeps_errors_out_of_session_state() {
+    let temp = TempDir::new("brain-track-art");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-track-art",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"library_list"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[],"crates":[]}}\n' "$id"
+      ;;
+    *'"method":"track_art"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      if [ "$tid" = "100" ]; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":100,"art":{"width":2,"height":2,"rgba_base64":"/wAA/wD/AP8AAP///////w=="}}}\n' "$id"
+      elif [ "$tid" = "101" ]; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":101,"art":null}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"error":{"code":"not_analysed","message":"track %s has not been analysed"}}\n' "$id" "$tid"
+      fi
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
+    let mut startup_snapshots = Vec::new();
+    let startup_library = wait_for_library_snapshot(&mut brain, &mut startup_snapshots);
+    assert!(startup_library.tracks.is_empty());
+
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    brain.send(&Message::request(
+        1,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 100}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "art response error: {response:?}");
+    let art: TrackArtResponse =
+        serde_json::from_value(response.ok.expect("art ok payload")).expect("typed art payload");
+    assert_eq!(
+        art,
+        TrackArtResponse {
+            track_id: 100,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        }
+    );
+    assert!(snapshots.is_empty(), "lazy art success must not send a snapshot");
+
+    brain.send(&Message::request(
+        2,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 101}),
+    ));
+    let response = wait_for_response(&mut brain, 2, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "null art response error: {response:?}");
+    let empty: TrackArtResponse =
+        serde_json::from_value(response.ok.expect("null art ok payload")).expect("typed art payload");
+    assert_eq!(
+        empty,
+        TrackArtResponse {
+            track_id: 101,
+            art: None
+        }
+    );
+    assert!(snapshots.is_empty());
+
+    brain.send(&Message::request(
+        3,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 404}),
+    ));
+    let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.as_ref().map(|error| error.code.as_str()),
+        Some("not_analysed")
+    );
+    assert!(snapshots.is_empty(), "lazy art failure must not send a snapshot");
+
+    brain.send(&Message::request(4, STOP_METHOD, serde_json::json!({})));
+    let stopped = wait_for_response(&mut brain, 4, &mut snapshots, &mut libraries);
+    assert!(stopped.error.is_none(), "stop error: {stopped:?}");
+    assert!(
+        snapshots.is_empty(),
+        "lazy art failure must not surface a session diagnostic snapshot: {snapshots:?}"
+    );
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"track_art\"") && stderr.contains("\"track_id\":100"),
+        "Brain should forward get_track_art to Engine track_art: {stderr}"
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "intent").iter().any(|entry| {
+        entry["data"]["method"] == "get_track_art"
+            && entry["data"]["params"]["track_id"] == 100
+    }));
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    assert!(events_named(&engine_logs, "engine_request").iter().any(|entry| {
+        entry["data"]["method"] == "track_art" && entry["data"]["params"]["track_id"] == 100
+    }));
 }

@@ -14,7 +14,8 @@ use autodj_protocol::{
     AnalyseResponse, AnalysisFailure, ArmRequest, IMPORT_METHOD, ImportRequest, ImportResponse,
     MIX_PLAN_METHOD, Message, MixPlan, MixPlanRequest, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
     PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlaybackStateEvent, RESUME_METHOD, Response,
-    SEEK_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TrackFeatures, TrackFeaturesRequest,
+    SEEK_METHOD, SeekRequest, TRACK_ART_METHOD, TRACK_FEATURES_METHOD, TrackArtRequest,
+    TrackFeatures, TrackFeaturesRequest,
 };
 
 pub const ENGINE_SENDER: &str = "autodj-engine-sidecar";
@@ -309,6 +310,11 @@ impl EngineProcess {
         let params = serde_json::to_value(TrackFeaturesRequest { track_id })
             .expect("encode features params");
         self.request(id, TRACK_FEATURES_METHOD, params)
+    }
+
+    pub fn query_art(&mut self, id: u64, track_id: usize) -> Response {
+        let params = serde_json::to_value(TrackArtRequest { track_id }).expect("encode art params");
+        self.request(id, TRACK_ART_METHOD, params)
     }
 
     pub fn play(&mut self, id: u64, track_id: usize) -> Response {

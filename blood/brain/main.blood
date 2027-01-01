@@ -20,6 +20,7 @@ enum PendingKind {
     Stop,
     Disarm,
     SetMasterGain,
+    TrackArt,
     AddToQueue { track_id: u64 },
     QueueCrateFeature,
     CrateCreate,
@@ -42,6 +43,7 @@ pub fn PendingKind.is_transport_control(kind: PendingKind) -> bool {
         .Stop => true,
         .Disarm => true,
         .SetMasterGain => false,
+        .TrackArt => false,
         .Import => false,
         .LibraryList => false,
         .Analyse => false,
@@ -355,6 +357,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     handle_transport_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, protocol.STOP_METHOD, .Stop)
                                 } else if method == protocol.SET_MASTER_GAIN_METHOD {
                                     handle_set_master_gain_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, params)
+                                } else if method == protocol.GET_TRACK_ART_METHOD {
+                                    handle_get_track_art_intent(mut logs, mut engine, mut pending, mut next_engine_id, id, params)
                                 } else {
                                     let error = protocol.Message.Response {
                                         id: id,
