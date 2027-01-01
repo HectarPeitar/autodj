@@ -16,8 +16,9 @@ use rune::{
 };
 
 use crate::model::{
-    ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView, NoticeKey,
-    QueueDrag, State, planned_length_minutes_to_seconds,
+    ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView,
+    LingeringCrossover, NoticeKey, QueueDrag, State, planned_length_minutes_to_seconds,
+    transition_for_pair,
 };
 use crate::theme::Kit;
 use crate::waveform::{
@@ -264,7 +265,6 @@ fn vu_meter(k: Kit, live: Option<&SessionLiveEvent>) -> El {
 
 fn waveform_area(k: &Kit, state: &State) -> El {
     let k = *k;
-    let snapshot = &state.snapshot;
     let mut area = col()
         .key("waveform-area")
         .role("region")
@@ -274,28 +274,86 @@ fn waveform_area(k: &Kit, state: &State) -> El {
         .pt(10.0)
         .pb(2.0)
         .gap(6.0);
-    if let Some(preview) = crossover_preview_context(state) {
-        area = area.child(crossover_preview(&k, state, &preview));
+    if let Some(linger) = state.lingering_crossover.as_ref() {
+        let preview = lingering_preview(linger);
+        if linger.blend_started.is_some() {
+            let progress = linger.blend_progress.clamp(0.0, 1.0);
+            let old = crossover_preview(&k, state, &preview, true);
+            let new = waveform_scene(&k, state);
+            area = area.child(
+                el().key("waveform-blend")
+                    .w_full()
+                    .h(CROSSOVER_PANEL_HEIGHT)
+                    .child(
+                        old.opacity(1.0 - progress)
+                            .absolute(0.0, 0.0)
+                            .w_full()
+                            .h(CROSSOVER_PANEL_HEIGHT),
+                    )
+                    .child(
+                        new.opacity(progress)
+                            .absolute(0.0, 0.0)
+                            .w_full()
+                            .h(CROSSOVER_PANEL_HEIGHT),
+                    ),
+            );
+        } else {
+            area = area.child(crossover_preview(&k, state, &preview, false));
+        }
     } else {
-        area = area
-            .child(waveform_strip(
-                &k,
-                state,
-                "waveform-current",
-                "Current",
-                snapshot.current_track_id,
-                true,
-            ))
-            .child(waveform_strip(
-                &k,
-                state,
-                "waveform-next",
-                "Next",
-                snapshot.next_track_id,
-                false,
-            ));
+        area = area.child(waveform_scene(&k, state));
     }
     area
+}
+
+fn slot_is_current(
+    snapshot: &SessionSnapshot,
+    slot_index: usize,
+    track_id: Option<usize>,
+) -> bool {
+    match snapshot.current_track_id {
+        Some(current) if snapshot.next_track_id == Some(current) => slot_index == 0,
+        Some(current) => track_id == Some(current),
+        None => slot_index == 0,
+    }
+}
+
+fn waveform_scene(k: &Kit, state: &State) -> El {
+    let snapshot = &state.snapshot;
+    if let Some(preview) = crossover_preview_context(state) {
+        crossover_preview(k, state, &preview, false)
+    } else {
+        let mut lanes = col().w_full().h(CROSSOVER_PANEL_HEIGHT).gap(6.0);
+        for (slot_index, track_id) in state.deck_slots().into_iter().enumerate() {
+            let is_current = slot_is_current(snapshot, slot_index, track_id);
+            lanes = lanes.child(waveform_strip(
+                k,
+                state,
+                if is_current {
+                    "waveform-current"
+                } else {
+                    "waveform-next"
+                },
+                if is_current { "Current" } else { "Next" },
+                track_id,
+                is_current,
+            ));
+        }
+        lanes
+    }
+}
+
+fn lingering_preview(linger: &LingeringCrossover) -> CrossoverPreview<'_> {
+    CrossoverPreview {
+        transition: &linger.transition,
+        outgoing_id: linger.outgoing_id,
+        incoming_id: linger.incoming_id,
+        outgoing: &linger.outgoing,
+        incoming: &linger.incoming,
+        geometry: linger.geometry,
+        outgoing_on_top: linger.outgoing_slot == 0,
+        playhead: Some(linger.playhead_u),
+    }
 }
 
 struct CrossoverPreview<'a> {
@@ -305,30 +363,8 @@ struct CrossoverPreview<'a> {
     outgoing: &'a TrackFeatures,
     incoming: &'a TrackFeatures,
     geometry: CrossoverGeometry,
-}
-
-fn transition_matches_pair(
-    transition: &TransitionStatus,
-    outgoing_id: Option<usize>,
-    incoming_id: Option<usize>,
-) -> bool {
-    let (Some(outgoing_id), Some(incoming_id)) = (outgoing_id, incoming_id) else {
-        return false;
-    };
-    transition.to_track_id == incoming_id
-        && transition
-            .from_track_id
-            .is_none_or(|from| from == outgoing_id)
-}
-
-fn transition_for_pair(snapshot: &SessionSnapshot) -> Option<&TransitionStatus> {
-    let transition = snapshot.transition.as_ref()?;
-    transition_matches_pair(
-        transition,
-        snapshot.current_track_id,
-        snapshot.next_track_id,
-    )
-    .then_some(transition)
+    outgoing_on_top: bool,
+    playhead: Option<f64>,
 }
 
 fn transition_marker_colors(k: Kit, fade: bool) -> (Color, Color) {
@@ -363,14 +399,29 @@ fn crossover_preview_context(state: &State) -> Option<CrossoverPreview<'_>> {
         outgoing,
         incoming,
         geometry,
+        outgoing_on_top: state.slot_of(outgoing_id).unwrap_or(0) == 0,
+        playhead: state.live.as_ref().map(|live| live.position),
     })
 }
 
-fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> El {
+fn crossover_preview(
+    k: &Kit,
+    state: &State,
+    preview: &CrossoverPreview<'_>,
+    alt_keys: bool,
+) -> El {
     let k = *k;
+    let key = |name: &str| {
+        if alt_keys {
+            format!("prev-{name}")
+        } else {
+            name.to_string()
+        }
+    };
     let transition = preview.transition;
     let fade = transition.mode == ArmMode::DefaultFade;
     let geometry = preview.geometry;
+    let outgoing_on_top = preview.outgoing_on_top;
     let outgoing_phrases = Arc::new(phrases_from_features(&preview.outgoing.phrases));
     let incoming_phrases = Arc::new(phrases_from_features(&preview.incoming.phrases));
     let outgoing_summary = state.waveform(preview.outgoing_id);
@@ -382,11 +433,12 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
         incoming_summary,
         &incoming_phrases,
         preview.incoming.duration,
+        outgoing_on_top,
         geometry,
     );
 
     let mut panel = el()
-        .key("waveform-crossover")
+        .key(key("waveform-crossover"))
         .h(CROSSOVER_PANEL_HEIGHT)
         .w_full()
         .radius(3.0)
@@ -405,7 +457,7 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
         let in_phrases = Arc::clone(&incoming_phrases);
         let out_duration = preview.outgoing.duration;
         let in_duration = preview.incoming.duration;
-        let canvas = memo("waveform-crossover-waveform".to_string(), version, move || {
+        let canvas = memo(key("waveform-crossover-waveform"), version, move || {
             let out_bands = out_bands;
             let in_bands = in_bands;
             let out_phrases = out_phrases;
@@ -422,6 +474,7 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
                             &in_bands,
                             &in_phrases,
                             in_duration,
+                            outgoing_on_top,
                             geometry,
                             size,
                         )
@@ -434,15 +487,23 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
     }
 
     if outgoing_summary.is_none() {
+        let (top, height) = if outgoing_on_top {
+            (15.0, 48.0)
+        } else {
+            (88.0, 44.0)
+        };
         panel = panel.child(
-            waveform_pending(k, "waveform-outgoing-pending".to_string(), 48.0)
-                .absolute(0.0, 15.0),
+            waveform_pending(k, key("waveform-outgoing-pending"), height).absolute(0.0, top),
         );
     }
     if incoming_summary.is_none() {
+        let (top, height) = if outgoing_on_top {
+            (88.0, 44.0)
+        } else {
+            (15.0, 48.0)
+        };
         panel = panel.child(
-            waveform_pending(k, "waveform-incoming-pending".to_string(), 44.0)
-                .absolute(0.0, 88.0),
+            waveform_pending(k, key("waveform-incoming-pending"), height).absolute(0.0, top),
         );
     }
 
@@ -450,7 +511,7 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
     let x0 = geometry.x_frac(transition.mix_point);
     let x1 = geometry.x_frac(transition.mix_end);
     panel = panel.child(
-        el().key("waveform-overlap-column")
+        el().key(key("waveform-overlap-column"))
             .absolute_frac(x0, 0.0)
             .w_frac((x1 - x0).max(0.001))
             .h_full()
@@ -458,39 +519,54 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
             .a11y_hidden(),
     );
 
+    let (out_top, out_height, in_top, in_height) = if outgoing_on_top {
+        (
+            CROSSOVER_OUTGOING_MARKER_TOP,
+            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+            CROSSOVER_INCOMING_MARKER_TOP,
+            CROSSOVER_INCOMING_MARKER_HEIGHT,
+        )
+    } else {
+        (
+            CROSSOVER_INCOMING_MARKER_TOP,
+            CROSSOVER_INCOMING_MARKER_HEIGHT,
+            CROSSOVER_OUTGOING_MARKER_TOP,
+            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+        )
+    };
     let (first_marker, second_marker) = transition_marker_colors(k, fade);
-    for (key, u, top, height, color) in [
+    for (marker_key, u, top, height, color) in [
         (
             "waveform-outgoing-mix-point",
             transition.mix_point,
-            CROSSOVER_OUTGOING_MARKER_TOP,
-            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+            out_top,
+            out_height,
             first_marker,
         ),
         (
             "waveform-outgoing-mix-end",
             transition.mix_end,
-            CROSSOVER_OUTGOING_MARKER_TOP,
-            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+            out_top,
+            out_height,
             second_marker,
         ),
         (
             "waveform-incoming-mix-in",
             transition.in_point + geometry.shift,
-            CROSSOVER_INCOMING_MARKER_TOP,
-            CROSSOVER_INCOMING_MARKER_HEIGHT,
+            in_top,
+            in_height,
             first_marker,
         ),
         (
             "waveform-incoming-overlap-end",
             transition.in_end + geometry.shift,
-            CROSSOVER_INCOMING_MARKER_TOP,
-            CROSSOVER_INCOMING_MARKER_HEIGHT,
+            in_top,
+            in_height,
             second_marker,
         ),
     ] {
         panel = panel.child(
-            el().key(key)
+            el().key(key(marker_key))
                 .absolute_frac(geometry.x_frac(u), top)
                 .w(1.5)
                 .h_frac(height)
@@ -499,14 +575,14 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
         );
     }
 
-    if let Some(live) = state.live.as_ref()
-        && live.position.is_finite()
-        && live.position >= geometry.u0
-        && live.position <= geometry.u1
+    if let Some(position) = preview.playhead
+        && position.is_finite()
+        && position >= geometry.u0
+        && position <= geometry.u1
     {
         panel = panel.child(
-            el().key("waveform-crossover-playhead")
-                .absolute_frac(geometry.x_frac(live.position), 0.0)
+            el().key(key("waveform-crossover-playhead"))
+                .absolute_frac(geometry.x_frac(position), 0.0)
                 .w(1.5)
                 .h_full()
                 .fill(Color::srgb(0xffffff))
@@ -517,18 +593,28 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
     panel = panel
         .child(crossover_lane_header(
             k,
-            "waveform-outgoing",
+            if alt_keys {
+                "prev-waveform-outgoing"
+            } else {
+                "waveform-outgoing"
+            },
             "Outgoing",
             true,
+            if outgoing_on_top { 0.0 } else { 73.0 },
             preview.outgoing_id,
             preview.outgoing,
             crossover_lane_summary(transition, fade, true),
         ))
         .child(crossover_lane_header(
             k,
-            "waveform-incoming",
+            if alt_keys {
+                "prev-waveform-incoming"
+            } else {
+                "waveform-incoming"
+            },
             "Incoming",
             false,
+            if outgoing_on_top { 73.0 } else { 0.0 },
             preview.incoming_id,
             preview.incoming,
             crossover_lane_summary(transition, fade, false),
@@ -540,7 +626,7 @@ fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> 
             .absolute(0.0, CROSSOVER_CHIP_TOP)
             .w_full()
             .justify_center()
-            .child(crossover_chip(k, chip_text, fade)),
+            .child(crossover_chip(k, chip_text, fade, key("waveform-overlap-chip"))),
     )
 }
 
@@ -549,6 +635,7 @@ fn crossover_lane_header(
     key_prefix: &str,
     tag: &str,
     outgoing: bool,
+    top: f32,
     track_id: usize,
     features: &TrackFeatures,
     summary: String,
@@ -558,7 +645,6 @@ fn crossover_lane_header(
     } else {
         badge(tag, k.panel_deep, k.muted, k.border)
     };
-    let top = if outgoing { 0.0 } else { 73.0 };
     row()
         .key(format!("{key_prefix}-header"))
         .pin(Some(8.0), Some(top), Some(8.0), None)
@@ -633,7 +719,7 @@ fn crossover_chip_text(
     }
 }
 
-fn crossover_chip(k: Kit, label: String, fade: bool) -> El {
+fn crossover_chip(k: Kit, label: String, fade: bool, key: String) -> El {
     let (color, _) = transition_marker_colors(k, fade);
     let border = if fade {
         k.amber.alpha(0.42)
@@ -641,7 +727,7 @@ fn crossover_chip(k: Kit, label: String, fade: bool) -> El {
         k.accent.alpha(0.38)
     };
     row()
-        .key("waveform-overlap-chip")
+        .key(key)
         .role("status")
         .label(label.clone())
         .h(18.0)
@@ -924,43 +1010,35 @@ fn waveform_panel(
 fn deck_cards(k: &Kit, state: &State) -> El {
     let k = *k;
     let snapshot = &state.snapshot;
-    el().key("deck-cards")
+    let mut cards = el()
+        .key("deck-cards")
         .w_full()
         .px(14.0)
         .pt(4.0)
         .pb(8.0)
         .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
-        .gaps(0.0, 8.0)
-        .child(deck_card(
+        .gaps(0.0, 8.0);
+    for (slot_index, track_id) in state.deck_slots().into_iter().enumerate() {
+        let is_current = slot_is_current(snapshot, slot_index, track_id);
+        cards = cards.child(deck_card(
             &k,
-            "deck-current",
-            "Current",
-            true,
-            snapshot.current_track_id,
+            if is_current {
+                "deck-current"
+            } else {
+                "deck-next"
+            },
+            if is_current { "Current" } else { "Next" },
+            is_current,
+            track_id,
             snapshot,
-            state.live.as_ref(),
-            snapshot
-                .current_track_id
+            if is_current { state.live.as_ref() } else { None },
+            track_id
                 .and_then(|id| state.art.get(&id))
                 .and_then(|art| art.as_ref()),
-            snapshot
-                .current_track_id
-                .and_then(|id| state.waveform(id)),
-        ))
-        .child(deck_card(
-            &k,
-            "deck-next",
-            "Next",
-            false,
-            snapshot.next_track_id,
-            snapshot,
-            None,
-            snapshot
-                .next_track_id
-                .and_then(|id| state.art.get(&id))
-                .and_then(|art| art.as_ref()),
-            snapshot.next_track_id.and_then(|id| state.waveform(id)),
-        ))
+            track_id.and_then(|id| state.waveform(id)),
+        ));
+    }
+    cards
 }
 
 fn deck_card(
@@ -1000,7 +1078,8 @@ fn deck_card(
         badge(tag, k.accent_soft, k.accent, k.accent_line)
     } else {
         badge(tag, k.panel_3, k.muted, k.border)
-    };
+    }
+    .key(format!("{key}-badge"));
     let title_text = track_title(track_id, track, is_current);
     let time_text = match track {
         Some(features) if is_current => match live {
@@ -2901,18 +2980,32 @@ fn queue_row(
         .next()
         .map(|c| c.to_uppercase().collect::<String>())
         .unwrap_or_default();
-    let artwork = el()
-        .key(format!("queue-art-{index}"))
-        .size(44.0, 44.0)
-        .radius(4.0)
-        .center()
-        .fill(k.panel_3)
-        .border(1.0, k.border_soft)
-        .child(
-            text(initial)
-                .font(TextStyle::new(16.0, 600.0))
-                .color(k.dim),
-        );
+    let artwork = if let Some(pixels) = state.art.get(&track_id).and_then(|art| art.as_ref()) {
+        el().key(format!("queue-art-{index}"))
+            .size(44.0, 44.0)
+            .radius(4.0)
+            .clip_rounded(4.0)
+            .border(1.0, k.border_soft)
+            .child(
+                el().key(format!("queue-art-image-{index}"))
+                    .size(44.0, 44.0)
+                    .radius(4.0)
+                    .pixels_fit(pixels, SurfaceFit::Fill),
+            )
+    } else {
+        el().key(format!("queue-art-{index}"))
+            .size(44.0, 44.0)
+            .radius(4.0)
+            .center()
+            .fill(k.panel_3)
+            .border(1.0, k.border_soft)
+            .child(
+                text(initial)
+                    .key(format!("queue-art-placeholder-{index}"))
+                    .font(TextStyle::new(16.0, 600.0))
+                    .color(k.dim),
+            )
+    };
     let key_known = key != "—";
     let metadata = col()
         .items_end()
@@ -3629,6 +3722,13 @@ mod tests {
         rt
     }
 
+    fn render_with_poll(state: State) -> rune::Runtime<State> {
+        let app = crate::app::build().init(move || state);
+        let mut rt = app.headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
     fn all_text(rt: &rune::Runtime<State>) -> String {
         rt.elements()
             .into_iter()
@@ -4038,6 +4138,184 @@ mod tests {
             .filter(|line| *line == "Waveform pending")
             .count();
         assert_eq!(pending, 0, "cached summaries should leave no placeholder");
+    }
+
+    #[test]
+    fn queue_rows_render_cached_cover_art_with_placeholder_fallback() {
+        let rt = render(scene_state("playing"));
+        assert!(has_key(&rt, "queue-art-placeholder-0"));
+        assert!(!has_key(&rt, "queue-art-image-0"));
+
+        let mut state = scene_state("playing");
+        state.art.insert(
+            1_000_001,
+            Some(Pixels::from_rgba(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+                ],
+            )),
+        );
+        let rt = render(state);
+        assert!(has_key(&rt, "queue-art-image-0"));
+        assert!(!has_key(&rt, "queue-art-placeholder-0"));
+    }
+
+    fn lingering_after_transition_finish() -> State {
+        let mut state = scene_state("phrase");
+        state.snapshot.transition.as_mut().unwrap().state = TransitionState::InProgress;
+        let old = state.snapshot.clone();
+        let mut advanced = old.clone();
+        advanced.current_track_id = Some(1_000_001);
+        advanced.next_track_id = Some(1_000_002);
+        advanced.queue = vec![1_000_002];
+        let mut third = old
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        advanced.track_features.push(third);
+        let mut next_transition = old.transition.clone().unwrap();
+        next_transition.from_track_id = Some(1_000_001);
+        next_transition.to_track_id = 1_000_002;
+        next_transition.state = TransitionState::Armed;
+        next_transition.mix_point = 60.0;
+        next_transition.mix_end = 68.0;
+        next_transition.in_point = 4.0;
+        next_transition.in_end = 12.0;
+        next_transition.progress = 0.0;
+        advanced.transition = Some(next_transition);
+        state.apply_event(BrainEvent::Snapshot(advanced));
+        state
+    }
+
+    #[test]
+    fn finished_transition_lingers_old_pair_then_blends_to_the_next_pair() {
+        let mut rt = render_with_poll(lingering_after_transition_finish());
+        let texts = all_text(&rt);
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(texts.contains("Track 1000000"), "old outgoing title: {texts}");
+        assert!(has_key(&rt, "waveform-crossover-playhead"));
+
+        rt.update(|state, tx| {
+            assert!(state.apply_event(BrainEvent::Live(SessionLiveEvent {
+                position: 30.0,
+                runout_seconds: 0.0,
+                planned_remaining_seconds: None,
+                master_left: 0.0,
+                master_right: 0.0,
+            })));
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(all_text(&rt).contains("Track 1000000"));
+
+        rt.update(|state, tx| {
+            assert!(state.apply_event(BrainEvent::Live(SessionLiveEvent {
+                position: 32.0,
+                runout_seconds: 0.0,
+                planned_remaining_seconds: None,
+                master_left: 0.0,
+                master_right: 0.0,
+            })));
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(has_key(&rt, "waveform-blend"), "blend should start at the right edge");
+        assert!(has_key(&rt, "prev-waveform-crossover"));
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(has_key(&rt, "waveform-overlap-chip"));
+        assert!(has_key(&rt, "prev-waveform-overlap-chip"));
+        let blend = element_by_key(&rt, "waveform-blend").rect;
+        let old = element_by_key(&rt, "prev-waveform-crossover").rect;
+        let new = element_by_key(&rt, "waveform-crossover").rect;
+        assert!((old[0] - blend[0]).abs() < 0.5 && (old[1] - blend[1]).abs() < 0.5);
+        assert!((new[0] - blend[0]).abs() < 0.5 && (new[1] - blend[1]).abs() < 0.5);
+        assert!((old[2] - new[2]).abs() < 0.5 && (old[3] - new[3]).abs() < 0.5);
+
+        rt.frame(0.5);
+        assert!(!has_key(&rt, "waveform-blend"));
+        assert!(has_key(&rt, "waveform-crossover"));
+        let texts = all_text(&rt);
+        assert!(!texts.contains("Track 1000000"), "old pair gone: {texts}");
+        assert!(texts.contains("Track 1000002"), "new pair shown: {texts}");
+        assert!(has_key(&rt, "waveform-outgoing-mix-point"));
+        assert_eq!(
+            element_by_key(&rt, "waveform-outgoing-title").text.as_deref(),
+            Some("Track 1000001")
+        );
+        assert_eq!(
+            element_by_key(&rt, "waveform-incoming-title").text.as_deref(),
+            Some("Track 1000002")
+        );
+        let outgoing_header = element_by_key(&rt, "waveform-outgoing-header").rect;
+        let incoming_header = element_by_key(&rt, "waveform-incoming-header").rect;
+        assert!(
+            outgoing_header[1] > incoming_header[1],
+            "the incoming song should stay in the lower lane as outgoing: {outgoing_header:?} / {incoming_header:?}"
+        );
+        assert!(
+            element_by_key(&rt, "waveform-outgoing-mix-point").rect[1]
+                > element_by_key(&rt, "waveform-incoming-mix-in").rect[1],
+            "outgoing markers stay on the lower lane"
+        );
+        let current_card = element_by_key(&rt, "deck-current").rect;
+        let next_card = element_by_key(&rt, "deck-next").rect;
+        assert!(
+            current_card[0] > next_card[0],
+            "the incoming song should stay in the right card: {current_card:?} / {next_card:?}"
+        );
+        assert_eq!(
+            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            Some("Track 1000001")
+        );
+        assert_eq!(
+            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            Some("Track 1000002")
+        );
+        assert!(has_key(&rt, "deck-current-badge"));
+        assert!(has_key(&rt, "deck-next-badge"));
+    }
+
+    #[test]
+    fn overview_strips_keep_songs_in_their_lanes_after_transition_finish() {
+        let mut state = scene_state("overview");
+        let mut advanced = state.snapshot.clone();
+        advanced.current_track_id = Some(1_000_001);
+        advanced.next_track_id = Some(1_000_002);
+        advanced.queue = vec![1_000_002];
+        let mut third = advanced
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        advanced.track_features.push(third);
+        state.apply_event(BrainEvent::Snapshot(advanced));
+        let rt = render(state);
+        assert_eq!(
+            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            Some("Track 1000001")
+        );
+        assert_eq!(
+            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            Some("Track 1000002")
+        );
+        let current_card = element_by_key(&rt, "deck-current").rect;
+        let next_card = element_by_key(&rt, "deck-next").rect;
+        assert!(current_card[0] > next_card[0]);
+        let current_strip = element_by_key(&rt, "waveform-current").rect;
+        let next_strip = element_by_key(&rt, "waveform-next").rect;
+        assert!(
+            current_strip[1] > next_strip[1],
+            "the current strip should stay in the lower lane: {current_strip:?} / {next_strip:?}"
+        );
     }
 
     #[test]

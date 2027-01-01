@@ -17,20 +17,22 @@ use autodj_protocol::{
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    SetPlannedLengthRequest, TrackArtRequest, TrackArtResponse, TrackWaveformRequest,
-    TrackWaveformResponse, TransportState,
+    SetPlannedLengthRequest, TrackArtRequest, TrackArtResponse, TrackFeatures,
+    TrackWaveformRequest, TrackWaveformResponse, TransitionState, TransitionStatus,
+    TransportState,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, Pixels, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
-use crate::waveform::WaveformSummary;
+use crate::waveform::{CrossoverGeometry, WaveformSummary};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
 const NOT_ANALYSED_QUEUE_REASON: &str =
     "Songs need to be analysed before they can be added to the queue";
 const ORDERING_DIALOG_MIN_VISIBLE_SECONDS: f64 = 0.5;
+const CROSSOVER_BLEND_SECONDS: f64 = 0.4;
 const START_EMPTY_QUEUE_WARNING: &str =
     "Queue is empty; open a Crate or add tracks to the Queue to start Automix";
 const START_NEEDS_TWO_ANALYSED_WARNING: &str =
@@ -145,6 +147,20 @@ pub(crate) struct StartSeed {
     pub(crate) response_ok: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LingeringCrossover {
+    pub(crate) transition: TransitionStatus,
+    pub(crate) outgoing_id: usize,
+    pub(crate) incoming_id: usize,
+    pub(crate) outgoing_slot: usize,
+    pub(crate) outgoing: TrackFeatures,
+    pub(crate) incoming: TrackFeatures,
+    pub(crate) geometry: CrossoverGeometry,
+    pub(crate) playhead_u: f64,
+    pub(crate) blend_started: Option<f64>,
+    pub(crate) blend_progress: f32,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
@@ -178,6 +194,8 @@ pub struct State {
     pub(crate) response_errors: BTreeMap<RequestId, String>,
     pub(crate) waveforms: BTreeMap<usize, Option<WaveformSummary>>,
     pub(crate) pending_waveforms: BTreeMap<RequestId, usize>,
+    pub(crate) lingering_crossover: Option<LingeringCrossover>,
+    deck_lanes: [Option<usize>; 2],
     cancelled_lazy: BTreeSet<RequestId>,
     pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
@@ -224,6 +242,8 @@ impl Default for State {
             response_errors: BTreeMap::new(),
             waveforms: BTreeMap::new(),
             pending_waveforms: BTreeMap::new(),
+            lingering_crossover: None,
+            deck_lanes: [None, None],
             cancelled_lazy: BTreeSet::new(),
             next_request_id: 1,
             link: None,
@@ -240,6 +260,57 @@ impl Default for State {
 impl State {
     pub fn is_fixture(&self) -> bool {
         self.fixture
+    }
+
+    /// Fixed left/top and right/bottom deck lanes, falling back to current/next
+    /// slot order when a fixture or direct state setup did not track lanes yet.
+    pub(crate) fn deck_slots(&self) -> [Option<usize>; 2] {
+        let current = self.snapshot.current_track_id;
+        let next = self.snapshot.next_track_id;
+        if slots_match(self.deck_lanes, current, next) {
+            self.deck_lanes
+        } else {
+            [current, next]
+        }
+    }
+
+    pub(crate) fn slot_of(&self, track_id: usize) -> Option<usize> {
+        self.deck_slots()
+            .iter()
+            .position(|slot| *slot == Some(track_id))
+    }
+
+    fn sync_deck_slots(&mut self, next_snapshot: &SessionSnapshot) {
+        let old = self.deck_slots();
+        let current = next_snapshot.current_track_id;
+        let next = next_snapshot.next_track_id;
+        if current.is_none() && next.is_none() {
+            self.deck_lanes = [None, None];
+            return;
+        }
+        if current == next && current.is_some() {
+            self.deck_lanes = [current, next];
+            return;
+        }
+        let cur_pos = current.and_then(|id| old.iter().position(|slot| *slot == Some(id)));
+        let next_pos = next.and_then(|id| old.iter().position(|slot| *slot == Some(id)));
+        let current_slot = match cur_pos {
+            Some(slot) => slot,
+            None => match next_pos {
+                Some(slot) => 1 - slot,
+                None if old[0].is_none() => 0,
+                None if old[1].is_none() => 1,
+                None => 0,
+            },
+        };
+        let mut lanes = [None, None];
+        if let Some(id) = current {
+            lanes[current_slot] = Some(id);
+        }
+        if let Some(id) = next {
+            lanes[1 - current_slot] = Some(id);
+        }
+        self.deck_lanes = lanes;
     }
 
     /// Whether a diagnostic is still inside its on-screen lifetime.
@@ -1126,15 +1197,22 @@ impl State {
         );
     }
 
-    fn deck_media_track_ids<T>(
+    fn lazy_media_track_ids<T>(
         &self,
         cache: &BTreeMap<usize, T>,
         pending: &BTreeMap<RequestId, usize>,
+        include_queue: bool,
     ) -> Vec<usize> {
         let mut track_ids = Vec::new();
+        let queue_ids: &[usize] = if include_queue {
+            &self.snapshot.queue
+        } else {
+            &[]
+        };
         for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
             .into_iter()
             .flatten()
+            .chain(queue_ids.iter().copied())
         {
             if track_ids.contains(&track_id)
                 || !self.track_is_analysed(track_id)
@@ -1148,20 +1226,20 @@ impl State {
         track_ids
     }
 
-    fn deck_art_track_ids(&self) -> Vec<usize> {
-        self.deck_media_track_ids(&self.art, &self.pending_art)
+    fn art_track_ids(&self) -> Vec<usize> {
+        self.lazy_media_track_ids(&self.art, &self.pending_art, true)
     }
 
     fn deck_waveform_track_ids(&self) -> Vec<usize> {
-        self.deck_media_track_ids(&self.waveforms, &self.pending_waveforms)
+        self.lazy_media_track_ids(&self.waveforms, &self.pending_waveforms, false)
     }
 
-    /// Lazily requests cover art for the current and next decks when it is not cached or in flight.
+    /// Lazily requests cover art for the current/next decks and visible Queue rows.
     fn request_deck_art(&mut self) {
         if self.fixture {
             return;
         }
-        for track_id in self.deck_art_track_ids() {
+        for track_id in self.art_track_ids() {
             let params = serde_json::to_value(TrackArtRequest { track_id })
                 .expect("get_track_art params serialize");
             if let Some(request) = self.send_intent_with_id(GET_TRACK_ART_METHOD, params) {
@@ -1236,6 +1314,41 @@ impl State {
         }
     }
 
+    fn reconcile_lingering(&mut self) {
+        let clear = match self.lingering_crossover.as_ref() {
+            Some(linger) => {
+                self.snapshot.playback_state != TransportState::Playing
+                    || self.snapshot.current_track_id != Some(linger.incoming_id)
+                    || transition_for_pair(&self.snapshot).is_some_and(|transition| {
+                        transition.state == TransitionState::InProgress
+                    })
+            }
+            None => false,
+        };
+        if clear {
+            self.lingering_crossover = None;
+        }
+    }
+
+    fn advance_lingering(&mut self, live: &SessionLiveEvent) {
+        let next_started = transition_for_pair(&self.snapshot).is_some_and(|transition| {
+            transition.state == TransitionState::InProgress
+                || (live.position.is_finite() && live.position >= transition.mix_point)
+        });
+        if let Some(linger) = self.lingering_crossover.as_mut()
+            && self.snapshot.current_track_id == Some(linger.incoming_id)
+            && live.position.is_finite()
+        {
+            let u = live.position + linger.geometry.shift;
+            if u.is_finite() {
+                linger.playhead_u = u;
+            }
+        }
+        if next_started {
+            self.lingering_crossover = None;
+        }
+    }
+
     fn request_current_waveforms(&mut self) {
         if self.fixture || self.link.is_none() {
             return;
@@ -1267,6 +1380,10 @@ impl State {
                 }
                 let ordered = snapshot.queue_ordered;
                 let playing = snapshot_session_active(&snapshot);
+                let outgoing_slot = self.snapshot.current_track_id
+                    .and_then(|id| self.slot_of(id))
+                    .unwrap_or(0);
+                let next_linger = lingering_from_transition(&self.snapshot, &snapshot, outgoing_slot);
                 if snapshot.playback_state == TransportState::Stopped {
                     self.stop_confirmation = false;
                     self.close_confirmation = false;
@@ -1276,7 +1393,13 @@ impl State {
                 {
                     self.live = None;
                 }
+                self.sync_deck_slots(&snapshot);
                 self.snapshot = snapshot;
+                if next_linger.is_some() {
+                    self.lingering_crossover = next_linger;
+                } else {
+                    self.reconcile_lingering();
+                }
                 self.request_current_waveforms();
                 if playing {
                     self.ordering_dialog = None;
@@ -1304,6 +1427,7 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                self.advance_lingering(&live);
                 self.live = Some(live);
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
@@ -1413,6 +1537,8 @@ impl State {
                 self.start_request = None;
                 self.retry_start_after_snapshot = false;
                 self.ordering_dialog = None;
+                self.lingering_crossover = None;
+                self.deck_lanes = [None, None];
                 self.connection = ConnectionState::Failed { code, message };
                 true
             }
@@ -1441,8 +1567,32 @@ impl Drop for State {
 }
 
 pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut linger_done = false;
+    if let Some(linger) = state.lingering_crossover.as_mut() {
+        if linger.blend_started.is_none() && linger.playhead_u >= linger.geometry.u1 {
+            linger.blend_started = Some(now);
+            linger.blend_progress = 0.0;
+            changed = true;
+        }
+        if let Some(started) = linger.blend_started {
+            let progress = ((now - started) / CROSSOVER_BLEND_SECONDS).clamp(0.0, 1.0) as f32;
+            if (progress - linger.blend_progress).abs() > 1e-4 {
+                linger.blend_progress = progress;
+                changed = true;
+            }
+            if progress >= 1.0 {
+                linger_done = true;
+            }
+        }
+        tx.wake_after(Duration::ZERO);
+    }
+    if linger_done {
+        state.lingering_crossover = None;
+        changed = true;
+    }
     let Some(dialog) = state.ordering_dialog.as_mut() else {
-        return false;
+        return changed;
     };
     let deadline = match dialog.deadline {
         Some(deadline) => deadline,
@@ -1454,7 +1604,6 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     let ordered = dialog.ordered;
     let phase = ((now * 0.9) % 1.0) as f32;
-    let mut changed = false;
     if (state.ordering_progress_phase - phase).abs() > 1e-4 {
         state.ordering_progress_phase = phase;
         changed = true;
@@ -1485,6 +1634,96 @@ fn cancel_pending_lazy(
             true
         }
     });
+}
+
+pub(crate) fn transition_matches_pair(
+    transition: &TransitionStatus,
+    outgoing_id: Option<usize>,
+    incoming_id: Option<usize>,
+) -> bool {
+    let (Some(outgoing_id), Some(incoming_id)) = (outgoing_id, incoming_id) else {
+        return false;
+    };
+    transition.to_track_id == incoming_id
+        && transition
+            .from_track_id
+            .is_none_or(|from| from == outgoing_id)
+}
+
+pub(crate) fn transition_for_pair(snapshot: &SessionSnapshot) -> Option<&TransitionStatus> {
+    let transition = snapshot.transition.as_ref()?;
+    transition_matches_pair(
+        transition,
+        snapshot.current_track_id,
+        snapshot.next_track_id,
+    )
+    .then_some(transition)
+}
+
+fn slots_match(lanes: [Option<usize>; 2], current: Option<usize>, next: Option<usize>) -> bool {
+    if current == next {
+        return lanes == [current, next];
+    }
+    if let Some(current_id) = current {
+        let Some(slot) = lanes.iter().position(|id| *id == Some(current_id)) else {
+            return false;
+        };
+        lanes[1 - slot] == next
+    } else if let Some(next_id) = next {
+        lanes[0].is_none() && lanes[1] == Some(next_id)
+    } else {
+        lanes == [None, None]
+    }
+}
+
+fn lingering_from_transition(
+    old: &SessionSnapshot,
+    new: &SessionSnapshot,
+    outgoing_slot: usize,
+) -> Option<LingeringCrossover> {
+    if old.playback_state != TransportState::Playing
+        || new.playback_state != TransportState::Playing
+    {
+        return None;
+    }
+    let transition = transition_for_pair(old)?;
+    if transition.state != TransitionState::InProgress {
+        return None;
+    }
+    let outgoing_id = old.current_track_id?;
+    let incoming_id = old.next_track_id?;
+    if new.current_track_id != Some(incoming_id) {
+        return None;
+    }
+    let outgoing = old
+        .track_features
+        .iter()
+        .find(|features| features.track_id == outgoing_id)?
+        .clone();
+    let incoming = old
+        .track_features
+        .iter()
+        .find(|features| features.track_id == incoming_id)?
+        .clone();
+    let geometry = CrossoverGeometry::from_transition(
+        outgoing.bpm,
+        outgoing.beat_grid.beats_per_bar,
+        transition.mix_point,
+        transition.mix_end,
+        transition.in_point,
+    );
+    Some(LingeringCrossover {
+        transition: transition.clone(),
+        outgoing_id,
+        incoming_id,
+        outgoing_slot,
+        outgoing,
+        incoming,
+        geometry,
+        playhead_u: transition.mix_end,
+        blend_started: None,
+        blend_progress: 0.0,
+    })
 }
 
 fn snapshot_session_active(snapshot: &SessionSnapshot) -> bool {
@@ -2000,6 +2239,157 @@ mod tests {
     }
 
     #[test]
+    fn art_requests_include_queue_tracks_but_waveforms_stay_on_the_decks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        state.snapshot.queue = vec![2, 3];
+        let mut library = LibrarySnapshot::default();
+        for track_id in 1..=3 {
+            library.tracks.push(library_track(
+                track_id,
+                "Analysed",
+                AnalysisStatus::Analysed,
+            ));
+        }
+        state.library = library;
+        assert_eq!(state.art_track_ids(), vec![1, 2, 3]);
+        assert_eq!(state.deck_waveform_track_ids(), vec![1, 2]);
+
+        state.art.insert(3, None);
+        assert_eq!(state.art_track_ids(), vec![1, 2]);
+    }
+
+    fn lingering_snapshot() -> SessionSnapshot {
+        let mut snapshot = crate::fixtures::active_snapshot();
+        let transition = snapshot
+            .transition
+            .as_mut()
+            .expect("active fixture has a transition");
+        transition.state = TransitionState::InProgress;
+        transition.mix_point = 20.0;
+        transition.mix_end = 28.0;
+        transition.in_point = 8.0;
+        transition.in_end = 16.0;
+        transition.progress = 1.0;
+        snapshot
+    }
+
+    fn finished_pair_snapshot(old: &SessionSnapshot) -> SessionSnapshot {
+        let mut next = old.clone();
+        next.current_track_id = Some(1_000_001);
+        next.next_track_id = None;
+        next.queue.clear();
+        next.transition = None;
+        next.preload_lock.active = false;
+        next.preload_lock.track_id = None;
+        next
+    }
+
+    fn live_at(position: f64) -> SessionLiveEvent {
+        SessionLiveEvent {
+            position,
+            runout_seconds: 0.0,
+            planned_remaining_seconds: None,
+            master_left: 0.0,
+            master_right: 0.0,
+        }
+    }
+
+    #[test]
+    fn transition_finish_lingers_the_old_pair_until_playhead_exits_and_clears_on_stop() {
+        let mut state = State::default();
+        let old = lingering_snapshot();
+        state.apply_event(BrainEvent::Snapshot(old.clone()));
+        let finished = finished_pair_snapshot(&old);
+        state.apply_event(BrainEvent::Snapshot(finished));
+        let linger = state
+            .lingering_crossover
+            .as_ref()
+            .expect("transition finish should linger the old pair");
+        assert_eq!(linger.outgoing_id, 1_000_000);
+        assert_eq!(linger.incoming_id, 1_000_001);
+        assert_eq!(linger.playhead_u, 28.0);
+        assert!(linger.blend_started.is_none());
+
+        state.apply_event(BrainEvent::Live(live_at(20.0)));
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 32.0);
+        state.apply_event(BrainEvent::Live(live_at(32.0)));
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 44.0);
+
+        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
+        assert!(state.lingering_crossover.is_none());
+    }
+
+    #[test]
+    fn transition_finish_keeps_the_incoming_song_in_its_lane_and_swaps_roles() {
+        let mut state = State::default();
+        let old = lingering_snapshot();
+        state.apply_event(BrainEvent::Snapshot(old.clone()));
+        assert_eq!(state.deck_slots(), [Some(1_000_000), Some(1_000_001)]);
+
+        let mut finished = finished_pair_snapshot(&old);
+        finished.next_track_id = Some(1_000_002);
+        finished.queue = vec![1_000_002];
+        let mut third = old
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        finished.track_features.push(third);
+        state.apply_event(BrainEvent::Snapshot(finished));
+        assert_eq!(
+            state.deck_slots(),
+            [Some(1_000_002), Some(1_000_001)],
+            "incoming stays in the right lane; the new next takes the vacated left lane"
+        );
+
+        state.apply_event(BrainEvent::Live(live_at(32.0)));
+        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
+        assert_eq!(state.deck_slots(), [None, None]);
+    }
+
+    #[test]
+    fn lingering_requires_an_in_progress_transition_and_clears_when_the_next_mix_starts() {
+        let mut state = State::default();
+        let mut armed = lingering_snapshot();
+        armed.transition.as_mut().unwrap().state = TransitionState::Armed;
+        state.apply_event(BrainEvent::Snapshot(armed.clone()));
+        state.apply_event(BrainEvent::Snapshot(finished_pair_snapshot(&armed)));
+        assert!(state.lingering_crossover.is_none());
+
+        let old = lingering_snapshot();
+        let mut finished = finished_pair_snapshot(&old);
+        let mut next_transition = old.transition.clone().unwrap();
+        next_transition.from_track_id = Some(1_000_001);
+        next_transition.to_track_id = 1_000_002;
+        next_transition.mix_point = 60.0;
+        next_transition.mix_end = 68.0;
+        next_transition.state = TransitionState::Armed;
+        finished.next_track_id = Some(1_000_002);
+        let mut third = old
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        finished.track_features.push(third);
+        finished.transition = Some(next_transition);
+
+        state.apply_event(BrainEvent::Snapshot(old));
+        state.apply_event(BrainEvent::Snapshot(finished));
+        assert!(state.lingering_crossover.is_some());
+        state.apply_event(BrainEvent::Live(live_at(60.0)));
+        assert!(
+            state.lingering_crossover.is_none(),
+            "lingering must clear when the next pair's Mix point arrives"
+        );
+    }
+
+    #[test]
     fn deck_art_requests_skip_unanalysed_cached_and_pending_tracks() {
         let mut state = State::default();
         state.snapshot.current_track_id = Some(1);
@@ -2012,18 +2402,18 @@ mod tests {
         ));
         library.tracks.push(library_track(2, "Analysed", AnalysisStatus::Analysed));
         state.library = library.clone();
-        assert_eq!(state.deck_art_track_ids(), vec![2]);
+        assert_eq!(state.art_track_ids(), vec![2]);
 
         state.art.insert(2, None);
-        assert!(state.deck_art_track_ids().is_empty());
+        assert!(state.art_track_ids().is_empty());
         state.art.clear();
         state.pending_art.insert(10, 2);
-        assert!(state.deck_art_track_ids().is_empty());
+        assert!(state.art_track_ids().is_empty());
         state.pending_art.clear();
 
         library.tracks[0].analysis_status = AnalysisStatus::Analysed;
         state.library = library;
-        assert_eq!(state.deck_art_track_ids(), vec![1, 2]);
+        assert_eq!(state.art_track_ids(), vec![1, 2]);
     }
 
     #[test]

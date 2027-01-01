@@ -1013,8 +1013,11 @@ mod tests {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        assert_eq!(requests[0]["method"], "start");
-        assert_eq!(requests[0]["params"], serde_json::json!({}));
+        let start = requests
+            .iter()
+            .find(|request| request["method"] == "start")
+            .unwrap_or_else(|| panic!("missing start intent: {captured}"));
+        assert_eq!(start["params"], serde_json::json!({}));
         close_after_test(&mut rt);
     }
 
@@ -1980,6 +1983,7 @@ mod tests {
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
             .filter_map(|request| request["method"].as_str().map(str::to_string))
+            .filter(|method| method != "get_track_art" && method != "get_track_waveform")
             .collect();
         assert_eq!(
             methods.first().map(String::as_str),

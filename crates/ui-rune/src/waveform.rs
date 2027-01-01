@@ -300,6 +300,7 @@ pub(crate) fn crossover_version(
     incoming_summary: Option<&WaveformSummary>,
     incoming_phrases: &[WaveformPhrase],
     incoming_duration: f64,
+    outgoing_on_top: bool,
     geometry: CrossoverGeometry,
 ) -> u64 {
     let mut version = outgoing_summary.map_or(0, |summary| summary.version)
@@ -316,6 +317,7 @@ pub(crate) fn crossover_version(
         geometry.mix_point.to_bits(),
         geometry.mix_end.to_bits(),
         geometry.shift.to_bits(),
+        u64::from(outgoing_on_top),
     ] {
         version = version.rotate_left(11) ^ word;
     }
@@ -330,6 +332,7 @@ pub(crate) fn crossover_shape(
     incoming_bands: &[[f32; 3]],
     incoming_phrases: &[WaveformPhrase],
     incoming_duration: f64,
+    outgoing_on_top: bool,
     geometry: CrossoverGeometry,
     size: [f32; 2],
 ) -> Shape {
@@ -344,34 +347,34 @@ pub(crate) fn crossover_shape(
     let scale = h / CROSSOVER_PANEL_HEIGHT;
     let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 2048);
     let mut shape = Shape::with_capacity(columns * 6 + outgoing_phrases.len() + incoming_phrases.len() + 2);
-    shape = push_crossover_lane(
-        shape,
-        outgoing_bands,
-        outgoing_phrases,
-        outgoing_duration,
-        0.0,
-        geometry,
-        false,
-        w,
-        columns,
-        scale,
-        CROSSOVER_OUTGOING_CENTER,
-        CROSSOVER_OUTGOING_PHRASE_TOP,
-    );
-    shape = push_crossover_lane(
-        shape,
-        incoming_bands,
-        incoming_phrases,
-        incoming_duration,
-        geometry.shift,
-        geometry,
-        true,
-        w,
-        columns,
-        scale,
-        CROSSOVER_INCOMING_CENTER,
-        CROSSOVER_INCOMING_PHRASE_TOP,
-    );
+    let push = |shape: Shape, outgoing: bool, top: bool| {
+        let (bands, phrases, duration, shift) = if outgoing {
+            (outgoing_bands, outgoing_phrases, outgoing_duration, 0.0)
+        } else {
+            (incoming_bands, incoming_phrases, incoming_duration, geometry.shift)
+        };
+        let (center_y, phrase_top) = if top {
+            (CROSSOVER_OUTGOING_CENTER, CROSSOVER_OUTGOING_PHRASE_TOP)
+        } else {
+            (CROSSOVER_INCOMING_CENTER, CROSSOVER_INCOMING_PHRASE_TOP)
+        };
+        push_crossover_lane(
+            shape,
+            bands,
+            phrases,
+            duration,
+            shift,
+            geometry,
+            !outgoing,
+            w,
+            columns,
+            scale,
+            center_y,
+            phrase_top,
+        )
+    };
+    shape = push(shape, outgoing_on_top, true);
+    shape = push(shape, !outgoing_on_top, false);
     shape
 }
 
@@ -826,6 +829,7 @@ mod tests {
             &incoming_bands,
             &incoming_phrases,
             180.0,
+            true,
             geometry,
             [600.0, 134.0],
         );
@@ -860,10 +864,37 @@ mod tests {
             &[],
             &[],
             180.0,
+            true,
             geometry,
             [600.0, 134.0],
         );
         assert!(empty.ops.is_empty(), "empty summaries draw no geometry");
+
+        let swapped = crossover_shape(
+            &outgoing_bands,
+            &outgoing_phrases,
+            40.0,
+            &incoming_bands,
+            &incoming_phrases,
+            180.0,
+            false,
+            geometry,
+            [600.0, 134.0],
+        );
+        let incoming_top = swapped.ops.iter().any(|op| match op {
+            rune::shape::Op::Rect { rect, color, .. } => {
+                (color.a - 0.26).abs() < 1e-3 && rect[1] + rect[3] * 0.5 < 67.0
+            }
+            _ => false,
+        });
+        assert!(incoming_top, "incoming ghost bars should draw in the top lane");
+        let outgoing_bottom = swapped.ops.iter().any(|op| match op {
+            rune::shape::Op::Rect { rect, color, .. } => {
+                color.a > 0.99 && rect[1] + rect[3] * 0.5 > 67.0
+            }
+            _ => false,
+        });
+        assert!(outgoing_bottom, "outgoing bars should draw in the bottom lane");
     }
 
     #[test]
@@ -881,6 +912,7 @@ mod tests {
             Some(&in_summary),
             &in_phrases,
             180.0,
+            true,
             geometry,
         );
         assert_ne!(
@@ -892,6 +924,20 @@ mod tests {
                 Some(&in_summary),
                 &in_phrases,
                 180.0,
+                false,
+                geometry,
+            )
+        );
+        assert_ne!(
+            version,
+            crossover_version(
+                Some(&out_summary),
+                &out_phrases,
+                40.0,
+                Some(&in_summary),
+                &in_phrases,
+                180.0,
+                true,
                 shifted,
             )
         );
@@ -904,6 +950,7 @@ mod tests {
                 Some(&in_summary),
                 &in_phrases,
                 180.0,
+                true,
                 geometry,
             )
         );
@@ -916,6 +963,7 @@ mod tests {
                 Some(&in_summary),
                 &in_phrases,
                 180.0,
+                true,
                 geometry,
             )
         );
