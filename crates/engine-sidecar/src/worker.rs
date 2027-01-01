@@ -4,8 +4,8 @@ use std::thread;
 
 use autodj_protocol::TrackFeatures;
 use opendj_engine::Track;
-use opendj_engine::cover::{self, Cover};
-use opendj_engine::track::{Marker, Source};
+use opendj_engine::cover::Cover;
+use opendj_engine::track::Marker;
 
 use crate::import::{self, ResolvedImport};
 use autodj_engine_sidecar::pipeline;
@@ -137,10 +137,7 @@ fn run_analysis(batches: Receiver<Vec<AnalyseTask>>, events: Sender<WorkerEvent>
         });
         let sent = match result {
             Ok(analysed) => {
-                let art = match &analysed.track.source {
-                    Source::File(path) => cover::find(path, &analysed.track.album),
-                    _ => None,
-                };
+                let art = crate::library::cover_for(&analysed.track);
                 events.send(WorkerEvent::Finished {
                     track_id,
                     track: Box::new(analysed.track),

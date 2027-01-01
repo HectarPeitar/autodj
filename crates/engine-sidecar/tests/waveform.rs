@@ -56,6 +56,12 @@ fn waveform_summary_persists_across_restart_and_reuses_stored_analysis() {
     let accepted = engine.analyse_request(2, &[track_id]);
     assert_eq!(accepted.queued, [track_id]);
     let _ = engine.wait_for_analysis(&[track_id]);
+    assert_eq!(
+        stored_summary_len(root, track_id),
+        Some(256 * 4),
+        "analysis should persist the waveform summary before any lazy read"
+    );
+    fs::remove_dir_all(root.join("cache")).expect("remove openDJ overview cache");
     let first = waveform(&mut engine, 3, track_id);
     assert_eq!(first.track_id, track_id);
     assert_overview_shape(&first.slices);

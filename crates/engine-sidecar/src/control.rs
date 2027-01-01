@@ -26,7 +26,6 @@ use autodj_protocol::{
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use opendj_engine::cover::Cover;
-use opendj_engine::track::Source;
 use opendj_engine::{Marker, Track};
 use opendj_library::Library;
 use serde_json::Value;
@@ -339,7 +338,7 @@ impl<W: Write> Server<W> {
                 &track,
                 &phrase_markers,
                 &features,
-                art.as_ref(),
+                art,
                 &waveform,
             ) {
                 Ok(()) => {
@@ -363,7 +362,7 @@ impl<W: Write> Server<W> {
         track: &Track,
         phrase_markers: &[Marker],
         features: &TrackFeatures,
-        art: Option<&Cover>,
+        art: Option<Cover>,
         waveform: &[[u8; 4]],
     ) -> Result<(), String> {
         self.library
@@ -375,8 +374,12 @@ impl<W: Write> Server<W> {
         self.features.save(features)?;
         match art {
             Some(cover) => {
-                self.features
-                    .save_art(features.track_id, cover.width, cover.height, &cover.rgba)?
+                let stored = StoredArt {
+                    width: cover.width,
+                    height: cover.height,
+                    rgba: cover.rgba,
+                };
+                self.features.save_art(features.track_id, &stored)?;
             }
             None => self.features.clear_art(features.track_id)?,
         }
@@ -635,12 +638,7 @@ impl<W: Write> Server<W> {
     }
 
     fn track_art(&self, track_id: usize) -> Result<TrackArtResponse, (&'static str, String)> {
-        let track = find_track(&self.library, track_id).map_err(|_| {
-            (
-                "track_not_found",
-                format!("track {track_id} not found in Library"),
-            )
-        })?;
+        let track = find_track_for_lookup(&self.library, track_id)?;
         let features = self
             .features
             .load(track_id)
@@ -657,21 +655,19 @@ impl<W: Write> Server<W> {
             .map_err(|message| ("library_failed", message))?;
         let art = match stored {
             Some(stored) => Some(stored),
-            None => match &track.source {
-                Source::File(path) => match opendj_engine::cover::find(path, &track.album) {
-                    Some(cover) => {
-                        self.features
-                            .save_art(track_id, cover.width, cover.height, &cover.rgba)
-                            .map_err(|message| ("library_failed", message))?;
-                        Some(StoredArt {
-                            width: cover.width,
-                            height: cover.height,
-                            rgba: cover.rgba,
-                        })
-                    }
-                    None => None,
-                },
-                _ => None,
+            None => match crate::library::cover_for(&track) {
+                Some(cover) => {
+                    let stored = StoredArt {
+                        width: cover.width,
+                        height: cover.height,
+                        rgba: cover.rgba,
+                    };
+                    self.features
+                        .save_art(track_id, &stored)
+                        .map_err(|message| ("library_failed", message))?;
+                    Some(stored)
+                }
+                None => None,
             },
         };
         let art = art.map(|art| CoverArt {
@@ -680,6 +676,50 @@ impl<W: Write> Server<W> {
             rgba_base64: BASE64_STANDARD.encode(&art.rgba),
         });
         Ok(TrackArtResponse { track_id, art })
+    }
+
+    fn track_waveform(
+        &self,
+        track_id: usize,
+    ) -> Result<TrackWaveformResponse, (&'static str, String)> {
+        let features = self
+            .features
+            .load(track_id)
+            .map_err(|message| ("library_failed", message))?;
+        if features.is_none() {
+            return Err(self.missing_features_error(track_id));
+        }
+        if let Some(slices) = self
+            .features
+            .load_waveform(track_id)
+            .map_err(|message| ("library_failed", message))?
+        {
+            return Ok(TrackWaveformResponse { track_id, slices });
+        }
+        let track = find_track_for_lookup(&self.library, track_id)?;
+        match crate::library::overview_for(&track) {
+            Some(slices) => {
+                self.features
+                    .save_waveform(track_id, &slices)
+                    .map_err(|message| ("library_failed", message))?;
+                Ok(TrackWaveformResponse { track_id, slices })
+            }
+            None => Err((
+                "waveform_unavailable",
+                format!("waveform summary for track {track_id} is unavailable"),
+            )),
+        }
+    }
+
+    fn missing_features_error(&self, track_id: usize) -> (&'static str, String) {
+        match self.library.all_tracks(|_| true) {
+            Ok(tracks) if tracks.iter().any(|track| track.id == track_id) => (
+                "not_analysed",
+                unanalysed_message(&[track_id]).expect("one unanalysed track"),
+            ),
+            Ok(_) => track_not_found(track_id),
+            Err(error) => ("library_failed", format!("failed to read Library: {error}")),
+        }
     }
 
     fn library_list(&self) -> Result<LibraryListResponse, String> {
@@ -847,108 +887,19 @@ impl<W: Write> Server<W> {
                     )),
                 }
             }
-            TRACK_WAVEFORM_METHOD => {
-                match serde_json::from_value::<TrackWaveformRequest>(request.params) {
-                    Ok(params) => {
-                        let track_id = params.track_id;
-                        match self.features.load(track_id) {
-                            Ok(Some(_)) => match self.features.load_waveform(track_id) {
-                                Ok(Some(slices)) => RequestResult::Respond(response_ok(
-                                    id,
-                                    TrackWaveformResponse { track_id, slices },
-                                )),
-                                Ok(None) => {
-                                    let track = match find_track(&self.library, track_id) {
-                                        Ok(track) => track,
-                                        Err(message) => {
-                                            return RequestResult::Respond(Message::response_error(
-                                                id,
-                                                "library_failed",
-                                                message,
-                                            ));
-                                        }
-                                    };
-                                    let overview = match &track.source {
-                                        opendj_engine::track::Source::File(path) => {
-                                            opendj_engine::cache::overview(path)
-                                        }
-                                        _ => None,
-                                    };
-                                    match overview {
-                                        Some(slices) => {
-                                            if let Err(message) =
-                                                self.features.save_waveform(track_id, &slices)
-                                            {
-                                                return RequestResult::Respond(
-                                                    Message::response_error(
-                                                        id,
-                                                        "library_failed",
-                                                        message,
-                                                    ),
-                                                );
-                                            }
-                                            RequestResult::Respond(response_ok(
-                                                id,
-                                                TrackWaveformResponse { track_id, slices },
-                                            ))
-                                        }
-                                        None => RequestResult::Respond(Message::response_error(
-                                            id,
-                                            "waveform_unavailable",
-                                            format!(
-                                                "waveform summary for track {track_id} is unavailable"
-                                            ),
-                                        )),
-                                    }
-                                }
-                                Err(message) => RequestResult::Respond(Message::response_error(
-                                    id,
-                                    "library_failed",
-                                    message,
-                                )),
-                            },
-                            Ok(None) => {
-                                let exists = match self.library.all_tracks(|_| true) {
-                                    Ok(tracks) => {
-                                        tracks.iter().any(|track| track.id == track_id)
-                                    }
-                                    Err(error) => {
-                                        return RequestResult::Respond(Message::response_error(
-                                            id,
-                                            "library_failed",
-                                            format!("failed to read Library: {error}"),
-                                        ));
-                                    }
-                                };
-                                if exists {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "not_analysed",
-                                        unanalysed_message(&[track_id])
-                                            .expect("one unanalysed track"),
-                                    ))
-                                } else {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "track_not_found",
-                                        format!("track {track_id} not found in Library"),
-                                    ))
-                                }
-                            }
-                            Err(message) => RequestResult::Respond(Message::response_error(
-                                id,
-                                "library_failed",
-                                message,
-                            )),
-                        }
+            TRACK_WAVEFORM_METHOD => match decode_params::<TrackWaveformRequest>(&request.params) {
+                Ok(params) => match self.track_waveform(params.track_id) {
+                    Ok(response) => RequestResult::Respond(response_ok(id, response)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
                     }
-                    Err(error) => RequestResult::Respond(Message::response_error(
-                        id,
-                        "invalid_request",
-                        format!("invalid track_waveform params: {error}"),
-                    )),
-                }
-            }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid track_waveform params: {message}"),
+                )),
+            },
             TRACK_FEATURES_METHOD => {
                 match serde_json::from_value::<TrackFeaturesRequest>(request.params) {
                     Ok(params) => {
@@ -963,30 +914,8 @@ impl<W: Write> Server<W> {
                         match self.features.load(track_id) {
                             Ok(Some(features)) => RequestResult::Respond(response_ok(id, features)),
                             Ok(None) => {
-                                let exists = match self.library.all_tracks(|_| true) {
-                                    Ok(tracks) => tracks.iter().any(|track| track.id == track_id),
-                                    Err(error) => {
-                                        return RequestResult::Respond(Message::response_error(
-                                            id,
-                                            "library_failed",
-                                            format!("failed to read Library: {error}"),
-                                        ));
-                                    }
-                                };
-                                if exists {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "not_analysed",
-                                        unanalysed_message(&[track_id])
-                                            .expect("one unanalysed track"),
-                                    ))
-                                } else {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "track_not_found",
-                                        format!("track {track_id} not found in Library"),
-                                    ))
-                                }
+                                let (code, message) = self.missing_features_error(track_id);
+                                RequestResult::Respond(Message::response_error(id, code, message))
                             }
                             Err(message) => RequestResult::Respond(Message::response_error(
                                 id,
@@ -1266,6 +1195,26 @@ impl<W: Write> Server<W> {
             )),
         }
     }
+}
+
+fn track_not_found(track_id: usize) -> (&'static str, String) {
+    (
+        "track_not_found",
+        format!("track {track_id} not found in Library"),
+    )
+}
+
+fn find_track_for_lookup(
+    library: &Library,
+    track_id: usize,
+) -> Result<opendj_engine::Track, (&'static str, String)> {
+    let tracks = library
+        .all_tracks(|_| true)
+        .map_err(|error| ("library_failed", format!("failed to read Library: {error}")))?;
+    tracks
+        .into_iter()
+        .find(|track| track.id == track_id)
+        .ok_or_else(|| track_not_found(track_id))
 }
 
 fn find_track(library: &Library, track_id: usize) -> Result<opendj_engine::Track, String> {

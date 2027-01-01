@@ -2,6 +2,7 @@
 
 use autodj_protocol::{AnalysisStatus, LibraryTrack, TrackFeatures};
 use opendj_engine::Track;
+use opendj_engine::cover::{self, Cover};
 use opendj_engine::track::Source;
 
 /// Trims a metadata tag and maps blank tags to unknown (`None`).
@@ -24,6 +25,22 @@ pub fn display_title(track: &Track) -> String {
         }
     }
     format!("Track {}", track.id)
+}
+
+/// Extracts cover art from one track's source file, if it is a file-backed track.
+pub fn cover_for(track: &Track) -> Option<Cover> {
+    match &track.source {
+        Source::File(path) => cover::find(path, &track.album),
+        _ => None,
+    }
+}
+
+/// Loads the stored waveform overview for one track's source file, if file-backed.
+pub fn overview_for(track: &Track) -> Option<Vec<[u8; 4]>> {
+    match &track.source {
+        Source::File(path) => opendj_engine::cache::overview(path),
+        _ => None,
+    }
 }
 
 /// Builds the Library list record for one track with stored features (if any).

@@ -64,13 +64,7 @@ impl FeatureStore {
         Ok(())
     }
 
-    pub fn save_art(
-        &self,
-        track_id: usize,
-        width: u32,
-        height: u32,
-        rgba: &[u8],
-    ) -> Result<(), String> {
+    pub fn save_art(&self, track_id: usize, art: &StoredArt) -> Result<(), String> {
         self.db
             .execute(
                 "INSERT INTO autodj_track_art (track_id, width, height, rgba) VALUES (?1, ?2, ?3, ?4)
@@ -78,7 +72,12 @@ impl FeatureStore {
                     width = excluded.width,
                     height = excluded.height,
                     rgba = excluded.rgba",
-                params![track_id as i64, i64::from(width), i64::from(height), rgba],
+                params![
+                    track_id as i64,
+                    i64::from(art.width),
+                    i64::from(art.height),
+                    art.rgba.as_slice()
+                ],
             )
             .map_err(|error| format!("failed to save cover art: {error}"))?;
         Ok(())

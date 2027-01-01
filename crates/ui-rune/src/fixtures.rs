@@ -293,7 +293,7 @@ fn seed_waveforms(state: &mut State) {
             .collect();
         state
             .waveforms
-            .insert(track_id, WaveformSummary::from_slices(&slices));
+            .insert(track_id, Some(WaveformSummary::from_slices(&slices)));
     }
 }
 

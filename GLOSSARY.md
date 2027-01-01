@@ -184,6 +184,7 @@ The change from the outgoing **Track** to the incoming one; the **Engine** execu
 **Mix in**:
 The point in the incoming **Track** where its playback starts during a **Transition**.
 _Avoid_: in point
+Protocol field: `in_point` (matching the **Mix plan** field); the incoming overlap end is `in_end`. UI labels stay Mix in / Overlap ends.
 
 **Mix out**:
 The point in the outgoing **Track** where the **Transition** out of it starts.

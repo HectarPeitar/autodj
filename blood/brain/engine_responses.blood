@@ -13,9 +13,7 @@ pub fn handle_engine_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     if error is .Some(err) {
-        if request.kind != PendingKind.TrackArt {
-            logs.error(err.code, err.message, .None, .None)
-        }
+        logs.error(err.code, err.message, .None, .None)
     }
     match request.kind {
         .Import => handle_import_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, move ok, move error, line),
@@ -792,10 +790,11 @@ fn handle_track_waveform_response(
     line: str,
 ) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
     if error is .Some(err) {
-        match request.ui_id {
-            .Some(ui_id) => if reply_error(mut logs, ui_id, err.code, err.message) { .Continue } else { .ExitOk },
-            .None => .Continue,
+        let sent = match request.ui_id {
+            .Some(ui_id) => reply_error(mut logs, ui_id, err.code, err.message),
+            .None => true,
         }
+        if sent { .Continue } else { .ExitOk }
     } else {
         let decoded: Option<protocol.TrackWaveformResponse> = decode_success_payload(move ok)
         match move decoded {

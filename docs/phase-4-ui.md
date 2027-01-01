@@ -159,9 +159,10 @@ section titles. Built from a small `Kit` derived from that palette on top of
   `Custom` and `Reset` appear on the overlap chip. Default fade has no drag
   handles in v1; free (non-snapping) adjustment is Phase 5.5.
 - **Deck cards** (current and next): album art (real cover or placeholder),
-  title/artist, full track duration (`m:ss`; no negative remaining time until
-  live playback position exists), native analysed BPM between duration and key,
-  Camelot key, and a mini-waveform area showing a neutral `Waveform pending`
+  title/artist, remaining time (current live from playback position; next from
+  its Mix in (`in_point`) when armed/playing, else full track duration;
+  formatted like live remaining, e.g. `-m:ss`), native analysed BPM between
+  duration and key, Camelot key, and a mini-waveform area showing a neutral `Waveform pending`
   placeholder until waveform summaries are wired. The planned mini waveform
   uses phrase colours and two mix markers: current shows Mix point and Mix end;
   next shows Mix in and the overlap end mapped onto the next track's timeline;

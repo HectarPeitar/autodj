@@ -453,17 +453,38 @@ fn push_crossover_lane(
         let total = sum.clamp(0.04, 1.0);
         let bar_h = (total * 2.0 * max_half).max(0.55);
         let y0 = cy - bar_h * 0.5;
-        let high_h = (bar_h * high / sum).max(0.55);
-        let mid_h = (bar_h * mid_band / sum).max(0.55);
-        let low_h = (bar_h * low / sum).max(0.55);
         let alpha = opacity(u);
         let x = i as f32 * pitch;
-        shape = shape
-            .rect([x, y0, bar_w, high_h], tint(BAND_HIGH, alpha))
-            .rect([x, y0 + high_h, bar_w, mid_h], tint(BAND_MID, alpha))
-            .rect([x, y0 + high_h + mid_h, bar_w, low_h], tint(BAND_LOW, alpha));
+        shape = push_three_band_bar(
+            shape,
+            x,
+            y0,
+            bar_w,
+            bar_h,
+            [low, mid_band, high],
+            alpha,
+        );
     }
     shape
+}
+
+fn push_three_band_bar(
+    shape: Shape,
+    x: f32,
+    y0: f32,
+    width: f32,
+    height: f32,
+    [low, mid_band, high]: [f32; 3],
+    opacity: f32,
+) -> Shape {
+    let sum = low + mid_band + high;
+    let high_h = (height * high / sum).max(0.55);
+    let mid_h = (height * mid_band / sum).max(0.55);
+    let low_h = (height * low / sum).max(0.55);
+    shape
+        .rect([x, y0, width, high_h], tint(BAND_HIGH, opacity))
+        .rect([x, y0 + high_h, width, mid_h], tint(BAND_MID, opacity))
+        .rect([x, y0 + high_h + mid_h, width, low_h], tint(BAND_LOW, opacity))
 }
 
 /// Builds one full-track waveform at the laid-out size.
@@ -517,13 +538,15 @@ pub(crate) fn waveform_shape(
         let x = i as f32 * pitch;
         match style {
             WaveformStyle::ThreeBand => {
-                let high_h = (bar_h * high / sum).max(0.55);
-                let mid_h = (bar_h * mid_band / sum).max(0.55);
-                let low_h = (bar_h * low / sum).max(0.55);
-                shape = shape
-                    .rect([x, y0, bar_w, high_h], BAND_HIGH)
-                    .rect([x, y0 + high_h, bar_w, mid_h], BAND_MID)
-                    .rect([x, y0 + high_h + mid_h, bar_w, low_h], BAND_LOW);
+                shape = push_three_band_bar(
+                    shape,
+                    x,
+                    y0,
+                    bar_w,
+                    bar_h,
+                    [low, mid_band, high],
+                    1.0,
+                );
             }
             WaveformStyle::Phrase => {
                 let seconds = if duration.is_finite() && duration > 0.0 {
