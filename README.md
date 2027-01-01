@@ -18,7 +18,7 @@ See [PLAN.md](PLAN.md) for the architecture, scope and build order, and [GLOSSAR
 
 ## Run headless
 
-Build the Engine sidecar, terminal driver and Brain (Rust and Blood 0.0.27):
+Build the Engine sidecar, terminal driver and Brain (Rust and Blood 0.0.30):
 
 ```sh
 cargo build -p autodj-terminal-driver -p autodj-engine-sidecar --offline

@@ -208,7 +208,7 @@ Every transition log records the outgoing and incoming track, the chosen points,
 
 ## Rune and Blood experiments
 
-Rune and Blood are both pre-release. Pin Rune to a revision and Blood to a compiler version (Blood 0.0.27), and record the versions in the repo (`Cargo.lock` and `compat/UPSTREAM.md`).
+Rune and Blood are both pre-release. Pin Rune to a revision and Blood to a compiler version (Blood 0.0.30), and record the versions in the repo (`Cargo.lock` and `compat/UPSTREAM.md`).
 
 Both projects currently say they do not take outside pull requests. Contribution is mainly minimal issues and reproducers:
 
@@ -254,7 +254,7 @@ autodj/
 
 ### Phase 0: bootstrap
 
-- [x] Create the Rust workspace with `crates/protocol`, `crates/engine-sidecar`, `crates/ui-rune` and `crates/terminal-driver`; pin Rune to a `dev` revision and Blood to 0.0.27; record in `compat/UPSTREAM.md`.
+- [x] Create the Rust workspace with `crates/protocol`, `crates/engine-sidecar`, `crates/ui-rune` and `crates/terminal-driver`; pin Rune to a `dev` revision and Blood to 0.0.30; record in `compat/UPSTREAM.md`.
 - [x] Add `compat/UPSTREAM.md`.
 - [x] Set up the openDJ dependency: local path during development, pinned public git rev for builds.
 

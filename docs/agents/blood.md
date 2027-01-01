@@ -1,6 +1,6 @@
 # Blood package workflow
 
-The Brain is a Blood package in `blood/brain`; its toolchain is pinned in `blood/brain/package.blood` (0.0.27).
+The Brain is a Blood package in `blood/brain`; its toolchain is pinned in `blood/brain/package.blood` (0.0.30).
 
 Run commands from `blood/brain`:
 
@@ -11,7 +11,7 @@ Run commands from `blood/brain`:
 
 ## Offline references
 
-The pinned toolchain ships guides at `~/.blood/toolchains/v0.0.27/share/guide/` and the agent reference at `~/.blood/toolchains/v0.0.27/share/skill/SKILL.md`; `blood guide` exposes the same material. Read `effects.md`, `testing.md`, `traps.md` and `SKILL.md` before guessing at services or derives.
+The pinned toolchain ships guides at `~/.blood/toolchains/v0.0.30/share/guide/` and the agent reference at `~/.blood/toolchains/v0.0.30/share/skill/SKILL.md`; `blood guide` exposes the same material. Read `effects.md`, `testing.md`, `traps.md` and `SKILL.md` before guessing at services or derives.
 
 ## Gotchas
 
