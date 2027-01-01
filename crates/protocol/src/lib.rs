@@ -8,6 +8,8 @@ use serde_json::Value;
 
 mod analysis;
 pub use analysis::*;
+mod art;
+pub use art::*;
 mod library;
 pub use library::*;
 mod mix_plan;
@@ -16,6 +18,8 @@ mod transition;
 pub use transition::*;
 mod ui_brain;
 pub use ui_brain::*;
+mod waveform;
+pub use waveform::*;
 
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;

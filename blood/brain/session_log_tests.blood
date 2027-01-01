@@ -61,6 +61,8 @@ test "session logs create both JSONL files under AUTODJ_LOG_DIR and write valid 
                 state: protocol.TransitionState.Armed,
                 mix_point: 40.0,
                 mix_end: 48.0,
+                in_point: 0.5,
+                in_end: 8.5,
                 progress: 0.0,
                 fallback_reason: .None,
                 warning: .None,

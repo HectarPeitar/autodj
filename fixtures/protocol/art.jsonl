@@ -1,0 +1,8 @@
+{"type":"request","id":50,"method":"track_art","params":{"track_id":1000000}}
+{"type":"response","id":50,"ok":{"track_id":1000000,"art":{"width":2,"height":2,"rgba_base64":"/wAA/wD/AP8AAP///////w=="}}}
+{"type":"response","id":51,"ok":{"track_id":1000001,"art":null}}
+{"type":"response","id":52,"error":{"code":"not_analysed","message":"track 1000002 has not been analysed"}}
+{"type":"request","id":60,"method":"get_track_art","params":{"track_id":1000000}}
+{"type":"response","id":60,"ok":{"track_id":1000000,"art":{"width":2,"height":2,"rgba_base64":"/wAA/wD/AP8AAP///////w=="}}}
+{"type":"response","id":61,"ok":{"track_id":1000001,"art":null}}
+{"type":"response","id":62,"error":{"code":"track_not_found","message":"track 1000002 not found in Library"}}

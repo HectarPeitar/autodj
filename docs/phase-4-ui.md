@@ -151,7 +151,10 @@ section titles. Built from a small `Kit` derived from that palette on top of
   with an armed transition (outgoing fixed reference and incoming on a shared
   zoomed timeline around the transition, ±8 bars, shaded overlap column,
   ghosted pre-load/faded-out regions and overlap chip) is deferred with
-  waveform rendering.
+  waveform rendering. The two waveform lanes are fixed slots (top and bottom):
+  a track stays in its lane when a transition finishes, and the new next track
+  takes the vacated lane while the Outgoing/Incoming roles move to the
+  appropriate lanes.
 - **Crossover adjustment**: while a phrase-plan transition is armed, the
   outgoing lane is fixed; drag the shaded overlap block or its edge grips to
   move/resize the transition window, or drag the incoming lane to slide the
@@ -159,13 +162,17 @@ section titles. Built from a small `Kit` derived from that palette on top of
   `Custom` and `Reset` appear on the overlap chip. Default fade has no drag
   handles in v1; free (non-snapping) adjustment is Phase 5.5.
 - **Deck cards** (current and next): album art (real cover or placeholder),
-  title/artist, full track duration (`m:ss`; no negative remaining time until
-  live playback position exists), native analysed BPM between duration and key,
-  Camelot key, and a mini-waveform area showing a neutral `Waveform pending`
+  title/artist, remaining time (current live from playback position; next from
+  its Mix in (`in_point`) when armed/playing, else full track duration;
+  formatted like live remaining, e.g. `-m:ss`), native analysed BPM between
+  duration and key, Camelot key, and a mini-waveform area showing a neutral `Waveform pending`
   placeholder until waveform summaries are wired. The planned mini waveform
   uses phrase colours and two mix markers: current shows Mix point and Mix end;
   next shows Mix in and the overlap end mapped onto the next track's timeline;
-  Default fade shows its window; no markers when no transition is armed.
+  Default fade shows its window; no markers when no transition is armed. The
+  two cards are fixed slots (left and right): a track stays in its card across
+  a transition, the new next track takes the vacated card, and only the
+  Current/Next badges swap.
 - **Transport row**: centered `[Pause/Resume] [Start Automix / Stop] [Next]`.
   Stop while playing asks "End the session? Music fades out."; confirming
   fades out and returns the window to the stopped state ready for another

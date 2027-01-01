@@ -112,6 +112,8 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
             mode: autodj.brain.protocol.ArmMode.PhrasePlan,
             mix_point: 40.0,
             mix_end: 48.0,
+            in_point: 0.5,
+            in_end: 8.5,
             plan: .Some(plan.clone()),
             warning: .None,
             fallback_reason: .None,
@@ -121,6 +123,7 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
     assert planned.status.to_track_id == 11u64
     assert planned.status.state == autodj.brain.protocol.TransitionState.Armed
     assert planned.status.mode == autodj.brain.protocol.ArmMode.PhrasePlan
+    assert planned.status.in_point == 0.5 && planned.status.in_end == 8.5
     assert planned.status.fallback_reason is .None
     assert planned.status.warning is .None
     assert planned.warnings.is_empty()
@@ -144,12 +147,15 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
             mode: autodj.brain.protocol.ArmMode.DefaultFade,
             mix_point: 178.0,
             mix_end: 180.0,
+            in_point: 0.0,
+            in_end: 2.0,
             plan: .None,
             warning: .None,
             fallback_reason: .None,
         },
     )
     assert fade.status.fallback_reason == .Some(autodj.brain.protocol.MixPlanFallbackReason.NoUsablePlan)
+    assert fade.status.in_point == 0.0 && fade.status.in_end == 2.0
     assert fade.status.warning == .Some("no phrase mix fits; using Default fade")
     assert fade.status.warning == .Some("no phrase mix fits; using Default fade")
     assert fade.warnings.len() == 1u64
@@ -167,6 +173,8 @@ test "Arm decision returns armed status, fallback reason, warning and diagnostic
             mode: autodj.brain.protocol.ArmMode.DefaultFade,
             mix_point: 178.0,
             mix_end: 180.0,
+            in_point: 0.0,
+            in_end: 2.0,
             plan: .None,
             warning: .Some("track 11 has not been analysed; using Default fade"),
             fallback_reason: .Some(autodj.brain.protocol.MixPlanFallbackReason.MissingFeatures),
@@ -198,6 +206,8 @@ test "Transition log details are pure over the fixed pair features and status" {
         state: autodj.brain.protocol.TransitionState.Armed,
         mix_point: 40.0,
         mix_end: 48.0,
+        in_point: 0.5,
+        in_end: 8.5,
         progress: 0.0,
         fallback_reason: .None,
         warning: .None,

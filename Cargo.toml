@@ -17,6 +17,7 @@ license = "GPL-2.0-or-later"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
 rune = { git = "https://github.com/anomalyco/rune", rev = "f8bb970ecb55b73fb1ff41a4cf7fc3c613368a6e", features = ["native-file-dialog"] }
 opendj-app-core = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }
 opendj-control = { git = "https://github.com/openwave-studio/opendj", rev = "de162c35015e13c0ce53d83bda2cc0ffeb3a8451", default-features = false }

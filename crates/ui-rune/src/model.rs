@@ -1,31 +1,38 @@
 //! UI-owned state: the latest Session and Library snapshots, the Brain link,
 //! local search/sort controls and failure status.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
-    CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DEFAULT_MASTER_GAIN,
-    DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
-    LibrarySnapshot, LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest,
-    MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    CREATE_CRATE_METHOD, CoverArt, Crate, CrateTracksRequest, CreateCrateRequest,
+    DEFAULT_MASTER_GAIN, DELETE_CRATE_METHOD, DeleteCrateRequest, GET_TRACK_ART_METHOD,
+    GET_TRACK_WAVEFORM_METHOD, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
+    LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, MoveQueueEntryRequest, NEXT_METHOD,
+    ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD,
+    QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    SetPlannedLengthRequest, TransportState,
+    SetPlannedLengthRequest, TrackArtRequest, TrackArtResponse, TrackFeatures,
+    TrackWaveformRequest, TrackWaveformResponse, TransitionState, TransitionStatus,
+    TransportState,
 };
-use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, TextEdit, Tx};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, Pixels, TextEdit, Tx};
 
 use crate::brain::{BrainEvent, BrainLink};
+use crate::waveform::{CrossoverGeometry, WaveformSummary};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(5);
 const NOT_ANALYSED_QUEUE_REASON: &str =
     "Songs need to be analysed before they can be added to the queue";
 const ORDERING_DIALOG_MIN_VISIBLE_SECONDS: f64 = 0.5;
+const CROSSOVER_BLEND_SECONDS: f64 = 0.4;
 const START_EMPTY_QUEUE_WARNING: &str =
     "Queue is empty; open a Crate or add tracks to the Queue to start Automix";
 const START_NEEDS_TWO_ANALYSED_WARNING: &str =
@@ -140,11 +147,27 @@ pub(crate) struct StartSeed {
     pub(crate) response_ok: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LingeringCrossover {
+    pub(crate) transition: TransitionStatus,
+    pub(crate) outgoing_id: usize,
+    pub(crate) incoming_id: usize,
+    pub(crate) outgoing_slot: usize,
+    pub(crate) outgoing: TrackFeatures,
+    pub(crate) incoming: TrackFeatures,
+    pub(crate) geometry: CrossoverGeometry,
+    pub(crate) playhead_u: f64,
+    pub(crate) blend_started: Option<f64>,
+    pub(crate) blend_progress: f32,
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
     pub library: LibrarySnapshot,
     pub live: Option<SessionLiveEvent>,
+    pub(crate) art: BTreeMap<usize, Option<Pixels>>,
+    pub(crate) pending_art: BTreeMap<RequestId, usize>,
     pub(crate) search: TextEdit,
     pub(crate) sort_column: LibrarySortColumn,
     pub(crate) sort_ascending: bool,
@@ -169,6 +192,11 @@ pub struct State {
     pub(crate) retry_start_after_snapshot: bool,
     pub(crate) action_error: Option<String>,
     pub(crate) response_errors: BTreeMap<RequestId, String>,
+    pub(crate) waveforms: BTreeMap<usize, Option<WaveformSummary>>,
+    pub(crate) pending_waveforms: BTreeMap<RequestId, usize>,
+    pub(crate) lingering_crossover: Option<LingeringCrossover>,
+    deck_lanes: [Option<usize>; 2],
+    cancelled_lazy: BTreeSet<RequestId>,
     pub(crate) next_request_id: u64,
     pub(crate) link: Option<BrainLink>,
     pub(crate) fixture: bool,
@@ -186,6 +214,8 @@ impl Default for State {
             snapshot: empty_snapshot(),
             library: LibrarySnapshot::default(),
             live: None,
+            art: BTreeMap::new(),
+            pending_art: BTreeMap::new(),
             search: TextEdit::new(""),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
@@ -210,6 +240,11 @@ impl Default for State {
             retry_start_after_snapshot: false,
             action_error: None,
             response_errors: BTreeMap::new(),
+            waveforms: BTreeMap::new(),
+            pending_waveforms: BTreeMap::new(),
+            lingering_crossover: None,
+            deck_lanes: [None, None],
+            cancelled_lazy: BTreeSet::new(),
             next_request_id: 1,
             link: None,
             fixture: false,
@@ -225,6 +260,57 @@ impl Default for State {
 impl State {
     pub fn is_fixture(&self) -> bool {
         self.fixture
+    }
+
+    /// Fixed left/top and right/bottom deck lanes, falling back to current/next
+    /// slot order when a fixture or direct state setup did not track lanes yet.
+    pub(crate) fn deck_slots(&self) -> [Option<usize>; 2] {
+        let current = self.snapshot.current_track_id;
+        let next = self.snapshot.next_track_id;
+        if slots_match(self.deck_lanes, current, next) {
+            self.deck_lanes
+        } else {
+            [current, next]
+        }
+    }
+
+    pub(crate) fn slot_of(&self, track_id: usize) -> Option<usize> {
+        self.deck_slots()
+            .iter()
+            .position(|slot| *slot == Some(track_id))
+    }
+
+    fn sync_deck_slots(&mut self, next_snapshot: &SessionSnapshot) {
+        let old = self.deck_slots();
+        let current = next_snapshot.current_track_id;
+        let next = next_snapshot.next_track_id;
+        if current.is_none() && next.is_none() {
+            self.deck_lanes = [None, None];
+            return;
+        }
+        if current == next && current.is_some() {
+            self.deck_lanes = [current, next];
+            return;
+        }
+        let cur_pos = current.and_then(|id| old.iter().position(|slot| *slot == Some(id)));
+        let next_pos = next.and_then(|id| old.iter().position(|slot| *slot == Some(id)));
+        let current_slot = match cur_pos {
+            Some(slot) => slot,
+            None => match next_pos {
+                Some(slot) => 1 - slot,
+                None if old[0].is_none() => 0,
+                None if old[1].is_none() => 1,
+                None => 0,
+            },
+        };
+        let mut lanes = [None, None];
+        if let Some(id) = current {
+            lanes[current_slot] = Some(id);
+        }
+        if let Some(id) = next {
+            lanes[1 - current_slot] = Some(id);
+        }
+        self.deck_lanes = lanes;
     }
 
     /// Whether a diagnostic is still inside its on-screen lifetime.
@@ -1087,12 +1173,79 @@ impl State {
         });
     }
 
+    pub(crate) fn waveform(&self, track_id: usize) -> Option<&WaveformSummary> {
+        self.waveforms.get(&track_id).and_then(Option::as_ref)
+    }
+
     pub fn request_reanalyse(&mut self, track_id: usize) {
+        self.invalidate_lazy(track_id);
         let params = serde_json::to_value(ReanalyseTracksRequest {
             track_ids: vec![track_id],
         })
         .expect("reanalyse_tracks params serialize");
         self.send_intent(REANALYSE_TRACKS_METHOD, params);
+    }
+
+    fn invalidate_lazy(&mut self, track_id: usize) {
+        self.art.remove(&track_id);
+        cancel_pending_lazy(&mut self.pending_art, track_id, &mut self.cancelled_lazy);
+        self.waveforms.remove(&track_id);
+        cancel_pending_lazy(
+            &mut self.pending_waveforms,
+            track_id,
+            &mut self.cancelled_lazy,
+        );
+    }
+
+    fn lazy_media_track_ids<T>(
+        &self,
+        cache: &BTreeMap<usize, T>,
+        pending: &BTreeMap<RequestId, usize>,
+        include_queue: bool,
+    ) -> Vec<usize> {
+        let mut track_ids = Vec::new();
+        let queue_ids: &[usize] = if include_queue {
+            &self.snapshot.queue
+        } else {
+            &[]
+        };
+        for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
+            .into_iter()
+            .flatten()
+            .chain(queue_ids.iter().copied())
+        {
+            if track_ids.contains(&track_id)
+                || !self.track_is_analysed(track_id)
+                || cache.contains_key(&track_id)
+                || pending.values().any(|pending| *pending == track_id)
+            {
+                continue;
+            }
+            track_ids.push(track_id);
+        }
+        track_ids
+    }
+
+    fn art_track_ids(&self) -> Vec<usize> {
+        self.lazy_media_track_ids(&self.art, &self.pending_art, true)
+    }
+
+    fn deck_waveform_track_ids(&self) -> Vec<usize> {
+        self.lazy_media_track_ids(&self.waveforms, &self.pending_waveforms, false)
+    }
+
+    /// Lazily requests cover art for the current/next decks and visible Queue rows.
+    fn request_deck_art(&mut self) {
+        if self.fixture {
+            return;
+        }
+        for track_id in self.art_track_ids() {
+            let params = serde_json::to_value(TrackArtRequest { track_id })
+                .expect("get_track_art params serialize");
+            if let Some(request) = self.send_intent_with_id(GET_TRACK_ART_METHOD, params) {
+                self.pending_art.insert(request, track_id);
+            }
+        }
     }
 
     /// Starts the Brain link on a background thread and routes its events into `handle`.
@@ -1144,6 +1297,8 @@ impl State {
                     return false;
                 }
                 self.link = Some(link);
+                self.request_deck_art();
+                self.request_current_waveforms();
                 false
             }
             Err(message) => {
@@ -1155,6 +1310,56 @@ impl State {
                     message,
                 };
                 true
+            }
+        }
+    }
+
+    fn reconcile_lingering(&mut self) {
+        let clear = match self.lingering_crossover.as_ref() {
+            Some(linger) => {
+                self.snapshot.playback_state != TransportState::Playing
+                    || self.snapshot.current_track_id != Some(linger.incoming_id)
+                    || transition_for_pair(&self.snapshot).is_some_and(|transition| {
+                        transition.state == TransitionState::InProgress
+                    })
+            }
+            None => false,
+        };
+        if clear {
+            self.lingering_crossover = None;
+        }
+    }
+
+    fn advance_lingering(&mut self, live: &SessionLiveEvent) {
+        let next_started = transition_for_pair(&self.snapshot).is_some_and(|transition| {
+            transition.state == TransitionState::InProgress
+                || (live.position.is_finite() && live.position >= transition.mix_point)
+        });
+        if let Some(linger) = self.lingering_crossover.as_mut()
+            && self.snapshot.current_track_id == Some(linger.incoming_id)
+            && live.position.is_finite()
+        {
+            let u = live.position + linger.geometry.shift;
+            if u.is_finite() {
+                linger.playhead_u = u;
+            }
+        }
+        if next_started {
+            self.lingering_crossover = None;
+        }
+    }
+
+    fn request_current_waveforms(&mut self) {
+        if self.fixture || self.link.is_none() {
+            return;
+        }
+        for track_id in self.deck_waveform_track_ids() {
+            let params = serde_json::to_value(TrackWaveformRequest { track_id })
+                .expect("get_track_waveform params serialize");
+            if let Some(request_id) =
+                self.send_intent_with_id(GET_TRACK_WAVEFORM_METHOD, params)
+            {
+                self.pending_waveforms.insert(request_id, track_id);
             }
         }
     }
@@ -1175,6 +1380,10 @@ impl State {
                 }
                 let ordered = snapshot.queue_ordered;
                 let playing = snapshot_session_active(&snapshot);
+                let outgoing_slot = self.snapshot.current_track_id
+                    .and_then(|id| self.slot_of(id))
+                    .unwrap_or(0);
+                let next_linger = lingering_from_transition(&self.snapshot, &snapshot, outgoing_slot);
                 if snapshot.playback_state == TransportState::Stopped {
                     self.stop_confirmation = false;
                     self.close_confirmation = false;
@@ -1184,7 +1393,14 @@ impl State {
                 {
                     self.live = None;
                 }
+                self.sync_deck_slots(&snapshot);
                 self.snapshot = snapshot;
+                if next_linger.is_some() {
+                    self.lingering_crossover = next_linger;
+                } else {
+                    self.reconcile_lingering();
+                }
+                self.request_current_waveforms();
                 if playing {
                     self.ordering_dialog = None;
                     self.start_seed = None;
@@ -1204,12 +1420,14 @@ impl State {
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
+                self.request_deck_art();
                 true
             }
             BrainEvent::Live(live) => {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                self.advance_lingering(&live);
                 self.live = Some(live);
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
@@ -1220,14 +1438,49 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                for track in &library.tracks {
+                    if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
+                        self.invalidate_lazy(track.track_id);
+                    }
+                }
                 self.library = library;
                 self.sanitize_library_view();
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
+                self.request_deck_art();
+                self.request_current_waveforms();
                 true
             }
             BrainEvent::Response { id, result } => {
+                if self.cancelled_lazy.remove(&id) {
+                    return false;
+                }
+                if let Some(track_id) = self.pending_art.remove(&id) {
+                    let pixels = match &result {
+                        Ok(value) =>
+                            serde_json::from_value::<TrackArtResponse>(value.clone())
+                                .ok()
+                                .filter(|response| response.track_id == track_id)
+                                .and_then(|response| response.art)
+                                .and_then(|art| decode_cover_pixels(&art)),
+                        Err(_) => None,
+                    };
+                    self.art.insert(track_id, pixels);
+                    return true;
+                }
+                if let Some(track_id) = self.pending_waveforms.remove(&id) {
+                    let summary = match &result {
+                        Ok(value) =>
+                            serde_json::from_value::<TrackWaveformResponse>(value.clone())
+                                .ok()
+                                .filter(|response| response.track_id == track_id)
+                                .map(|response| WaveformSummary::from_response(&response)),
+                        Err(_) => None,
+                    };
+                    self.waveforms.insert(track_id, summary);
+                    return true;
+                }
                 if self.start_seed.is_some_and(|seed| seed.request == id) {
                     if result.is_ok() {
                         // The Brain sends the seeded snapshot after the response.
@@ -1284,6 +1537,8 @@ impl State {
                 self.start_request = None;
                 self.retry_start_after_snapshot = false;
                 self.ordering_dialog = None;
+                self.lingering_crossover = None;
+                self.deck_lanes = [None, None];
                 self.connection = ConnectionState::Failed { code, message };
                 true
             }
@@ -1312,8 +1567,32 @@ impl Drop for State {
 }
 
 pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let mut linger_done = false;
+    if let Some(linger) = state.lingering_crossover.as_mut() {
+        if linger.blend_started.is_none() && linger.playhead_u >= linger.geometry.u1 {
+            linger.blend_started = Some(now);
+            linger.blend_progress = 0.0;
+            changed = true;
+        }
+        if let Some(started) = linger.blend_started {
+            let progress = ((now - started) / CROSSOVER_BLEND_SECONDS).clamp(0.0, 1.0) as f32;
+            if (progress - linger.blend_progress).abs() > 1e-4 {
+                linger.blend_progress = progress;
+                changed = true;
+            }
+            if progress >= 1.0 {
+                linger_done = true;
+            }
+        }
+        tx.wake_after(Duration::ZERO);
+    }
+    if linger_done {
+        state.lingering_crossover = None;
+        changed = true;
+    }
     let Some(dialog) = state.ordering_dialog.as_mut() else {
-        return false;
+        return changed;
     };
     let deadline = match dialog.deadline {
         Some(deadline) => deadline,
@@ -1325,7 +1604,6 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     };
     let ordered = dialog.ordered;
     let phase = ((now * 0.9) % 1.0) as f32;
-    let mut changed = false;
     if (state.ordering_progress_phase - phase).abs() > 1e-4 {
         state.ordering_progress_phase = phase;
         changed = true;
@@ -1341,6 +1619,111 @@ pub fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.ordering_dialog = None;
     state.send_start();
     true
+}
+
+fn cancel_pending_lazy(
+    pending: &mut BTreeMap<RequestId, usize>,
+    track_id: usize,
+    cancelled: &mut BTreeSet<RequestId>,
+) {
+    pending.retain(|request, pending_track| {
+        if *pending_track == track_id {
+            cancelled.insert(*request);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+pub(crate) fn transition_matches_pair(
+    transition: &TransitionStatus,
+    outgoing_id: Option<usize>,
+    incoming_id: Option<usize>,
+) -> bool {
+    let (Some(outgoing_id), Some(incoming_id)) = (outgoing_id, incoming_id) else {
+        return false;
+    };
+    transition.to_track_id == incoming_id
+        && transition
+            .from_track_id
+            .is_none_or(|from| from == outgoing_id)
+}
+
+pub(crate) fn transition_for_pair(snapshot: &SessionSnapshot) -> Option<&TransitionStatus> {
+    let transition = snapshot.transition.as_ref()?;
+    transition_matches_pair(
+        transition,
+        snapshot.current_track_id,
+        snapshot.next_track_id,
+    )
+    .then_some(transition)
+}
+
+fn slots_match(lanes: [Option<usize>; 2], current: Option<usize>, next: Option<usize>) -> bool {
+    if current == next {
+        return lanes == [current, next];
+    }
+    if let Some(current_id) = current {
+        let Some(slot) = lanes.iter().position(|id| *id == Some(current_id)) else {
+            return false;
+        };
+        lanes[1 - slot] == next
+    } else if let Some(next_id) = next {
+        lanes[0].is_none() && lanes[1] == Some(next_id)
+    } else {
+        lanes == [None, None]
+    }
+}
+
+fn lingering_from_transition(
+    old: &SessionSnapshot,
+    new: &SessionSnapshot,
+    outgoing_slot: usize,
+) -> Option<LingeringCrossover> {
+    if old.playback_state != TransportState::Playing
+        || new.playback_state != TransportState::Playing
+    {
+        return None;
+    }
+    let transition = transition_for_pair(old)?;
+    if transition.state != TransitionState::InProgress {
+        return None;
+    }
+    let outgoing_id = old.current_track_id?;
+    let incoming_id = old.next_track_id?;
+    if new.current_track_id != Some(incoming_id) {
+        return None;
+    }
+    let outgoing = old
+        .track_features
+        .iter()
+        .find(|features| features.track_id == outgoing_id)?
+        .clone();
+    let incoming = old
+        .track_features
+        .iter()
+        .find(|features| features.track_id == incoming_id)?
+        .clone();
+    let geometry = CrossoverGeometry::from_transition(
+        outgoing.bpm,
+        outgoing.beat_grid.beats_per_bar,
+        transition.mix_point,
+        transition.mix_end,
+        transition.in_point,
+    );
+    Some(LingeringCrossover {
+        transition: transition.clone(),
+        outgoing_id,
+        incoming_id,
+        outgoing_slot,
+        outgoing,
+        incoming,
+        geometry,
+        playhead_u: transition.mix_end,
+        blend_started: None,
+        blend_progress: 0.0,
+    })
 }
 
 fn snapshot_session_active(snapshot: &SessionSnapshot) -> bool {
@@ -1376,6 +1759,17 @@ fn status_rank(status: &AnalysisStatus) -> u8 {
         AnalysisStatus::Analysed => 2,
         AnalysisStatus::Failed { .. } => 3,
     }
+}
+
+pub(crate) fn decode_cover_pixels(art: &CoverArt) -> Option<Pixels> {
+    let bytes = BASE64_STANDARD.decode(art.rgba_base64.as_bytes()).ok()?;
+    let expected = (art.width as usize)
+        .checked_mul(art.height as usize)?
+        .checked_mul(4)?;
+    if expected == 0 || bytes.len() != expected {
+        return None;
+    }
+    Some(Pixels::from_rgba(art.width, art.height, bytes))
 }
 
 pub fn empty_snapshot() -> SessionSnapshot {
@@ -1640,5 +2034,471 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
         assert!(state.apply_event(link_closed()));
         assert!(matches!(state.connection, ConnectionState::Failed { .. }));
+    }
+    #[test]
+    fn cover_art_bytes_decode_to_pixels_and_reject_malformed_payloads() {
+        let art = CoverArt {
+            width: 2,
+            height: 2,
+            rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+        };
+        let pixels = decode_cover_pixels(&art).expect("valid 2x2 cover");
+        assert_eq!(pixels.size(), (2, 2));
+        assert_eq!(
+            pixels.rgba(),
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255
+            ]
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                width: 3,
+                height: 2,
+                ..art.clone()
+            })
+            .is_none(),
+            "wrong byte length is rejected"
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                rgba_base64: "not base64!".into(),
+                ..art.clone()
+            })
+            .is_none(),
+            "invalid base64 is rejected"
+        );
+        assert!(
+            decode_cover_pixels(&CoverArt {
+                width: 0,
+                height: 0,
+                rgba_base64: String::new(),
+            })
+            .is_none(),
+            "empty art is rejected"
+        );
+    }
+
+    #[test]
+    fn lazy_art_responses_fill_the_cache_without_error_notices() {
+        let mut state = State::default();
+        state.pending_art.insert(7, 1_000_000);
+        let payload = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_000,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        })
+        .expect("encode art response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 7,
+            result: Ok(payload),
+        }));
+        assert!(state.art[&1_000_000].is_some());
+        assert!(state.pending_art.is_empty());
+
+        state.pending_art.insert(8, 1_000_001);
+        assert!(
+            state.apply_event(BrainEvent::Response {
+                id: 8,
+                result: Ok(serde_json::to_value(TrackArtResponse {
+                    track_id: 1_000_001,
+                    art: None,
+                })
+                .expect("encode null art response")),
+            })
+        );
+        assert!(state.art[&1_000_001].is_none());
+
+        state.pending_art.insert(9, 1_000_002);
+        assert!(state.apply_event(response_error(9, "not_analysed", "missing features")));
+        assert!(state.art[&1_000_002].is_none());
+        assert!(state.pending_art.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
+
+        state.pending_art.insert(10, 1_000_003);
+        let wrong_track = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_000,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        })
+        .expect("encode mismatched art response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 10,
+            result: Ok(wrong_track),
+        }));
+        assert!(state.art[&1_000_003].is_none());
+    }
+
+    fn cached_waveform() -> Option<WaveformSummary> {
+        Some(WaveformSummary::from_slices(&[[200, 190, 80, 64]]))
+    }
+
+    fn library_track(track_id: usize, title: &str, analysis_status: AnalysisStatus) -> LibraryTrack {
+        LibraryTrack {
+            track_id,
+            title: title.into(),
+            artist: None,
+            album: None,
+            duration: 0.0,
+            bpm: 0.0,
+            key: String::new(),
+            energy_rating: None,
+            analysis_status,
+        }
+    }
+
+    #[test]
+    fn reanalyse_and_unanalysed_library_status_invalidate_cached_art_and_waveforms() {
+        let mut state = State::default();
+        state.art.insert(1_000_000, None);
+        state.pending_art.insert(11, 1_000_000);
+        state.waveforms.insert(1_000_000, cached_waveform());
+        state.pending_waveforms.insert(12, 1_000_000);
+        state.request_reanalyse(1_000_000);
+        assert!(!state.art.contains_key(&1_000_000));
+        assert!(state.pending_art.is_empty());
+        assert!(!state.waveforms.contains_key(&1_000_000));
+        assert!(state.pending_waveforms.is_empty());
+
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1_000_001,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        state.art.insert(1_000_001, None);
+        state.waveforms.insert(1_000_001, cached_waveform());
+        state.pending_waveforms.insert(13, 1_000_001);
+        state.apply_event(BrainEvent::LibrarySnapshot(library.clone()));
+        assert!(!state.art.contains_key(&1_000_001));
+        assert!(!state.waveforms.contains_key(&1_000_001));
+        assert!(state.pending_waveforms.is_empty());
+
+        state.art.insert(1_000_001, None);
+        state.waveforms.insert(1_000_001, cached_waveform());
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.apply_event(BrainEvent::LibrarySnapshot(library));
+        assert!(state.art.contains_key(&1_000_001));
+        assert!(state.waveforms.contains_key(&1_000_001));
+    }
+
+    #[test]
+    fn cancelled_lazy_requests_ignore_late_success_and_error_replies() {
+        let mut state = State::default();
+        state.pending_art.insert(21, 1_000_000);
+        state.pending_waveforms.insert(22, 1_000_000);
+        state.request_reanalyse(1_000_000);
+        assert!(!state.apply_event(response_error(21, "not_analysed", "missing features")));
+        let payload = serde_json::to_value(TrackWaveformResponse {
+            track_id: 1_000_000,
+            slices: vec![[200, 190, 80, 64]],
+        })
+        .expect("encode waveform response");
+        assert!(!state.apply_event(BrainEvent::Response {
+            id: 22,
+            result: Ok(payload),
+        }));
+        assert!(state.art.is_empty());
+        assert!(state.waveforms.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
+
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1_000_001,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        state.pending_art.insert(23, 1_000_001);
+        state.pending_waveforms.insert(24, 1_000_001);
+        state.apply_event(BrainEvent::LibrarySnapshot(library));
+        let payload = serde_json::to_value(TrackArtResponse {
+            track_id: 1_000_001,
+            art: None,
+        })
+        .expect("encode art response");
+        assert!(!state.apply_event(BrainEvent::Response {
+            id: 23,
+            result: Ok(payload),
+        }));
+        assert!(!state.apply_event(response_error(
+            24,
+            "waveform_unavailable",
+            "waveform summary for track 1000001 is unavailable",
+        )));
+        assert!(state.art.is_empty());
+        assert!(state.waveforms.is_empty());
+        assert!(state.response_errors.is_empty());
+        assert!(state.notices.is_empty());
+    }
+
+    #[test]
+    fn art_requests_include_queue_tracks_but_waveforms_stay_on_the_decks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        state.snapshot.queue = vec![2, 3];
+        let mut library = LibrarySnapshot::default();
+        for track_id in 1..=3 {
+            library.tracks.push(library_track(
+                track_id,
+                "Analysed",
+                AnalysisStatus::Analysed,
+            ));
+        }
+        state.library = library;
+        assert_eq!(state.art_track_ids(), vec![1, 2, 3]);
+        assert_eq!(state.deck_waveform_track_ids(), vec![1, 2]);
+
+        state.art.insert(3, None);
+        assert_eq!(state.art_track_ids(), vec![1, 2]);
+    }
+
+    fn lingering_snapshot() -> SessionSnapshot {
+        let mut snapshot = crate::fixtures::active_snapshot();
+        let transition = snapshot
+            .transition
+            .as_mut()
+            .expect("active fixture has a transition");
+        transition.state = TransitionState::InProgress;
+        transition.mix_point = 20.0;
+        transition.mix_end = 28.0;
+        transition.in_point = 8.0;
+        transition.in_end = 16.0;
+        transition.progress = 1.0;
+        snapshot
+    }
+
+    fn finished_pair_snapshot(old: &SessionSnapshot) -> SessionSnapshot {
+        let mut next = old.clone();
+        next.current_track_id = Some(1_000_001);
+        next.next_track_id = None;
+        next.queue.clear();
+        next.transition = None;
+        next.preload_lock.active = false;
+        next.preload_lock.track_id = None;
+        next
+    }
+
+    fn live_at(position: f64) -> SessionLiveEvent {
+        SessionLiveEvent {
+            position,
+            runout_seconds: 0.0,
+            planned_remaining_seconds: None,
+            master_left: 0.0,
+            master_right: 0.0,
+        }
+    }
+
+    #[test]
+    fn transition_finish_lingers_the_old_pair_until_playhead_exits_and_clears_on_stop() {
+        let mut state = State::default();
+        let old = lingering_snapshot();
+        state.apply_event(BrainEvent::Snapshot(old.clone()));
+        let finished = finished_pair_snapshot(&old);
+        state.apply_event(BrainEvent::Snapshot(finished));
+        let linger = state
+            .lingering_crossover
+            .as_ref()
+            .expect("transition finish should linger the old pair");
+        assert_eq!(linger.outgoing_id, 1_000_000);
+        assert_eq!(linger.incoming_id, 1_000_001);
+        assert_eq!(linger.playhead_u, 28.0);
+        assert!(linger.blend_started.is_none());
+
+        state.apply_event(BrainEvent::Live(live_at(20.0)));
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 32.0);
+        state.apply_event(BrainEvent::Live(live_at(32.0)));
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 44.0);
+
+        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
+        assert!(state.lingering_crossover.is_none());
+    }
+
+    #[test]
+    fn transition_finish_keeps_the_incoming_song_in_its_lane_and_swaps_roles() {
+        let mut state = State::default();
+        let old = lingering_snapshot();
+        state.apply_event(BrainEvent::Snapshot(old.clone()));
+        assert_eq!(state.deck_slots(), [Some(1_000_000), Some(1_000_001)]);
+
+        let mut finished = finished_pair_snapshot(&old);
+        finished.next_track_id = Some(1_000_002);
+        finished.queue = vec![1_000_002];
+        let mut third = old
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        finished.track_features.push(third);
+        state.apply_event(BrainEvent::Snapshot(finished));
+        assert_eq!(
+            state.deck_slots(),
+            [Some(1_000_002), Some(1_000_001)],
+            "incoming stays in the right lane; the new next takes the vacated left lane"
+        );
+
+        state.apply_event(BrainEvent::Live(live_at(32.0)));
+        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
+        assert_eq!(state.deck_slots(), [None, None]);
+    }
+
+    #[test]
+    fn lingering_requires_an_in_progress_transition_and_clears_when_the_next_mix_starts() {
+        let mut state = State::default();
+        let mut armed = lingering_snapshot();
+        armed.transition.as_mut().unwrap().state = TransitionState::Armed;
+        state.apply_event(BrainEvent::Snapshot(armed.clone()));
+        state.apply_event(BrainEvent::Snapshot(finished_pair_snapshot(&armed)));
+        assert!(state.lingering_crossover.is_none());
+
+        let old = lingering_snapshot();
+        let mut finished = finished_pair_snapshot(&old);
+        let mut next_transition = old.transition.clone().unwrap();
+        next_transition.from_track_id = Some(1_000_001);
+        next_transition.to_track_id = 1_000_002;
+        next_transition.mix_point = 60.0;
+        next_transition.mix_end = 68.0;
+        next_transition.state = TransitionState::Armed;
+        finished.next_track_id = Some(1_000_002);
+        let mut third = old
+            .track_features
+            .iter()
+            .find(|features| features.track_id == 1_000_001)
+            .unwrap()
+            .clone();
+        third.track_id = 1_000_002;
+        finished.track_features.push(third);
+        finished.transition = Some(next_transition);
+
+        state.apply_event(BrainEvent::Snapshot(old));
+        state.apply_event(BrainEvent::Snapshot(finished));
+        assert!(state.lingering_crossover.is_some());
+        state.apply_event(BrainEvent::Live(live_at(60.0)));
+        assert!(
+            state.lingering_crossover.is_none(),
+            "lingering must clear when the next pair's Mix point arrives"
+        );
+    }
+
+    #[test]
+    fn deck_art_requests_skip_unanalysed_cached_and_pending_tracks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        library.tracks.push(library_track(2, "Analysed", AnalysisStatus::Analysed));
+        state.library = library.clone();
+        assert_eq!(state.art_track_ids(), vec![2]);
+
+        state.art.insert(2, None);
+        assert!(state.art_track_ids().is_empty());
+        state.art.clear();
+        state.pending_art.insert(10, 2);
+        assert!(state.art_track_ids().is_empty());
+        state.pending_art.clear();
+
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.library = library;
+        assert_eq!(state.art_track_ids(), vec![1, 2]);
+    }
+
+    #[test]
+    fn deck_waveform_requests_skip_unanalysed_cached_failed_and_pending_tracks() {
+        let mut state = State::default();
+        state.snapshot.current_track_id = Some(1);
+        state.snapshot.next_track_id = Some(2);
+        let mut library = LibrarySnapshot::default();
+        library.tracks.push(library_track(
+            1,
+            "Analysing",
+            AnalysisStatus::Analysing { progress: 0.5 },
+        ));
+        library.tracks.push(library_track(2, "Analysed", AnalysisStatus::Analysed));
+        state.library = library.clone();
+        assert_eq!(state.deck_waveform_track_ids(), vec![2]);
+
+        state.waveforms.insert(2, cached_waveform());
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.waveforms.insert(2, None);
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.waveforms.clear();
+        state.pending_waveforms.insert(10, 2);
+        assert!(state.deck_waveform_track_ids().is_empty());
+        state.pending_waveforms.clear();
+
+        library.tracks[0].analysis_status = AnalysisStatus::Analysed;
+        state.library = library;
+        assert_eq!(state.deck_waveform_track_ids(), vec![1, 2]);
+    }
+
+    #[test]
+    fn waveform_responses_cache_by_track_and_lazy_failures_stay_quiet() {
+        let mut state = State::default();
+        state.pending_waveforms.insert(7, 10);
+        let payload = serde_json::to_value(TrackWaveformResponse {
+            track_id: 10,
+            slices: vec![[200, 190, 80, 64], [0, 0, 85, 85]],
+        })
+        .expect("encode waveform response");
+        assert!(state.apply_event(BrainEvent::Response {
+            id: 7,
+            result: Ok(payload),
+        }));
+        assert!(!state.pending_waveforms.contains_key(&7));
+        let cached = state
+            .waveform(10)
+            .expect("cached waveform");
+        assert_eq!(cached.bands.len(), 2);
+        assert!(state.response_errors.is_empty());
+
+        state.pending_waveforms.insert(8, 11);
+        assert!(state.apply_event(response_error(
+            8,
+            "not_analysed",
+            "track 11 has not been analysed",
+        )));
+        assert!(!state.pending_waveforms.contains_key(&8));
+        assert!(matches!(state.waveforms.get(&11), Some(None)));
+        state.pending_waveforms.insert(9, 12);
+        assert!(state.apply_event(response_error(
+            9,
+            "waveform_unavailable",
+            "waveform summary for track 12 is unavailable",
+        )));
+        assert!(matches!(state.waveforms.get(&12), Some(None)));
+        assert!(
+            state.response_errors.is_empty(),
+            "lazy waveform failures must not surface as response errors"
+        );
+        assert!(
+            state
+                .notices
+                .iter()
+                .all(|notice| !matches!(notice.key, NoticeKey::Request(8) | NoticeKey::Request(9)))
+        );
+    }
+
+    #[test]
+    fn reanalysis_request_drops_cached_and_pending_waveforms() {
+        let mut state = State::default();
+        state.waveforms.insert(10, cached_waveform());
+        state.pending_waveforms.insert(3, 10);
+        state.request_reanalyse(10);
+        assert!(!state.waveforms.contains_key(&10));
+        assert!(state.pending_waveforms.is_empty());
     }
 }

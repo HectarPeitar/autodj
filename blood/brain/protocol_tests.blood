@@ -23,6 +23,8 @@ test "shared protocol fixtures decode and re-encode identically" {
             "playback.jsonl",
             "mix_plan.jsonl",
             "transition.jsonl",
+            "art.jsonl",
+            "waveform.jsonl",
             "ui_brain.jsonl",
         ] {
             let lines = fixture_lines(file)?
@@ -34,6 +36,83 @@ test "shared protocol fixtures decode and re-encode identically" {
                 assert encoded[0u64..encoded.len() - 1u64] == line
                 assert Message.to_json_line(Message.from_json_line(encoded)?) == encoded
             }
+        }
+    }
+}
+
+test "art fixtures decode to typed requests and responses" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("art.jsonl")?
+        assert lines.len() == 8u64
+
+        match Message.from_json_line(lines[0u64])? {
+            .Request { method, params, .. } => {
+                assert method == TRACK_ART_METHOD
+                let request = params_of<TrackArtRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[1u64])? {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackArtResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    match response.art {
+                        .Some(art) => {
+                            assert art.width == 2u32 && art.height == 2u32
+                            assert art.rgba_base64 == "/wAA/wD/AP8AAP///////w=="
+                        },
+                        .None => assert false,
+                    }
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[2u64])? {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackArtResponse>(value)?
+                    assert response.track_id == 1000001u64
+                    assert response.art is .None
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[3u64])? {
+            .Response { error, .. } => match error {
+                .Some(err) => assert err.code == "not_analysed",
+                .None => assert false,
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[4u64])? {
+            .Request { method, params, .. } => {
+                assert method == GET_TRACK_ART_METHOD
+                let request = params_of<TrackArtRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[5u64])? {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackArtResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    assert response.art is .Some(_)
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match Message.from_json_line(lines[7u64])? {
+            .Response { error, .. } => match error {
+                .Some(err) => assert err.code == "track_not_found",
+                .None => assert false,
+            },
+            _ => assert false,
         }
     }
 }
@@ -95,6 +174,9 @@ test "ui_brain fixtures decode to every typed intent" {
                     } else if method == SET_MASTER_GAIN_METHOD {
                         let request = params_of<MasterGainRequest>(params)?
                         assert request.gain == 0.8
+                    } else if method == GET_TRACK_ART_METHOD {
+                        let request = params_of<TrackArtRequest>(params)?
+                        assert request.track_id == 1000000u64
                     } else {
                         assert std.json.encode(params) == "{}"
                     }
@@ -145,6 +227,7 @@ test "ui_brain fixtures decode to every typed intent" {
             ADD_TO_CRATE_METHOD,
             REMOVE_FROM_CRATE_METHOD,
             SET_MASTER_GAIN_METHOD,
+            GET_TRACK_ART_METHOD,
         ] {
             assert methods.contains(method)
         }
@@ -216,6 +299,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
                 assert transition.mode == ArmMode.PhrasePlan
                 assert transition.state == TransitionState.InProgress
                 assert transition.mix_point == 160.0 && transition.mix_end == 192.0
+                assert transition.in_point == 0.0 && transition.in_end == 32.0
                 assert transition.progress == 0.5
                 assert transition.fallback_reason is .None && transition.warning is .None
             },
@@ -429,6 +513,65 @@ test "library fixtures decode to typed Library snapshots and statuses" {
                 assert method == DELETE_CRATE_METHOD
                 let request = params_of<DeleteCrateRequest>(params)?
                 assert request.crate_id == 9u64
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "waveform fixtures decode to typed requests and responses" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("waveform.jsonl")?
+        let messages: Vec<Message> = []
+        for line in lines {
+            messages.push(Message.from_json_line(line)?)
+        }
+        assert messages.len() == 6u64
+        match messages[0u64] {
+            .Request { id, method, params } => {
+                assert id == 50u64 && method == TRACK_WAVEFORM_METHOD
+                let request = params_of<TrackWaveformRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match messages[1u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackWaveformResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    assert response.slices.len() == 2u64
+                    assert response.slices[0u64].len() == 4u64
+                    assert response.slices[0u64][0u64] == 200u8
+                    assert response.slices[1u64][3u64] == 62u8
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[3u64] {
+            .Response { error, .. } => match error {
+                .Some(err) => assert err.code == "not_analysed",
+                .None => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[4u64] {
+            .Request { id, method, params } => {
+                assert id == 52u64 && method == GET_TRACK_WAVEFORM_METHOD
+                let request = params_of<TrackWaveformRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match messages[5u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackWaveformResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    assert response.slices.len() == 2u64
+                },
+                _ => assert false,
             },
             _ => assert false,
         }

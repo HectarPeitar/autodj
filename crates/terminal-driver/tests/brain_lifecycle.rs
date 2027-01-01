@@ -11,14 +11,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CREATE_CRATE_METHOD, Crate,
-    DELETE_CRATE_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
-    LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason,
-    NEXT_METHOD, ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
+    ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CoverArt, CREATE_CRATE_METHOD, Crate,
+    DELETE_CRATE_METHOD, GET_TRACK_ART_METHOD, GET_TRACK_WAVEFORM_METHOD, Handshake,
+    IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot,
+    MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason, NEXT_METHOD,
+    ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
     REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
     SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    TransitionState, TransportState,
+    TrackArtResponse, TrackWaveformResponse, TransitionState, TransportState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav, write_wav};
@@ -1486,7 +1487,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -1730,7 +1731,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":80.0,"duration":180.0}}'
       ;;
     *'"method":"pause"'*)
@@ -1979,7 +1980,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id"
       ;;
     *'"method":"stop"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
@@ -2211,13 +2212,13 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       if printf '%s' "$line" | grep -q '"track_id":102'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":102,"mode":"phrase_plan","mix_point":100.0,"mix_end":120.0,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+        printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":102,"mode":"phrase_plan","mix_point":100.0,"mix_end":120.0,"in_point":0.0,"in_end":20.0,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       fi
       ;;
     *'"method":"next"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":120.0,"mix_end":140.0,"plan":{"start":120.0,"end":140.0,"swap":null,"from":"phrase","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":120.0,"mix_end":140.0,"in_point":0.0,"in_end":20.0,"plan":{"start":120.0,"end":140.0,"swap":null,"from":"phrase","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       printf '%s\n' '{"type":"event","event":"transition_progress","data":{"from_track_id":100,"to_track_id":101,"progress":0.5}}'
       printf '%s\n' '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":101}}'
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":1,"track_id":101,"position":45.0,"duration":180.0}}'
@@ -2438,10 +2439,10 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"next"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":120.0,"mix_end":122.0,"plan":null,"warning":"no usable phrase boundary at or after 120.00 s fits before the end of track 100; using Default fade","fallback_reason":"no_usable_plan"}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":120.0,"mix_end":122.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":"no usable phrase boundary at or after 120.00 s fits before the end of track 100; using Default fade","fallback_reason":"no_usable_plan"}}\n' "$id"
       ;;
     *'"method":"stop"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
@@ -2730,7 +2731,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"track_features"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
@@ -3006,7 +3007,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"track_features"'*)
       if printf '%s' "$line" | grep -qF '"track_id":202'; then
@@ -3305,7 +3306,7 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       if [ "$arms" -le 5 ]; then
         printf '{"type":"event","event":"transition_finished","data":{"from_track_id":%s,"to_track_id":%s}}\n' "$current" "$tid"
         printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":1,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
@@ -3435,7 +3436,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -3569,7 +3570,7 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       if [ "$arms" -eq 1 ]; then
         printf '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":%s}}\n' "$tid"
         printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":1,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
@@ -3666,7 +3667,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -3854,7 +3855,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -4127,7 +4128,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"import"'*)
       printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":300},{"track_id":301}],"errors":[]}}\n' "$id"
@@ -4327,9 +4328,9 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       ;;
     *'"method":"stop"'*)
@@ -4453,9 +4454,9 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       ;;
     *'"method":"disarm"'*)
@@ -4657,7 +4658,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"track_features"'*)
       if printf '%s' "$line" | grep -qF '"track_id":150'; then
@@ -4818,7 +4819,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       printf '%s\n' '{"type":"event","event":"audio_error","data":{"message":"audio output lost"}}'
       printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}'
       ;;
@@ -4949,9 +4950,9 @@ while read line; do
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       if [ "$arms" -eq 1 ] && [ "$failed" -eq 0 ]; then
         failed=1
@@ -5242,7 +5243,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -5402,7 +5403,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":20.0,"duration":180.0}}'
       ;;
     *'"method":"set_master_gain"'*)
@@ -5562,4 +5563,263 @@ done"#,
     assert!(engine_events
         .iter()
         .any(|entry| entry["data"]["engine_event"] == "master_levels"));
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_proxies_lazy_cover_art_and_keeps_errors_out_of_session_state() {
+    let temp = TempDir::new("brain-track-art");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-track-art",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"library_list"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[],"crates":[]}}\n' "$id"
+      ;;
+    *'"method":"track_art"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      if [ "$tid" = "100" ]; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":100,"art":{"width":2,"height":2,"rgba_base64":"/wAA/wD/AP8AAP///////w=="}}}\n' "$id"
+      elif [ "$tid" = "101" ]; then
+        printf '{"type":"response","id":%s,"ok":{"track_id":101,"art":null}}\n' "$id"
+      else
+        printf '{"type":"response","id":%s,"error":{"code":"not_analysed","message":"track %s has not been analysed"}}\n' "$id" "$tid"
+      fi
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
+    let mut startup_snapshots = Vec::new();
+    let startup_library = wait_for_library_snapshot(&mut brain, &mut startup_snapshots);
+    assert!(startup_library.tracks.is_empty());
+
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    brain.send(&Message::request(
+        1,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 100}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "art response error: {response:?}");
+    let art: TrackArtResponse =
+        serde_json::from_value(response.ok.expect("art ok payload")).expect("typed art payload");
+    assert_eq!(
+        art,
+        TrackArtResponse {
+            track_id: 100,
+            art: Some(CoverArt {
+                width: 2,
+                height: 2,
+                rgba_base64: "/wAA/wD/AP8AAP///////w==".into(),
+            }),
+        }
+    );
+    assert!(snapshots.is_empty(), "lazy art success must not send a snapshot");
+
+    brain.send(&Message::request(
+        2,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 101}),
+    ));
+    let response = wait_for_response(&mut brain, 2, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "null art response error: {response:?}");
+    let empty: TrackArtResponse =
+        serde_json::from_value(response.ok.expect("null art ok payload")).expect("typed art payload");
+    assert_eq!(
+        empty,
+        TrackArtResponse {
+            track_id: 101,
+            art: None
+        }
+    );
+    assert!(snapshots.is_empty());
+
+    brain.send(&Message::request(
+        3,
+        GET_TRACK_ART_METHOD,
+        serde_json::json!({"track_id": 404}),
+    ));
+    let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.as_ref().map(|error| error.code.as_str()),
+        Some("not_analysed")
+    );
+    assert!(snapshots.is_empty(), "lazy art failure must not send a snapshot");
+
+    brain.send(&Message::request(4, STOP_METHOD, serde_json::json!({})));
+    let stopped = wait_for_response(&mut brain, 4, &mut snapshots, &mut libraries);
+    assert!(stopped.error.is_none(), "stop error: {stopped:?}");
+    assert!(
+        snapshots.is_empty(),
+        "lazy art failure must not surface a session diagnostic snapshot: {snapshots:?}"
+    );
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"track_art\"") && stderr.contains("\"track_id\":100"),
+        "Brain should forward get_track_art to Engine track_art: {stderr}"
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "intent").iter().any(|entry| {
+        entry["data"]["method"] == "get_track_art"
+            && entry["data"]["params"]["track_id"] == 100
+    }));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "not_analysed"
+            && entry["data"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("404"))
+    }));
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    assert!(events_named(&engine_logs, "engine_request").iter().any(|entry| {
+        entry["data"]["method"] == "track_art" && entry["data"]["params"]["track_id"] == 100
+    }));
+}
+
+
+#[cfg(unix)]
+#[test]
+fn brain_proxies_get_track_waveform_and_surfaces_lazy_errors_without_snapshots() {
+    let temp = TempDir::new("brain-waveform");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-waveform",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"track_waveform"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      case "$tid" in
+        100)
+          printf '{"type":"response","id":%s,"ok":{"track_id":100,"slices":[[200,190,80,64],[201,192,82,62]]}}\n' "$id"
+          ;;
+        101)
+          printf '{"type":"response","id":%s,"error":{"code":"waveform_unavailable","message":"waveform summary for track 101 is unavailable"}}\n' "$id"
+          ;;
+        *)
+          printf '{"type":"response","id":%s,"error":{"code":"not_analysed","message":"track %s has not been analysed"}}\n' "$id" "$tid"
+          ;;
+      esac
+      ;;
+    *'"method":"library_list"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[],"crates":[]}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    let initial_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert!(initial_library.tracks.is_empty());
+    snapshots.clear();
+
+    brain.send(&Message::request(
+        1,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 100}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "waveform error: {response:?}");
+    let waveform: TrackWaveformResponse =
+        serde_json::from_value(response.ok.expect("waveform ok payload")).expect("waveform payload");
+    assert_eq!(waveform.track_id, 100);
+    assert_eq!(waveform.slices, vec![[200, 190, 80, 64], [201, 192, 82, 62]]);
+
+    brain.send(&Message::request(
+        2,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 101}),
+    ));
+    let response = wait_for_response(&mut brain, 2, &mut snapshots, &mut libraries);
+    let error = response.error.expect("lazy waveform engine error");
+    assert_eq!(error.code, "waveform_unavailable");
+    assert_eq!(
+        error.message, "waveform summary for track 101 is unavailable",
+        "lazy error replies verbatim"
+    );
+
+    brain.send(&Message::request(
+        3,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 102}),
+    ));
+    let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.expect("not analysed error").code,
+        "not_analysed"
+    );
+
+    brain.send(&Message::request(
+        4,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": "bad"}),
+    ));
+    let response = wait_for_response(&mut brain, 4, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.expect("invalid params error").code,
+        "invalid_request"
+    );
+    assert!(
+        snapshots.is_empty() && libraries.is_empty(),
+        "lazy waveform reads must not emit snapshots: {snapshots:?} {libraries:?}"
+    );
+
+    brain.send(&Message::request(5, STOP_METHOD, serde_json::json!({})));
+    let response = wait_for_response(&mut brain, 5, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "stop error: {response:?}");
+    let stopped = read_snapshot(&mut brain);
+    assert!(
+        stopped.warnings.is_empty() && stopped.errors.is_empty(),
+        "lazy waveform failures must not become session diagnostics: {stopped:?}"
+    );
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"track_waveform\"")
+            && stderr.contains("\"track_id\":100")
+            && stderr.contains("\"track_id\":101"),
+        "Brain should forward lazy waveform reads to the Engine: {stderr}"
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "error").iter().any(|entry| {
+        entry["data"]["code"] == "waveform_unavailable"
+            && entry["data"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("101"))
+    }));
 }

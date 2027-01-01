@@ -9,23 +9,28 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ANALYSE_METHOD, ANALYSIS_FAILED_EVENT, ANALYSIS_FINISHED_EVENT,
     ANALYSIS_PROGRESS_EVENT, ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseResponse, AnalysisFailure,
-    AnalysisProgress, AnalysisStatus, ArmRequest, CREATE_CRATE_METHOD, CrateTracksRequest,
-    CreateCrateRequest, DELETE_CRATE_METHOD, DISARM_METHOD, DeleteCrateRequest, IMPORT_METHOD,
-    ImportRequest, LIBRARY_LIST_METHOD, LibraryListResponse, MASTER_LEVELS_EVENT, MIX_PLAN_METHOD,
-    MasterGainRequest, MasterGainResponse, Message, MixPlanFallbackReason, MixPlanRequest,
-    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
-    PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
-    PreloadResponse, REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
-    ReanalyseRequest, RenameCrateRequest, Request, RequestId, SEEK_METHOD, SET_MASTER_GAIN_METHOD,
-    STOP_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT,
-    TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest,
+    AnalysisProgress, AnalysisStatus, ArmRequest, CREATE_CRATE_METHOD, CoverArt,
+    CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DISARM_METHOD, DeleteCrateRequest,
+    IMPORT_METHOD, ImportRequest, LIBRARY_LIST_METHOD, LibraryListResponse, MASTER_LEVELS_EVENT,
+    MIX_PLAN_METHOD, MasterGainRequest, MasterGainResponse, Message, MixPlanFallbackReason,
+    MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
+    PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse,
+    PlaybackStateEvent, PreloadResponse, REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseRequest, RenameCrateRequest, Request, RequestId,
+    SEEK_METHOD, SET_MASTER_GAIN_METHOD, STOP_METHOD, SeekRequest, TRACK_ART_METHOD,
+    TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT, TRACK_WAVEFORM_METHOD,
+    TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackArtRequest, TrackArtResponse,
+    TrackFeatures, TrackFeaturesRequest, TrackWaveformRequest, TrackWaveformResponse,
     TransportState,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use opendj_engine::cover::Cover;
 use opendj_engine::{Marker, Track};
 use opendj_library::Library;
 use serde_json::Value;
 
-use crate::features::FeatureStore;
+use crate::features::{FeatureStore, StoredArt};
 use crate::import;
 use crate::playback::{Completion, Playback, PlaybackEvent};
 use crate::transition::{ArmContext, resolve_arm, resolve_next, unanalysed_message};
@@ -327,7 +332,15 @@ impl<W: Write> Server<W> {
                 track,
                 phrase_markers,
                 features,
-            } => match self.persist_analysis(&track, &phrase_markers, &features) {
+                art,
+                waveform,
+            } => match self.persist_analysis(
+                &track,
+                &phrase_markers,
+                &features,
+                art,
+                &waveform,
+            ) {
                 Ok(()) => {
                     self.in_progress.remove(&track_id);
                     self.failed.remove(&track_id);
@@ -349,6 +362,8 @@ impl<W: Write> Server<W> {
         track: &Track,
         phrase_markers: &[Marker],
         features: &TrackFeatures,
+        art: Option<Cover>,
+        waveform: &[[u8; 4]],
     ) -> Result<(), String> {
         self.library
             .save_analysis(track.id, track)
@@ -357,6 +372,18 @@ impl<W: Write> Server<W> {
             .save_phrases(track.id, phrase_markers)
             .map_err(|error| format!("failed to save phrases for track {}: {error}", track.id))?;
         self.features.save(features)?;
+        match art {
+            Some(cover) => {
+                let stored = StoredArt {
+                    width: cover.width,
+                    height: cover.height,
+                    rgba: cover.rgba,
+                };
+                self.features.save_art(features.track_id, &stored)?;
+            }
+            None => self.features.clear_art(features.track_id)?,
+        }
+        self.features.save_waveform(features.track_id, waveform)?;
         self.features.clear_failure(features.track_id)
     }
 
@@ -610,6 +637,91 @@ impl<W: Write> Server<W> {
         }
     }
 
+    fn track_art(&self, track_id: usize) -> Result<TrackArtResponse, (&'static str, String)> {
+        let track = find_track_for_lookup(&self.library, track_id)?;
+        let features = self
+            .features
+            .load(track_id)
+            .map_err(|message| ("library_failed", message))?;
+        if features.is_none() {
+            return Err((
+                "not_analysed",
+                unanalysed_message(&[track_id]).expect("one unanalysed track"),
+            ));
+        }
+        let stored = self
+            .features
+            .load_art(track_id)
+            .map_err(|message| ("library_failed", message))?;
+        let art = match stored {
+            Some(stored) => Some(stored),
+            None => match crate::library::cover_for(&track) {
+                Some(cover) => {
+                    let stored = StoredArt {
+                        width: cover.width,
+                        height: cover.height,
+                        rgba: cover.rgba,
+                    };
+                    self.features
+                        .save_art(track_id, &stored)
+                        .map_err(|message| ("library_failed", message))?;
+                    Some(stored)
+                }
+                None => None,
+            },
+        };
+        let art = art.map(|art| CoverArt {
+            width: art.width,
+            height: art.height,
+            rgba_base64: BASE64_STANDARD.encode(&art.rgba),
+        });
+        Ok(TrackArtResponse { track_id, art })
+    }
+
+    fn track_waveform(
+        &self,
+        track_id: usize,
+    ) -> Result<TrackWaveformResponse, (&'static str, String)> {
+        let features = self
+            .features
+            .load(track_id)
+            .map_err(|message| ("library_failed", message))?;
+        if features.is_none() {
+            return Err(self.missing_features_error(track_id));
+        }
+        if let Some(slices) = self
+            .features
+            .load_waveform(track_id)
+            .map_err(|message| ("library_failed", message))?
+        {
+            return Ok(TrackWaveformResponse { track_id, slices });
+        }
+        let track = find_track_for_lookup(&self.library, track_id)?;
+        match crate::library::overview_for(&track) {
+            Some(slices) => {
+                self.features
+                    .save_waveform(track_id, &slices)
+                    .map_err(|message| ("library_failed", message))?;
+                Ok(TrackWaveformResponse { track_id, slices })
+            }
+            None => Err((
+                "waveform_unavailable",
+                format!("waveform summary for track {track_id} is unavailable"),
+            )),
+        }
+    }
+
+    fn missing_features_error(&self, track_id: usize) -> (&'static str, String) {
+        match self.library.all_tracks(|_| true) {
+            Ok(tracks) if tracks.iter().any(|track| track.id == track_id) => (
+                "not_analysed",
+                unanalysed_message(&[track_id]).expect("one unanalysed track"),
+            ),
+            Ok(_) => track_not_found(track_id),
+            Err(error) => ("library_failed", format!("failed to read Library: {error}")),
+        }
+    }
+
     fn library_list(&self) -> Result<LibraryListResponse, String> {
         let tracks = self
             .library
@@ -775,6 +887,19 @@ impl<W: Write> Server<W> {
                     )),
                 }
             }
+            TRACK_WAVEFORM_METHOD => match decode_params::<TrackWaveformRequest>(&request.params) {
+                Ok(params) => match self.track_waveform(params.track_id) {
+                    Ok(response) => RequestResult::Respond(response_ok(id, response)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid track_waveform params: {message}"),
+                )),
+            },
             TRACK_FEATURES_METHOD => {
                 match serde_json::from_value::<TrackFeaturesRequest>(request.params) {
                     Ok(params) => {
@@ -789,30 +914,8 @@ impl<W: Write> Server<W> {
                         match self.features.load(track_id) {
                             Ok(Some(features)) => RequestResult::Respond(response_ok(id, features)),
                             Ok(None) => {
-                                let exists = match self.library.all_tracks(|_| true) {
-                                    Ok(tracks) => tracks.iter().any(|track| track.id == track_id),
-                                    Err(error) => {
-                                        return RequestResult::Respond(Message::response_error(
-                                            id,
-                                            "library_failed",
-                                            format!("failed to read Library: {error}"),
-                                        ));
-                                    }
-                                };
-                                if exists {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "not_analysed",
-                                        unanalysed_message(&[track_id])
-                                            .expect("one unanalysed track"),
-                                    ))
-                                } else {
-                                    RequestResult::Respond(Message::response_error(
-                                        id,
-                                        "track_not_found",
-                                        format!("track {track_id} not found in Library"),
-                                    ))
-                                }
+                                let (code, message) = self.missing_features_error(track_id);
+                                RequestResult::Respond(Message::response_error(id, code, message))
                             }
                             Err(message) => RequestResult::Respond(Message::response_error(
                                 id,
@@ -828,6 +931,19 @@ impl<W: Write> Server<W> {
                     )),
                 }
             }
+            TRACK_ART_METHOD => match decode_params::<TrackArtRequest>(&request.params) {
+                Ok(params) => match self.track_art(params.track_id) {
+                    Ok(response) => RequestResult::Respond(response_ok(id, response)),
+                    Err((code, message)) => {
+                        RequestResult::Respond(Message::response_error(id, code, message))
+                    }
+                },
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    format!("invalid track_art params: {message}"),
+                )),
+            },
             CREATE_CRATE_METHOD => match decode_params::<CreateCrateRequest>(&request.params) {
                 Ok(params) => match crate::crates::create(&mut self.library, &params) {
                     Ok(created) => RequestResult::Respond(response_ok(id, created)),
@@ -1079,6 +1195,26 @@ impl<W: Write> Server<W> {
             )),
         }
     }
+}
+
+fn track_not_found(track_id: usize) -> (&'static str, String) {
+    (
+        "track_not_found",
+        format!("track {track_id} not found in Library"),
+    )
+}
+
+fn find_track_for_lookup(
+    library: &Library,
+    track_id: usize,
+) -> Result<opendj_engine::Track, (&'static str, String)> {
+    let tracks = library
+        .all_tracks(|_| true)
+        .map_err(|error| ("library_failed", format!("failed to read Library: {error}")))?;
+    tracks
+        .into_iter()
+        .find(|track| track.id == track_id)
+        .ok_or_else(|| track_not_found(track_id))
 }
 
 fn find_track(library: &Library, track_id: usize) -> Result<opendj_engine::Track, String> {

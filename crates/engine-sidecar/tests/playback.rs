@@ -92,6 +92,8 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     assert_eq!(next.track_id, b);
     assert_eq!(next.plan, None);
     assert!(next.mix_end > next.mix_point);
+    assert_eq!(next.in_point, 0.0);
+    assert_eq!(next.in_end, next.mix_end - next.mix_point);
     let warning = next.warning.expect("missing analysis warning");
     assert!(warning.contains("not been analysed"), "warning: {warning}");
     assert!(warning.contains("Default fade"), "warning: {warning}");

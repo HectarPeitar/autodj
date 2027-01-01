@@ -340,6 +340,7 @@ name = "autodj-engine-sidecar"
 version = "0.1.0"
 dependencies = [
  "autodj-protocol",
+ "base64 0.22.1",
  "opendj-app-core",
  "opendj-control",
  "opendj-engine",
@@ -373,6 +374,7 @@ name = "autodj-ui-rune"
 version = "0.1.0"
 dependencies = [
  "autodj-protocol",
+ "base64 0.22.1",
  "rune",
  "serde_json",
 ]
