@@ -18,6 +18,8 @@ mod transition;
 pub use transition::*;
 mod ui_brain;
 pub use ui_brain::*;
+mod waveform;
+pub use waveform::*;
 
 /// Protocol version carried by every handshake.
 pub const PROTOCOL_VERSION: u32 = 1;

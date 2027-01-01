@@ -11,7 +11,7 @@ use std::rc::Rc;
 use rune::{
     Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
     PayloadHoverPhase, Phase, Pixels, PointerEvent, ScrollPos, ScrollSpec, SurfaceFit, TextCase,
-    TextStyle, Tx, col, el, row, text, text_input,
+    TextStyle, Tx, canvas_with, col, el, memo, row, text, text_input,
 };
 
 use crate::model::{
@@ -19,6 +19,7 @@ use crate::model::{
     QueueDrag, State, planned_length_minutes_to_seconds,
 };
 use crate::theme::Kit;
+use crate::waveform::{WaveformSummary, waveform_shape};
 
 const RAIL_WIDTH: f32 = 196.0;
 const QUEUE_WIDTH: f32 = 380.0;
@@ -376,6 +377,9 @@ fn deck_cards(k: &Kit, state: &State) -> El {
                 .current_track_id
                 .and_then(|id| state.art.get(&id))
                 .and_then(|art| art.as_ref()),
+            snapshot
+                .current_track_id
+                .and_then(|id| state.waveforms.get(&id)),
         ))
         .child(deck_card(
             &k,
@@ -389,6 +393,7 @@ fn deck_cards(k: &Kit, state: &State) -> El {
                 .next_track_id
                 .and_then(|id| state.art.get(&id))
                 .and_then(|art| art.as_ref()),
+            snapshot.next_track_id.and_then(|id| state.waveforms.get(&id)),
         ))
 }
 
@@ -401,6 +406,7 @@ fn deck_card(
     snapshot: &SessionSnapshot,
     live: Option<&SessionLiveEvent>,
     art_image: Option<&Pixels>,
+    waveform: Option<&WaveformSummary>,
 ) -> El {
     let k = *k;
     let track = track_id.and_then(|id| find_track(snapshot, id));
@@ -484,7 +490,10 @@ fn deck_card(
         );
 
     let wave = if track.is_some() {
-        waveform_pending(k, format!("{key}-pending"), 34.0)
+        match waveform {
+            Some(summary) => waveform_mini(k, format!("{key}-waveform"), summary),
+            None => waveform_pending(k, format!("{key}-pending"), 34.0),
+        }
     } else {
         el().h(34.0).w_full().center().child(
             text(if is_current {
@@ -2832,6 +2841,25 @@ fn track_facts(k: Kit, key: &str, features: &TrackFeatures) -> El {
         )
 }
 
+fn waveform_mini(k: Kit, key: String, summary: &WaveformSummary) -> El {
+    let bands = summary.bands.clone();
+    let version = summary.version;
+    memo(key, version, move || {
+        let bands = bands;
+        el().w_full()
+            .h(34.0)
+            .radius(2.0)
+            .clip_rounded(2.0)
+            .fill(k.strip)
+            .label("Waveform summary")
+            .child(
+                canvas_with(move |size, _scale| waveform_shape(&bands, size))
+                    .w_full()
+                    .h_full(),
+            )
+    })
+}
+
 fn waveform_pending(k: Kit, key: String, height: f32) -> El {
     row()
         .key(key)
@@ -3390,8 +3418,32 @@ mod tests {
     }
 
     #[test]
-    fn track_waveforms_show_pending_placeholder_instead_of_synthetic_bars() {
+    fn cached_deck_waveforms_replace_the_pending_placeholder() {
         let rt = render(scene_state("playing"));
+        for key in ["waveform-current-pending", "waveform-next-pending"] {
+            assert!(has_key(&rt, key), "missing overview placeholder {key}");
+        }
+        for key in ["deck-current-pending", "deck-next-pending"] {
+            assert!(
+                !has_key(&rt, key),
+                "cached deck waveform should replace {key}"
+            );
+        }
+        for key in ["deck-current-waveform", "deck-next-waveform"] {
+            assert!(has_key(&rt, key), "missing rendered mini waveform {key}");
+        }
+        let pending = all_text(&rt)
+            .lines()
+            .filter(|line| *line == "Waveform pending")
+            .count();
+        assert_eq!(pending, 2, "only the overview strips stay pending");
+    }
+
+    #[test]
+    fn deck_waveform_stays_pending_until_the_summary_is_cached() {
+        let mut state = scene_state("playing");
+        state.waveforms.clear();
+        let rt = render(state);
         for key in [
             "waveform-current-pending",
             "waveform-next-pending",
@@ -3400,11 +3452,13 @@ mod tests {
         ] {
             assert!(has_key(&rt, key), "missing pending waveform {key}");
         }
+        assert!(!has_key(&rt, "deck-current-waveform"));
+        assert!(!has_key(&rt, "deck-next-waveform"));
         let pending = all_text(&rt)
             .lines()
             .filter(|line| *line == "Waveform pending")
             .count();
-        assert_eq!(pending, 4, "expected four pending waveforms");
+        assert_eq!(pending, 4, "expected four pending waveforms without cache");
     }
 
     #[test]

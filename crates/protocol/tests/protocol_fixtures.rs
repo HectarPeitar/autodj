@@ -18,6 +18,7 @@ fn sample_messages_round_trip_through_json_lines() {
         "mix_plan.jsonl",
         "transition.jsonl",
         "art.jsonl",
+        "waveform.jsonl",
         "ui_brain.jsonl",
     ] {
         let lines = fixture_lines(name);

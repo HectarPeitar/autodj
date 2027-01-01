@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CoverArt, CREATE_CRATE_METHOD, Crate,
-    DELETE_CRATE_METHOD, GET_TRACK_ART_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse,
-    LIBRARY_SNAPSHOT_EVENT,
-    LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason,
-    NEXT_METHOD, ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
+    DELETE_CRATE_METHOD, GET_TRACK_ART_METHOD, GET_TRACK_WAVEFORM_METHOD, Handshake,
+    IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot,
+    MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason, NEXT_METHOD,
+    ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
     REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
     SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
     SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    TrackArtResponse, TransitionState, TransportState,
+    TrackArtResponse, TrackWaveformResponse, TransitionState, TransportState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav, write_wav};
@@ -5687,4 +5687,121 @@ done"#,
     assert!(events_named(&engine_logs, "engine_request").iter().any(|entry| {
         entry["data"]["method"] == "track_art" && entry["data"]["params"]["track_id"] == 100
     }));
+}
+
+
+#[cfg(unix)]
+#[test]
+fn brain_proxies_get_track_waveform_and_surfaces_lazy_errors_without_snapshots() {
+    let temp = TempDir::new("brain-waveform");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-waveform",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"track_waveform"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      case "$tid" in
+        100)
+          printf '{"type":"response","id":%s,"ok":{"track_id":100,"slices":[[200,190,80,64],[201,192,82,62]]}}\n' "$id"
+          ;;
+        101)
+          printf '{"type":"response","id":%s,"error":{"code":"waveform_unavailable","message":"waveform summary for track 101 is unavailable"}}\n' "$id"
+          ;;
+        *)
+          printf '{"type":"response","id":%s,"error":{"code":"not_analysed","message":"track %s has not been analysed"}}\n' "$id" "$tid"
+          ;;
+      esac
+      ;;
+    *'"method":"library_list"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[],"crates":[]}}\n' "$id"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    let mut snapshots = Vec::new();
+    let mut libraries = Vec::new();
+    let initial_library = wait_for_library_snapshot(&mut brain, &mut snapshots);
+    assert!(initial_library.tracks.is_empty());
+    snapshots.clear();
+
+    brain.send(&Message::request(
+        1,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 100}),
+    ));
+    let response = wait_for_response(&mut brain, 1, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "waveform error: {response:?}");
+    let waveform: TrackWaveformResponse =
+        serde_json::from_value(response.ok.expect("waveform ok payload")).expect("waveform payload");
+    assert_eq!(waveform.track_id, 100);
+    assert_eq!(waveform.slices, vec![[200, 190, 80, 64], [201, 192, 82, 62]]);
+
+    brain.send(&Message::request(
+        2,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 101}),
+    ));
+    let response = wait_for_response(&mut brain, 2, &mut snapshots, &mut libraries);
+    let error = response.error.expect("lazy waveform engine error");
+    assert_eq!(error.code, "waveform_unavailable");
+    assert_eq!(
+        error.message, "waveform summary for track 101 is unavailable",
+        "lazy error replies verbatim"
+    );
+
+    brain.send(&Message::request(
+        3,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": 102}),
+    ));
+    let response = wait_for_response(&mut brain, 3, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.expect("not analysed error").code,
+        "not_analysed"
+    );
+
+    brain.send(&Message::request(
+        4,
+        GET_TRACK_WAVEFORM_METHOD,
+        serde_json::json!({"track_id": "bad"}),
+    ));
+    let response = wait_for_response(&mut brain, 4, &mut snapshots, &mut libraries);
+    assert_eq!(
+        response.error.expect("invalid params error").code,
+        "invalid_request"
+    );
+    assert!(
+        snapshots.is_empty() && libraries.is_empty(),
+        "lazy waveform reads must not emit snapshots: {snapshots:?} {libraries:?}"
+    );
+
+    brain.send(&Message::request(5, STOP_METHOD, serde_json::json!({})));
+    let response = wait_for_response(&mut brain, 5, &mut snapshots, &mut libraries);
+    assert!(response.error.is_none(), "stop error: {response:?}");
+    let stopped = read_snapshot(&mut brain);
+    assert!(
+        stopped.warnings.is_empty() && stopped.errors.is_empty(),
+        "lazy waveform failures must not become session diagnostics: {stopped:?}"
+    );
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"track_waveform\"")
+            && stderr.contains("\"track_id\":100")
+            && stderr.contains("\"track_id\":101"),
+        "Brain should forward lazy waveform reads to the Engine: {stderr}"
+    );
 }

@@ -32,6 +32,7 @@ pub fn handle_engine_response(
         .Stop => handle_stop_response(mut logs, mut session, request, move ok, move error),
         .SetMasterGain => handle_set_master_gain_response(mut logs, mut session, request, move ok, move error, line),
         .TrackArt => handle_track_art_response(mut logs, request, move ok, move error, line),
+        .TrackWaveform => handle_track_waveform_response(mut logs, request, move ok, move error, line),
         .AddToQueue { track_id } => handle_add_to_queue_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, request, track_id, move ok, move error, line),
         .QueueCrateFeature => handle_queue_crate_feature_response(mut logs, mut engine, mut session, mut pending, mut next_engine_id, move ok, move error, line),
         .CrateCreate | .CrateRename | .CrateAdd | .CrateRemove => handle_crate_update_response(mut logs, mut session, request, move ok, move error, line),
@@ -780,6 +781,40 @@ fn handle_set_master_gain_response(
             if send_snapshot(mut logs, session) { .Continue } else { .ExitOk }
         },
         .None => malformed_payload(mut logs, line, "master gain response payload"),
+    }
+}
+
+fn handle_track_waveform_response(
+    mut logs: SessionLog,
+    request: PendingRequest,
+    move ok: std.FieldPatch<std.json.Value>,
+    move error: Option<protocol.ResponseError>,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    if error is .Some(err) {
+        match request.ui_id {
+            .Some(ui_id) => if reply_error(mut logs, ui_id, err.code, err.message) { .Continue } else { .ExitOk },
+            .None => .Continue,
+        }
+    } else {
+        let decoded: Option<protocol.TrackWaveformResponse> = decode_success_payload(move ok)
+        match move decoded {
+            .Some(response) => {
+                let payload = match encode_params(response) {
+                    .Some(value) => value,
+                    .None => {
+                        log("failed to encode track_waveform response payload")
+                        return .ExitError
+                    },
+                }
+                let sent = match request.ui_id {
+                    .Some(ui_id) => reply_ok_payload(mut logs, ui_id, move payload),
+                    .None => true,
+                }
+                if sent { .Continue } else { .ExitOk }
+            },
+            .None => malformed_payload(mut logs, line, "track_waveform response payload"),
+        }
     }
 }
 

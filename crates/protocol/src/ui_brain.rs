@@ -19,6 +19,7 @@ pub const START_METHOD: &str = "start";
 pub const SET_ORDER_MODE_METHOD: &str = "set_order_mode";
 pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
 pub const GET_TRACK_ART_METHOD: &str = "get_track_art";
+pub const GET_TRACK_WAVEFORM_METHOD: &str = "get_track_waveform";
 
 /// Event emitted after every Session change with the full current state.
 pub const SESSION_SNAPSHOT_EVENT: &str = "session_snapshot";

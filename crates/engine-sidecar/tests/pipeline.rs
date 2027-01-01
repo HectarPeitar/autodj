@@ -30,6 +30,7 @@ fn engine_pipeline_matches_opendj_loader_and_warms_analysis_cache() {
     assert_eq!(analysed.track.info.markers, oracle.info.markers);
     assert_eq!(analysed.features.bpm, analysed.track.bpm);
     assert_eq!(analysed.features.key, analysed.track.key);
+    assert_eq!(analysed.waveform.len(), cache::OVERVIEW_SLICES);
     let cached = cache::load(&engine_wav).expect("engine analysis warms openDJ's cache");
     assert_eq!(
         analysed.features.sound_start,

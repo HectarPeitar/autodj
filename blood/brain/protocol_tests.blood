@@ -24,6 +24,7 @@ test "shared protocol fixtures decode and re-encode identically" {
             "mix_plan.jsonl",
             "transition.jsonl",
             "art.jsonl",
+            "waveform.jsonl",
             "ui_brain.jsonl",
         ] {
             let lines = fixture_lines(file)?
@@ -511,6 +512,65 @@ test "library fixtures decode to typed Library snapshots and statuses" {
                 assert method == DELETE_CRATE_METHOD
                 let request = params_of<DeleteCrateRequest>(params)?
                 assert request.crate_id == 9u64
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "waveform fixtures decode to typed requests and responses" {
+    provide { std.sys.SystemFs } {
+        let lines = fixture_lines("waveform.jsonl")?
+        let messages: Vec<Message> = []
+        for line in lines {
+            messages.push(Message.from_json_line(line)?)
+        }
+        assert messages.len() == 6u64
+        match messages[0u64] {
+            .Request { id, method, params } => {
+                assert id == 50u64 && method == TRACK_WAVEFORM_METHOD
+                let request = params_of<TrackWaveformRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match messages[1u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackWaveformResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    assert response.slices.len() == 2u64
+                    assert response.slices[0u64].len() == 4u64
+                    assert response.slices[0u64][0u64] == 200u8
+                    assert response.slices[1u64][3u64] == 62u8
+                },
+                _ => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[3u64] {
+            .Response { error, .. } => match error {
+                .Some(err) => assert err.code == "not_analysed",
+                .None => assert false,
+            },
+            _ => assert false,
+        }
+        match messages[4u64] {
+            .Request { id, method, params } => {
+                assert id == 52u64 && method == GET_TRACK_WAVEFORM_METHOD
+                let request = params_of<TrackWaveformRequest>(params)?
+                assert request.track_id == 1000000u64
+            },
+            _ => assert false,
+        }
+        match messages[5u64] {
+            .Response { ok, .. } => match ok {
+                .Set { value } => {
+                    let response = params_of<TrackWaveformResponse>(value)?
+                    assert response.track_id == 1000000u64
+                    assert response.slices.len() == 2u64
+                },
+                _ => assert false,
             },
             _ => assert false,
         }
