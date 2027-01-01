@@ -646,8 +646,8 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
         mode: protocol.ArmMode.PhrasePlan,
         mix_point: 30.0,
         mix_end: 34.0,
-        in_point: 0.0,
-        in_end: 4.0,
+        in_point: 2.0,
+        in_end: 6.0,
         plan: .Some(sample_plan(30.0, 34.0)),
         warning: .None,
         fallback_reason: .None,
@@ -661,7 +661,7 @@ test "transition progress, finish, pause and stop keep the snapshot current" {
         .Some(transition) => {
             assert transition.state == protocol.TransitionState.InProgress
             assert transition.mix_point == 30.0 && transition.mix_end == 34.0
-            assert transition.in_point == 0.0 && transition.in_end == 4.0
+            assert transition.in_point == 2.0 && transition.in_end == 6.0
             assert transition.progress == 0.5
         },
         .None => assert false,

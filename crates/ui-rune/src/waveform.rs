@@ -9,6 +9,20 @@ use rune::{Color, Shape};
 const WAVE_PITCH: f32 = 4.0;
 const PHRASE_STRIP: f32 = 4.0;
 
+const CROSSOVER_LEAD_BARS: f64 = 8.0;
+const CROSSOVER_DEFAULT_BEATS_PER_BAR: f64 = 4.0;
+const CROSSOVER_DEFAULT_BPM: f64 = 120.0;
+const CROSSOVER_OUTGOING_GHOST: f32 = 0.24;
+const CROSSOVER_INCOMING_GHOST: f32 = 0.26;
+const CROSSOVER_FADE: f64 = 0.72;
+const CROSSOVER_PANEL_HEIGHT: f32 = 134.0;
+const CROSSOVER_OUTGOING_CENTER: f32 = 34.0;
+const CROSSOVER_INCOMING_CENTER: f32 = 104.0;
+const CROSSOVER_BAR_HALF: f32 = 15.0;
+const CROSSOVER_PHRASE_HEIGHT: f32 = 7.0;
+const CROSSOVER_OUTGOING_PHRASE_TOP: f32 = 51.0;
+const CROSSOVER_INCOMING_PHRASE_TOP: f32 = 121.0;
+
 const BAND_LOW: Color = Color {
     r: 0.16,
     g: 0.61,
@@ -169,6 +183,287 @@ pub(crate) fn summary_bands(slices: &[[u8; 4]]) -> Vec<[f32; 3]> {
             ]
         })
         .collect()
+}
+
+/// Shared zoomed timeline around a transition: outgoing at `u = seconds`, incoming
+/// at `u = seconds + shift`, so outgoing Mix point lines up with incoming Mix in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CrossoverGeometry {
+    pub u0: f64,
+    pub u1: f64,
+    pub mix_point: f64,
+    pub mix_end: f64,
+    pub shift: f64,
+}
+
+pub(crate) fn bar_seconds(bpm: f64, beats_per_bar: f64) -> f64 {
+    let beats = if beats_per_bar.is_finite() && beats_per_bar > 0.0 {
+        beats_per_bar
+    } else {
+        CROSSOVER_DEFAULT_BEATS_PER_BAR
+    };
+    let bpm = if bpm.is_finite() && bpm > 0.0 {
+        bpm
+    } else {
+        CROSSOVER_DEFAULT_BPM
+    };
+    beats * 60.0 / bpm
+}
+
+impl CrossoverGeometry {
+    pub(crate) fn from_transition(
+        outgoing_bpm: f64,
+        outgoing_beats_per_bar: f64,
+        mix_point: f64,
+        mix_end: f64,
+        in_point: f64,
+    ) -> Self {
+        let bar = bar_seconds(outgoing_bpm, outgoing_beats_per_bar);
+        let lead = CROSSOVER_LEAD_BARS * bar;
+        let mix_point = if mix_point.is_finite() { mix_point } else { 0.0 };
+        let mix_end = if mix_end.is_finite() {
+            mix_end.max(mix_point + 1e-6)
+        } else {
+            mix_point + bar
+        };
+        let in_point = if in_point.is_finite() { in_point } else { 0.0 };
+        Self {
+            u0: mix_point - lead,
+            u1: mix_end + lead,
+            mix_point,
+            mix_end,
+            shift: mix_point - in_point,
+        }
+    }
+
+    pub(crate) fn span(&self) -> f64 {
+        (self.u1 - self.u0).max(1e-6)
+    }
+
+    pub(crate) fn x_frac(&self, u: f64) -> f32 {
+        ((u - self.u0) / self.span()).clamp(0.0, 1.0) as f32
+    }
+
+    fn overlap_length(&self) -> f64 {
+        (self.mix_end - self.mix_point).max(1e-6)
+    }
+
+    pub(crate) fn outgoing_opacity(&self, u: f64) -> f32 {
+        if u < self.mix_point {
+            1.0
+        } else if u <= self.mix_end {
+            (1.0 - CROSSOVER_FADE * ((u - self.mix_point) / self.overlap_length())) as f32
+        } else {
+            CROSSOVER_OUTGOING_GHOST
+        }
+    }
+
+    pub(crate) fn incoming_opacity(&self, u: f64) -> f32 {
+        if u < self.mix_point {
+            CROSSOVER_INCOMING_GHOST
+        } else if u <= self.mix_end {
+            (f64::from(CROSSOVER_INCOMING_GHOST)
+                + (1.0 - f64::from(CROSSOVER_INCOMING_GHOST))
+                    * ((u - self.mix_point) / self.overlap_length())) as f32
+        } else {
+            1.0
+        }
+    }
+
+    pub(crate) fn overlap_bars(
+        &self,
+        outgoing_bpm: f64,
+        outgoing_beats_per_bar: f64,
+    ) -> u32 {
+        let bars = (self.mix_end - self.mix_point)
+            / bar_seconds(outgoing_bpm, outgoing_beats_per_bar);
+        if bars.is_finite() {
+            (bars.round() as u32).max(1)
+        } else {
+            1
+        }
+    }
+}
+
+fn tint(color: Color, opacity: f32) -> Color {
+    Color {
+        a: (color.a * opacity).clamp(0.0, 1.0),
+        ..color
+    }
+}
+
+/// Memo key covering both summaries, phrase bands, durations and shared timeline.
+pub(crate) fn crossover_version(
+    outgoing_summary: Option<&WaveformSummary>,
+    outgoing_phrases: &[WaveformPhrase],
+    outgoing_duration: f64,
+    incoming_summary: Option<&WaveformSummary>,
+    incoming_phrases: &[WaveformPhrase],
+    incoming_duration: f64,
+    geometry: CrossoverGeometry,
+) -> u64 {
+    let mut version = outgoing_summary.map_or(0, |summary| summary.version)
+        ^ incoming_summary
+            .map_or(0, |summary| summary.version)
+            .rotate_left(17)
+        ^ phrases_version(outgoing_phrases)
+        ^ phrases_version(incoming_phrases).rotate_left(29)
+        ^ outgoing_duration.to_bits()
+        ^ incoming_duration.to_bits().rotate_left(7);
+    for word in [
+        geometry.u0.to_bits(),
+        geometry.u1.to_bits(),
+        geometry.mix_point.to_bits(),
+        geometry.mix_end.to_bits(),
+        geometry.shift.to_bits(),
+    ] {
+        version = version.rotate_left(11) ^ word;
+    }
+    version
+}
+
+/// Builds the aligned two-lane crossover preview at the laid-out size.
+pub(crate) fn crossover_shape(
+    outgoing_bands: &[[f32; 3]],
+    outgoing_phrases: &[WaveformPhrase],
+    outgoing_duration: f64,
+    incoming_bands: &[[f32; 3]],
+    incoming_phrases: &[WaveformPhrase],
+    incoming_duration: f64,
+    geometry: CrossoverGeometry,
+    size: [f32; 2],
+) -> Shape {
+    let [w, h] = size;
+    if !(w.is_finite() && h.is_finite())
+        || w <= 2.0
+        || h <= 6.0
+        || (outgoing_bands.is_empty() && incoming_bands.is_empty())
+    {
+        return Shape::new();
+    }
+    let scale = h / CROSSOVER_PANEL_HEIGHT;
+    let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 2048);
+    let mut shape = Shape::with_capacity(columns * 6 + outgoing_phrases.len() + incoming_phrases.len() + 2);
+    shape = push_crossover_lane(
+        shape,
+        outgoing_bands,
+        outgoing_phrases,
+        outgoing_duration,
+        0.0,
+        geometry,
+        false,
+        w,
+        columns,
+        scale,
+        CROSSOVER_OUTGOING_CENTER,
+        CROSSOVER_OUTGOING_PHRASE_TOP,
+    );
+    shape = push_crossover_lane(
+        shape,
+        incoming_bands,
+        incoming_phrases,
+        incoming_duration,
+        geometry.shift,
+        geometry,
+        true,
+        w,
+        columns,
+        scale,
+        CROSSOVER_INCOMING_CENTER,
+        CROSSOVER_INCOMING_PHRASE_TOP,
+    );
+    shape
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_crossover_lane(
+    mut shape: Shape,
+    bands: &[[f32; 3]],
+    phrases: &[WaveformPhrase],
+    duration: f64,
+    shift: f64,
+    geometry: CrossoverGeometry,
+    incoming: bool,
+    width: f32,
+    columns: usize,
+    scale: f32,
+    center_y: f32,
+    phrase_top: f32,
+) -> Shape {
+    if !(duration.is_finite() && duration > 0.0) {
+        return shape;
+    }
+    let opacity = |u: f64| {
+        if incoming {
+            geometry.incoming_opacity(u)
+        } else {
+            geometry.outgoing_opacity(u)
+        }
+    };
+    let strip_h = CROSSOVER_PHRASE_HEIGHT * scale;
+    let band_y = phrase_top * scale;
+    for phrase in phrases {
+        let start = (phrase.start + shift).max(geometry.u0);
+        let end = (phrase.end + shift).min(geometry.u1);
+        if end <= start {
+            continue;
+        }
+        let mut cuts = vec![start, end];
+        for cut in [geometry.mix_point, geometry.mix_end] {
+            if cut > start && cut < end {
+                cuts.push(cut);
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        for pair in cuts.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            if b <= a {
+                continue;
+            }
+            let x1 = geometry.x_frac(a) * width;
+            let x2 = geometry.x_frac(b) * width;
+            if x2 - x1 < 0.5 {
+                continue;
+            }
+            let color = phrase.color.alpha(0.85 * opacity((a + b) * 0.5));
+            shape = shape.rect([x1, band_y, (x2 - x1).max(0.5), strip_h], color);
+        }
+    }
+    if bands.is_empty() {
+        return shape;
+    }
+    let max_half = CROSSOVER_BAR_HALF * scale;
+    let cy = center_y * scale;
+    let pitch = width / columns as f32;
+    let bar_w = (pitch - 0.55).max(0.55);
+    let last = (bands.len() - 1) as f32;
+    for i in 0..columns {
+        let frac = (i as f32 + 0.5) / columns as f32;
+        let u = geometry.u0 + f64::from(frac) * geometry.span();
+        let seconds = u - shift;
+        if seconds < 0.0 || seconds > duration {
+            continue;
+        }
+        let idx = (((seconds / duration) as f32).clamp(0.0, 1.0) * last).round() as usize;
+        let [low, mid_band, high] = bands[idx];
+        let sum = low + mid_band + high;
+        if sum <= 0.0001 {
+            continue;
+        }
+        let total = sum.clamp(0.04, 1.0);
+        let bar_h = (total * 2.0 * max_half).max(0.55);
+        let y0 = cy - bar_h * 0.5;
+        let high_h = (bar_h * high / sum).max(0.55);
+        let mid_h = (bar_h * mid_band / sum).max(0.55);
+        let low_h = (bar_h * low / sum).max(0.55);
+        let alpha = opacity(u);
+        let x = i as f32 * pitch;
+        shape = shape
+            .rect([x, y0, bar_w, high_h], tint(BAND_HIGH, alpha))
+            .rect([x, y0 + high_h, bar_w, mid_h], tint(BAND_MID, alpha))
+            .rect([x, y0 + high_h + mid_h, bar_w, low_h], tint(BAND_LOW, alpha));
+    }
+    shape
 }
 
 /// Builds one full-track waveform at the laid-out size.
@@ -426,6 +721,180 @@ mod tests {
         assert_ne!(
             first.version_for(&phrases, 100.0, WaveformStyle::Phrase),
             first.version_for(&other, 100.0, WaveformStyle::Phrase)
+        );
+    }
+
+    fn transition_geometries() -> (CrossoverGeometry, CrossoverGeometry) {
+        (
+            CrossoverGeometry::from_transition(120.0, 4.0, 20.0, 28.0, 8.0),
+            CrossoverGeometry::from_transition(126.0, 0.0, 30.0, 32.0, 0.0),
+        )
+    }
+
+    #[test]
+    fn crossover_geometry_uses_eight_outgoing_bars_and_aligns_incoming_mix_in() {
+        let (phrase, fallback_bar) = transition_geometries();
+        assert_eq!(bar_seconds(120.0, 4.0), 2.0);
+        assert_eq!(phrase.u0, 4.0);
+        assert_eq!(phrase.u1, 44.0);
+        assert_eq!(phrase.shift, 12.0);
+        let outgoing_mix_in = phrase.x_frac(phrase.mix_point);
+        let incoming_mix_in = phrase.x_frac(8.0 + phrase.shift);
+        assert!((outgoing_mix_in - 0.4).abs() < 1e-6);
+        assert_eq!(outgoing_mix_in, incoming_mix_in);
+        let outgoing_mix_end = phrase.x_frac(phrase.mix_end);
+        let incoming_mix_end = phrase.x_frac(16.0 + phrase.shift);
+        assert!((outgoing_mix_end - 0.6).abs() < 1e-6);
+        assert_eq!(outgoing_mix_end, incoming_mix_end);
+
+        // Missing beats_per_bar falls back to 4 beats per bar.
+        assert_eq!(fallback_bar.u0, 30.0 - 8.0 * bar_seconds(126.0, 4.0));
+        assert_eq!(fallback_bar.u1, 32.0 + 8.0 * bar_seconds(126.0, 4.0));
+        assert!((fallback_bar.x_frac(31.0) - 0.5).abs() < 1e-6);
+        assert_eq!(phrase.overlap_bars(120.0, 4.0), 4);
+        assert_eq!(fallback_bar.overlap_bars(126.0, 0.0), 1);
+    }
+
+    #[test]
+    fn crossover_geometry_fades_outgoing_and_ramps_incoming_over_the_overlap() {
+        let (geometry, _) = transition_geometries();
+        assert_eq!(geometry.outgoing_opacity(4.0), 1.0);
+        assert_eq!(geometry.outgoing_opacity(20.0), 1.0);
+        assert!((geometry.outgoing_opacity(24.0) - 0.64).abs() < 1e-5);
+        assert!((geometry.outgoing_opacity(28.0) - 0.28).abs() < 1e-5);
+        assert_eq!(geometry.outgoing_opacity(30.0), 0.24);
+
+        assert_eq!(geometry.incoming_opacity(4.0), 0.26);
+        assert_eq!(geometry.incoming_opacity(20.0), 0.26);
+        assert!((geometry.incoming_opacity(24.0) - 0.63).abs() < 1e-5);
+        assert_eq!(geometry.incoming_opacity(28.0), 1.0);
+        assert_eq!(geometry.incoming_opacity(30.0), 1.0);
+    }
+
+    #[test]
+    fn crossover_shape_draws_ghosted_bars_and_crossfaded_phrase_bands() {
+        let (geometry, _) = transition_geometries();
+        let outgoing_bands = summary_bands(&[[200, 190, 80, 64]; 8]);
+        let incoming_bands = summary_bands(&[[200, 190, 80, 64]; 8]);
+        let outgoing_phrases = phrases_from_features(&[
+            PhraseFeatures {
+                start: 0.0,
+                end: 20.0,
+                kind: "Intro".into(),
+                energy: 3,
+            },
+            PhraseFeatures {
+                start: 20.0,
+                end: 40.0,
+                kind: "Drop".into(),
+                energy: 8,
+            },
+        ]);
+        let incoming_phrases = phrases_from_features(&[PhraseFeatures {
+            start: 0.0,
+            end: 40.0,
+            kind: "Intro".into(),
+            energy: 3,
+        }]);
+        let shape = crossover_shape(
+            &outgoing_bands,
+            &outgoing_phrases,
+            40.0,
+            &incoming_bands,
+            &incoming_phrases,
+            180.0,
+            geometry,
+            [600.0, 134.0],
+        );
+        let rects: Vec<([f32; 4], Color)> = shape
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                rune::shape::Op::Rect { rect, color, .. } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect();
+        let has_color = |target: Color, alpha: f32| {
+            rects.iter().any(|(_, color)| {
+                (color.r - target.r).abs() < 1e-4
+                    && (color.g - target.g).abs() < 1e-4
+                    && (color.b - target.b).abs() < 1e-4
+                    && (color.a - alpha).abs() < 1e-3
+            })
+        };
+        assert!(has_color(BAND_LOW, 1.0), "outgoing pre-mix bars full opacity");
+        assert!(has_color(BAND_LOW, 0.24), "outgoing faded-out bars ghosted");
+        assert!(has_color(BAND_LOW, 0.26), "incoming pre-load bars ghosted");
+        assert!(has_color(phrase_color("Drop"), 0.85 * 0.64));
+        assert!(has_color(phrase_color("Drop"), 0.85 * 0.24));
+        assert!(has_color(phrase_color("Intro"), 0.85 * 0.26));
+        assert!(has_color(phrase_color("Intro"), 0.85));
+
+        let empty = crossover_shape(
+            &[],
+            &[],
+            40.0,
+            &[],
+            &[],
+            180.0,
+            geometry,
+            [600.0, 134.0],
+        );
+        assert!(empty.ops.is_empty(), "empty summaries draw no geometry");
+    }
+
+    #[test]
+    fn crossover_version_changes_with_transition_geometry_and_summaries() {
+        let (geometry, _) = transition_geometries();
+        let out_summary = WaveformSummary::from_slices(&[[200, 190, 80, 64]]);
+        let in_summary = WaveformSummary::from_slices(&[[180, 170, 90, 50]]);
+        let out_phrases = phrases();
+        let in_phrases = Vec::new();
+        let shifted = CrossoverGeometry::from_transition(120.0, 4.0, 22.0, 28.0, 8.0);
+        let version = crossover_version(
+            Some(&out_summary),
+            &out_phrases,
+            40.0,
+            Some(&in_summary),
+            &in_phrases,
+            180.0,
+            geometry,
+        );
+        assert_ne!(
+            version,
+            crossover_version(
+                Some(&out_summary),
+                &out_phrases,
+                40.0,
+                Some(&in_summary),
+                &in_phrases,
+                180.0,
+                shifted,
+            )
+        );
+        assert_ne!(
+            version,
+            crossover_version(
+                None,
+                &out_phrases,
+                40.0,
+                Some(&in_summary),
+                &in_phrases,
+                180.0,
+                geometry,
+            )
+        );
+        assert_eq!(
+            version,
+            crossover_version(
+                Some(&out_summary),
+                &out_phrases,
+                40.0,
+                Some(&in_summary),
+                &in_phrases,
+                180.0,
+                geometry,
+            )
         );
     }
 }
