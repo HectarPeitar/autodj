@@ -157,6 +157,8 @@ pub fn decide_arm(
         state: autodj.brain.protocol.TransitionState.Armed,
         mix_point: response.mix_point,
         mix_end: response.mix_end,
+        in_point: response.in_point,
+        in_end: response.in_end,
         progress: 0.0,
         fallback_reason: fallback_reason,
         warning: warning.clone(),

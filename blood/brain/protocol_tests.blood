@@ -299,6 +299,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
                 assert transition.mode == ArmMode.PhrasePlan
                 assert transition.state == TransitionState.InProgress
                 assert transition.mix_point == 160.0 && transition.mix_end == 192.0
+                assert transition.in_point == 0.0 && transition.in_end == 32.0
                 assert transition.progress == 0.5
                 assert transition.fallback_reason is .None && transition.warning is .None
             },

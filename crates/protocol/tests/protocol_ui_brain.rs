@@ -278,6 +278,8 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
             state: TransitionState::InProgress,
             mix_point: 160.0,
             mix_end: 192.0,
+            in_point: 0.0,
+            in_end: 32.0,
             progress: 0.5,
             fallback_reason: None,
             warning: None,
