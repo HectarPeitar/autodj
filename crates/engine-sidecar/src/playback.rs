@@ -7,8 +7,9 @@
 use std::sync::Arc;
 
 use autodj_protocol::{
-    ArmMode, ArmResponse, AudioErrorEvent, PlaybackPositionEvent, PlaybackStateEvent, SeekResponse,
-    TrackFinishedEvent, TransitionFinishedEvent, TransitionProgressEvent, TransportState,
+    ArmMode, ArmResponse, AudioErrorEvent, MasterLevelsEvent, PlaybackPositionEvent,
+    PlaybackStateEvent, SeekResponse, TrackFinishedEvent, TransitionFinishedEvent,
+    TransitionProgressEvent, TransportState,
 };
 use opendj_control::{ControlHandle, ControlRegistry};
 use opendj_engine::{AudioEngine, AudioSetup, LoadedTracks, Track, deck_group, eq_group, loader};
@@ -23,6 +24,7 @@ pub const STOP_FADE_SECONDS: f64 = 1.5;
 pub const LINK_LOSS_FADE_SECONDS: f64 = 0.2;
 
 const POSITION_EVENT_INTERVAL_SECONDS: f64 = 0.1;
+const MASTER_LEVEL_EVENT_INTERVAL_SECONDS: f64 = 0.05;
 const DURATION_TOLERANCE_SECONDS: f64 = 0.05;
 const DECKS: usize = 2;
 
@@ -72,6 +74,7 @@ pub enum Completion {
 pub enum PlaybackEvent {
     State(PlaybackStateEvent),
     Position(PlaybackPositionEvent),
+    MasterLevels(MasterLevelsEvent),
     TrackFinished(TrackFinishedEvent),
     TransitionProgress(TransitionProgressEvent),
     TransitionFinished(TransitionFinishedEvent),
@@ -207,6 +210,9 @@ pub struct Playback {
     loaded: LoadedTracks,
     decks: [Deck; DECKS],
     crossfader: ControlHandle,
+    master_gain: ControlHandle,
+    vu_left: ControlHandle,
+    vu_right: ControlHandle,
     transport: Transport,
     active: Option<ActiveTrack>,
     preloaded: Option<PreloadedTrack>,
@@ -221,6 +227,7 @@ pub struct Playback {
     events: Vec<PlaybackEvent>,
     clock: f64,
     last_position_emit: f64,
+    last_level_emit: f64,
 }
 
 impl Playback {
@@ -238,6 +245,15 @@ impl Playback {
         let crossfader = registry
             .get("[Master]", "crossfader")
             .ok_or_else(|| "missing engine control [Master],crossfader".to_string())?;
+        let master_gain = registry
+            .get("[Master]", "gain")
+            .ok_or_else(|| "missing engine control [Master],gain".to_string())?;
+        let vu_left = registry
+            .get("[Master]", "VuMeterL")
+            .ok_or_else(|| "missing engine control [Master],VuMeterL".to_string())?;
+        let vu_right = registry
+            .get("[Master]", "VuMeterR")
+            .ok_or_else(|| "missing engine control [Master],VuMeterR".to_string())?;
         let loaded = engine.loaded_tracks();
         let decks = [Deck::new(&registry, 0)?, Deck::new(&registry, 1)?];
         let playback = Self {
@@ -245,6 +261,9 @@ impl Playback {
             loaded,
             decks,
             crossfader,
+            master_gain,
+            vu_left,
+            vu_right,
             transport: Transport::Stopped,
             active: None,
             preloaded: None,
@@ -259,6 +278,7 @@ impl Playback {
             events: Vec::new(),
             clock: 0.0,
             last_position_emit: 0.0,
+            last_level_emit: 0.0,
         };
         playback.crossfader.force(crossfader_side(0));
         Ok(playback)
@@ -269,6 +289,18 @@ impl Playback {
     }
 
     /// The track currently on air and its duration in seconds.
+    /// Sets openDJ's `[Master] gain` control (linear 0..1) and returns the applied value.
+    pub fn set_master_gain(&mut self, gain: f64) -> Result<f64, PlaybackError> {
+        if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+            return Err(PlaybackError::new(
+                "invalid_request",
+                "master gain must be a finite number between 0 and 1",
+            ));
+        }
+        self.master_gain.set(gain);
+        Ok(self.master_gain.get())
+    }
+
     pub fn active_track(&self) -> Option<(usize, f64)> {
         let active = self.active?;
         let duration = active
@@ -662,6 +694,7 @@ impl Playback {
         self.advance_load();
         self.detect_track_finished();
         self.emit_position_if_due();
+        self.emit_levels_if_due();
     }
 
     fn begin_load(&mut self, purpose: LoadPurpose, deck: usize, track: Track) {
@@ -739,6 +772,7 @@ impl Playback {
     fn finish_load(&mut self, op: LoadOp, duration: f64) {
         let deck = op.deck;
         let track_id = op.track_id;
+        self.last_level_emit = self.clock - MASTER_LEVEL_EVENT_INTERVAL_SECONDS;
         self.decks[deck].volume.set(1.0);
         self.decks[deck].playposition.set(0.0);
         match op.purpose {
@@ -1086,6 +1120,20 @@ impl Playback {
         self.events.push(PlaybackEvent::State(snapshot));
     }
 
+    fn emit_levels_if_due(&mut self) {
+        if self.active.is_none() && self.stop_fade.is_none() {
+            return;
+        }
+        if self.clock - self.last_level_emit < MASTER_LEVEL_EVENT_INTERVAL_SECONDS {
+            return;
+        }
+        let left = meter_level(self.vu_left.get());
+        let right = meter_level(self.vu_right.get());
+        self.last_level_emit = self.clock;
+        self.events
+            .push(PlaybackEvent::MasterLevels(MasterLevelsEvent { left, right }));
+    }
+
     fn emit_position_if_due(&mut self) {
         if self.transport != Transport::Playing {
             return;
@@ -1147,6 +1195,14 @@ fn arm_response(deck: usize, track_id: usize, resolved: ResolvedArm) -> ArmRespo
         plan: resolved.mix_plan,
         warning: resolved.warning,
         fallback_reason: resolved.fallback_reason,
+    }
+}
+
+fn meter_level(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -1238,6 +1294,46 @@ mod tests {
     fn deck_sides_match_open_dj_crossfader_orientation() {
         assert_eq!(crossfader_side(0), -1.0);
         assert_eq!(crossfader_side(1), 1.0);
+    }
+
+    #[test]
+    fn master_gain_and_levels_use_open_dj_controls() {
+        with_headless_playback(|playback| {
+            assert!((playback.set_master_gain(0.8).expect("gain applied") - 0.8).abs() < 1e-9);
+            assert!((playback.master_gain.get() - 0.8).abs() < 1e-9);
+            let error = playback.set_master_gain(1.5).expect_err("out of range");
+            assert_eq!(error.code, "invalid_request");
+            playback.vu_left.force(0.62);
+            playback.vu_right.force(0.48);
+            playback.transport = Transport::Playing;
+            playback.active = Some(ActiveTrack {
+                deck: 0,
+                track_id: 1,
+                duration: 10.0,
+            });
+            playback.decks[0].play.set_bool(true);
+            playback.tick(MASTER_LEVEL_EVENT_INTERVAL_SECONDS + 0.01);
+            let levels = playback
+                .take_events()
+                .into_iter()
+                .find_map(|event| match event {
+                    PlaybackEvent::MasterLevels(levels) => Some(levels),
+                    _ => None,
+                })
+                .expect("master levels event");
+            assert_eq!(
+                levels,
+                MasterLevelsEvent {
+                    left: 0.62,
+                    right: 0.48,
+                }
+            );
+            playback.tick(0.01);
+            assert!(playback.take_events().iter().all(|event| !matches!(
+                event,
+                PlaybackEvent::MasterLevels(_)
+            )));
+        });
     }
 
     #[test]

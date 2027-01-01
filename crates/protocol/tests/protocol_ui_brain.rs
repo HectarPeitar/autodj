@@ -5,13 +5,14 @@ use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, ArmMode, CREATE_CRATE_METHOD,
     CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, Diagnostic,
     IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress, ImportResponse,
-    LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, Message, MoveQueueEntryRequest, NEXT_METHOD,
-    ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest,
-    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
-    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
-    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
-    SetPlannedLengthRequest, TransitionState, TransitionStatus, TransportState,
+    LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, Message,
+    MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
+    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
+    SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
+    STOP_METHOD, SessionLiveEvent, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
+    TransitionState, TransitionStatus, TransportState,
 };
 use serde_json::Value;
 
@@ -85,6 +86,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         DELETE_CRATE_METHOD,
         ADD_TO_CRATE_METHOD,
         REMOVE_FROM_CRATE_METHOD,
+        SET_MASTER_GAIN_METHOD,
     ] {
         assert!(methods.contains(&method), "missing intent fixture {method}");
     }
@@ -173,6 +175,10 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
             track_ids: vec![1_000_000],
         }
     );
+    assert_eq!(
+        request_params::<MasterGainRequest>(SET_MASTER_GAIN_METHOD, 0),
+        MasterGainRequest { gain: 0.8 }
+    );
     for method in [
         ORDER_QUEUE_METHOD,
         START_METHOD,
@@ -213,6 +219,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(idle.order_mode, OrderMode::SmoothFlow);
     assert!(!idle.queue_ordered);
     assert_eq!(idle.planned_length_seconds, None);
+    assert_eq!(idle.master_gain, 0.5);
     assert_eq!(idle.pass_number, 0);
     assert!(!idle.fresh_pass_active);
     assert_eq!(
@@ -245,6 +252,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.order_mode, OrderMode::SmoothFlow);
     assert!(active.queue_ordered);
     assert_eq!(active.planned_length_seconds, Some(5_400.0));
+    assert_eq!(active.master_gain, 0.8);
     assert_eq!(active.pass_number, 1);
     assert!(!active.fresh_pass_active);
     assert_eq!(
@@ -304,6 +312,25 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(opener.queue, [1_000_000, 1_000_001]);
     assert_eq!(opener.pins, [0]);
     assert!(!opener.queue_ordered);
+
+    let live_event = ui_fixture()
+        .into_iter()
+        .find_map(|message| match message {
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => Some(event),
+            _ => None,
+        })
+        .expect("session_live fixture event");
+    let live: SessionLiveEvent =
+        serde_json::from_value(live_event.data).expect("session live payload");
+    assert_eq!(
+        live,
+        SessionLiveEvent {
+            position: 12.5,
+            runout_seconds: 287.0,
+            master_left: 0.62,
+            master_right: 0.48,
+        }
+    );
 
     let library_event = ui_fixture()
         .into_iter()

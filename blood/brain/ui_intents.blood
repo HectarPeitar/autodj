@@ -666,3 +666,58 @@ pub fn handle_transport_intent(
         .ExitOk
     }
 }
+
+pub fn handle_set_master_gain_intent(
+    mut logs: SessionLog,
+    mut engine: std.sys.IoChild,
+    mut pending: Vec<PendingRequest>,
+    mut next_engine_id: u64,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    match decode_ui_params<protocol.MasterGainRequest>(params) {
+        .Some(request) => {
+            if !std.f64.is_finite(request.gain) || request.gain < 0.0 || request.gain > 1.0 {
+                if reply_error(mut logs, id, "invalid_request", "master gain must be a finite number between 0 and 1") {
+                    .Continue
+                } else {
+                    .ExitOk
+                }
+            } else {
+                match encode_params(protocol.MasterGainRequest { gain: request.gain }) {
+                    .Some(encoded) => {
+                        let engine_id = next_engine_id
+                        next_engine_id += 1u64
+                        let engine_request = protocol.Message.Request {
+                            id: engine_id,
+                            method: protocol.SET_MASTER_GAIN_METHOD,
+                            params: encoded,
+                        }
+                        if send_engine(mut logs, mut engine, engine_request) {
+                            pending.push(PendingRequest {
+                                engine_id: engine_id,
+                                ui_id: .Some(id),
+                                kind: .SetMasterGain,
+                                total_paths: 0u64,
+                            })
+                            .Continue
+                        } else {
+                            .ExitOk
+                        }
+                    },
+                    .None => {
+                        log("failed to encode set_master_gain request params")
+                        .ExitError
+                    },
+                }
+            }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid set_master_gain params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}

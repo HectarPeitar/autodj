@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, AnalysisStatus,
-    CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD,
-    DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot, LibraryTrack,
-    MOVE_QUEUE_ENTRY_METHOD, MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode,
-    PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
-    REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
-    ReanalyseTracksRequest, RemoveQueueEntryRequest, RenameCrateRequest, RequestId,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetPlannedLengthRequest,
-    TransportState,
+    CREATE_CRATE_METHOD, Crate, CrateTracksRequest, CreateCrateRequest, DEFAULT_MASTER_GAIN,
+    DELETE_CRATE_METHOD, DeleteCrateRequest, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
+    LibrarySnapshot, LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest,
+    MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
+    RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
+    SetPlannedLengthRequest, TransportState,
 };
 use rune::{AppHandle, CloseResponse, FileDialogOptions, Mods, TextEdit, Tx};
 
@@ -143,6 +144,7 @@ pub struct State {
     pub connection: ConnectionState,
     pub snapshot: SessionSnapshot,
     pub library: LibrarySnapshot,
+    pub live: Option<SessionLiveEvent>,
     pub(crate) search: TextEdit,
     pub(crate) sort_column: LibrarySortColumn,
     pub(crate) sort_ascending: bool,
@@ -183,6 +185,7 @@ impl Default for State {
             connection: ConnectionState::Connecting,
             snapshot: empty_snapshot(),
             library: LibrarySnapshot::default(),
+            live: None,
             search: TextEdit::new(""),
             sort_column: LibrarySortColumn::Title,
             sort_ascending: true,
@@ -865,6 +868,16 @@ impl State {
         self.send_intent(SET_PLANNED_LENGTH_METHOD, params);
     }
 
+    pub fn set_master_gain(&mut self, gain: f64) {
+        if !gain.is_finite() {
+            return;
+        }
+        let gain = gain.clamp(0.0, 1.0);
+        let params = serde_json::to_value(MasterGainRequest { gain })
+            .expect("set_master_gain params serialize");
+        self.send_intent(SET_MASTER_GAIN_METHOD, params);
+    }
+
     fn send_start(&mut self) {
         self.start_request = self.send_intent_with_id(START_METHOD, serde_json::json!({}));
     }
@@ -1166,6 +1179,11 @@ impl State {
                     self.stop_confirmation = false;
                     self.close_confirmation = false;
                 }
+                if snapshot.playback_state == TransportState::Stopped
+                    || self.snapshot.current_track_id != snapshot.current_track_id
+                {
+                    self.live = None;
+                }
                 self.snapshot = snapshot;
                 if playing {
                     self.ordering_dialog = None;
@@ -1183,6 +1201,16 @@ impl State {
                 } else if retry_start && !self.session_active() && !ordered {
                     self.start_current_queue();
                 }
+                if !matches!(self.connection, ConnectionState::Connected) {
+                    self.connection = ConnectionState::Connected;
+                }
+                true
+            }
+            BrainEvent::Live(live) => {
+                if matches!(self.connection, ConnectionState::Failed { .. }) {
+                    return false;
+                }
+                self.live = Some(live);
                 if !matches!(self.connection, ConnectionState::Connected) {
                     self.connection = ConnectionState::Connected;
                 }
@@ -1362,6 +1390,7 @@ pub fn empty_snapshot() -> SessionSnapshot {
         playback_state: TransportState::Stopped,
         order_mode: OrderMode::EnergyAware,
         planned_length_seconds: None,
+        master_gain: DEFAULT_MASTER_GAIN,
         pass_number: 0,
         fresh_pass_active: false,
         preload_lock: PreloadLock {

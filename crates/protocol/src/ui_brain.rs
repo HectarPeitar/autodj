@@ -23,6 +23,15 @@ pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
 pub const SESSION_SNAPSHOT_EVENT: &str = "session_snapshot";
 /// Event emitted on startup and after every Library change.
 pub const LIBRARY_SNAPSHOT_EVENT: &str = "library_snapshot";
+/// Event emitted at about 10 Hz while playing with position, runout and levels.
+pub const SESSION_LIVE_EVENT: &str = "session_live";
+
+/// Initial linear master gain, matching openDJ's `[Master] gain` control.
+pub const DEFAULT_MASTER_GAIN: f64 = 0.5;
+
+fn default_master_gain() -> f64 {
+    DEFAULT_MASTER_GAIN
+}
 
 /// Parameters of an [`IMPORT_LIBRARY_METHOD`] intent: folders, playlists or audio files.
 pub type ImportLibraryRequest = ImportRequest;
@@ -149,6 +158,8 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
+    #[serde(default = "default_master_gain")]
+    pub master_gain: f64,
     #[serde(default)]
     pub pass_number: u64,
     #[serde(default)]
@@ -165,4 +176,13 @@ pub struct SessionSnapshot {
     /// Directory holding this Session's `brain.jsonl` and `engine.jsonl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_directory: Option<String>,
+}
+
+/// Small live telemetry event emitted by the Brain while playing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionLiveEvent {
+    pub position: f64,
+    pub runout_seconds: f64,
+    pub master_left: f64,
+    pub master_right: f64,
 }

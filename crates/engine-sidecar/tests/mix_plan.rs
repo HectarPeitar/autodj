@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use autodj_protocol::{
-    ANALYSIS_FINISHED_EVENT, Message, MixPlanFallbackReason, MixPlanResponse, PAUSE_METHOD,
-    PLAYBACK_POSITION_EVENT, PlayResponse, PlaybackPositionEvent, PlaybackStateEvent,
-    PreloadResponse, TrackFeatures, TransportState,
+    ANALYSIS_FINISHED_EVENT, MASTER_LEVELS_EVENT, Message, MixPlanFallbackReason, MixPlanResponse,
+    PAUSE_METHOD, PLAYBACK_POSITION_EVENT, PlayResponse, PlaybackPositionEvent,
+    PlaybackStateEvent, PreloadResponse, TrackFeatures, TransportState,
 };
 
 mod common;
@@ -131,9 +131,10 @@ fn mix_plan_returns_phrase_plan_and_leaves_playback_state_untouched() {
     );
     for message in engine.drain_events() {
         if let Message::Event(event) = message {
-            assert_eq!(
-                event.event, PLAYBACK_POSITION_EVENT,
-                "mix_plan must not emit playback changes"
+            assert!(
+                event.event == PLAYBACK_POSITION_EVENT || event.event == MASTER_LEVELS_EVENT,
+                "mix_plan must not emit playback changes: {}",
+                event.event
             );
         }
     }

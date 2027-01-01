@@ -26,6 +26,7 @@ pub const RESUME_METHOD: str = "resume"
 pub const SEEK_METHOD: str = "seek"
 pub const NEXT_METHOD: str = "next"
 pub const STOP_METHOD: str = "stop"
+pub const SET_MASTER_GAIN_METHOD: str = "set_master_gain"
 
 pub const IMPORT_LIBRARY_METHOD: str = "import_library"
 pub const REANALYSE_TRACKS_METHOD: str = "reanalyse_tracks"
@@ -44,12 +45,15 @@ pub const TRACK_FINISHED_EVENT: str = "track_finished"
 pub const TRANSITION_PROGRESS_EVENT: str = "transition_progress"
 pub const TRANSITION_FINISHED_EVENT: str = "transition_finished"
 pub const AUDIO_ERROR_EVENT: str = "audio_error"
+pub const MASTER_LEVELS_EVENT: str = "master_levels"
 
 pub const ANALYSIS_PROGRESS_EVENT: str = "analysis_progress"
 pub const ANALYSIS_FINISHED_EVENT: str = "analysis_finished"
 pub const ANALYSIS_FAILED_EVENT: str = "analysis_failed"
 pub const SESSION_SNAPSHOT_EVENT: str = "session_snapshot"
 pub const LIBRARY_SNAPSHOT_EVENT: str = "library_snapshot"
+pub const SESSION_LIVE_EVENT: str = "session_live"
+pub const DEFAULT_MASTER_GAIN: f64 = 0.5
 
 @derive(std.Eq, std.Show)
 pub struct ProtocolError {
@@ -213,6 +217,22 @@ pub struct TransitionFinishedEvent {
 @derive(std.Json, std.Eq)
 pub struct AudioErrorEvent {
     pub message: str,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct MasterGainRequest {
+    pub gain: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct MasterGainResponse {
+    pub gain: f64,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct MasterLevelsEvent {
+    pub left: f64,
+    pub right: f64,
 }
 
 @derive(std.Json, std.Eq)
@@ -590,6 +610,7 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
+    pub master_gain: f64 = 0.5,
     pub pass_number: u64 = 0u64,
     pub fresh_pass_active: bool = false,
     pub preload_lock: PreloadLock,
@@ -600,6 +621,14 @@ pub struct SessionSnapshot {
     pub errors: Vec<Diagnostic> = [],
     @std.Json(omit_empty: true)
     pub log_directory: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SessionLiveEvent {
+    pub position: f64,
+    pub runout_seconds: f64,
+    pub master_left: f64,
+    pub master_right: f64,
 }
 
 // Variant fields are inline because @std.Json(tag) flattens them into the envelope.

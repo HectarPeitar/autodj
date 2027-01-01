@@ -1982,4 +1982,89 @@ mod tests {
         );
         close_after_test(&mut rt);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn master_gain_slider_sends_set_master_gain_and_live_events_update_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("master-live");
+        let intents_file = dir.join("intents.jsonl");
+        let snapshot = snapshot_line(&fixtures::active_snapshot());
+        let live = Message::event(
+            autodj_protocol::SESSION_LIVE_EVENT,
+            serde_json::to_value(fixtures::live_event()).expect("live JSON"),
+        )
+        .to_json_line();
+        let brain = dir.join("brain");
+        fs::write(
+            &brain,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
+                 IFS= read -r line\n\
+                 printf '%s\\n' '{}'\n\
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done",
+                snapshot.trim_end(),
+                live.trim_end(),
+                intents_file.display()
+            ),
+        )
+        .expect("write fake Brain");
+        fs::set_permissions(&brain, fs::Permissions::from_mode(0o755)).expect("chmod fake Brain");
+
+        let mut state = State::default();
+        state.brain_path = Some(brain);
+        let app = build().init(move || state);
+        let mut rt = app.headless_runtime_with_on_ready((1280.0, 800.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            rt.frame(1.0 / 60.0);
+            if rt.state.connection == ConnectionState::Connected
+                && rt.state.live.is_some()
+                && !rt.state.snapshot.queue.is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let live = rt.state.live.clone().expect("session_live event reached the UI");
+        assert_eq!(live.position, 12.5);
+        assert_eq!(live.runout_seconds, 287.0);
+        assert_eq!(live.master_left, 0.62);
+        assert_eq!(live.master_right, 0.48);
+
+        let (rect, _) = rt
+            .presented("master-gain-slider")
+            .expect("master gain slider");
+        let x = rect[0] + rect[2] * 0.25;
+        let y = rect[1] + rect[3] / 2.0;
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents_file).unwrap_or_default();
+            if captured.contains("set_master_gain") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let request = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|request| request["method"] == "set_master_gain")
+            .unwrap_or_else(|| panic!("missing set_master_gain intent: {captured}"));
+        let gain = request["params"]["gain"].as_f64().expect("numeric gain");
+        assert!(
+            (gain - 0.25).abs() < 0.05,
+            "gain should track slider pointer position: {gain}"
+        );
+        close_after_test(&mut rt);
+    }
 }

@@ -29,6 +29,8 @@ pub fn handle_engine_event(
         handle_track_finished_event(mut logs, mut engine, mut session, mut pending, mut next_engine_id, data, line)
     } else if event == protocol.AUDIO_ERROR_EVENT {
         handle_audio_error_event(mut logs, mut engine, mut session, mut pending, mut next_engine_id, data, line)
+    } else if event == protocol.MASTER_LEVELS_EVENT {
+        handle_master_levels_event(mut logs, mut session, data, line)
     } else {
         .Continue
     }
@@ -217,6 +219,22 @@ pub fn handle_playback_state_event(
             }
         },
         .None => malformed_payload(mut logs, line, "playback_state event"),
+    }
+}
+
+pub fn handle_master_levels_event(
+    mut logs: SessionLog,
+    mut session: Session,
+    data: std.json.Value,
+    line: str,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs } {
+    let decoded: Option<protocol.MasterLevelsEvent> = decode_ui_params<protocol.MasterLevelsEvent>(data)
+    match move decoded {
+        .Some(levels) => {
+            session.apply_master_levels(levels)
+            .Continue
+        },
+        .None => malformed_payload(mut logs, line, "master_levels event"),
     }
 }
 

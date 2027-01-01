@@ -2,14 +2,14 @@
 
 use autodj_protocol::{
     AnalysisStatus, ArmMode, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
-    MixPlanFallbackReason, PreloadLock, SessionSnapshot, TrackFeatures, TransitionState,
-    TransitionStatus, TransportState,
+    MixPlanFallbackReason, PreloadLock, SessionLiveEvent, SessionSnapshot, TrackFeatures,
+    TransitionState, TransitionStatus, TransportState,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Cursor, Cx, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
+    Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
     PayloadHoverPhase, Phase, PointerEvent, ScrollPos, ScrollSpec, TextCase, TextStyle, Tx, col, el,
     row, text, text_input,
 };
@@ -38,7 +38,7 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         .fill(k.bg)
         .child(top_bar(&k, state))
         .child(waveform_area(&k, &state.snapshot))
-        .child(deck_cards(&k, &state.snapshot))
+        .child(deck_cards(&k, state))
         .child(transport_row(&k, state))
         .child(bottom_columns(&k, state));
     if state.crate_menu_open && !state.selected_tracks.is_empty() {
@@ -116,43 +116,59 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .color(k.muted),
         );
 
-    let gain_fill = el().w(70.0).h(4.0).radius(2.0).fill(k.dim);
-    let master = row()
-        .key("master-controls")
-        .label("Master placeholder")
-        .aria_disabled(true)
-        .gap(8.0)
-        .items_center()
-        .child(section(k, "Master"))
+    let gain = state.snapshot.master_gain.clamp(0.0, 1.0);
+    let gain_fill = el()
+        .w(88.0 * gain as f32)
+        .h(4.0)
+        .radius(2.0)
+        .fill(k.accent);
+    let gain_slider = col()
+        .key("master-gain-slider")
+        .role("slider")
+        .label("Master gain")
+        .w(88.0)
+        .h(18.0)
+        .justify_center()
+        .on_drag(|state: &mut State, drag: &mut Drag, _tx: &mut Tx| {
+            if drag.w <= 0.0 {
+                return;
+            }
+            let target = (drag.x / drag.w).clamp(0.0, 1.0);
+            match drag.phase {
+                Phase::Down => {
+                    drag.data = target;
+                    state.set_master_gain(target as f64);
+                }
+                Phase::Move => {
+                    if (target - drag.data).abs() >= 0.01 {
+                        drag.data = target;
+                        state.set_master_gain(target as f64);
+                    }
+                }
+                Phase::Up => {}
+            }
+        })
         .child(
             el().w(88.0)
                 .h(4.0)
                 .radius(2.0)
                 .fill(k.track)
                 .child(gain_fill),
-        )
+        );
+    let master = row()
+        .key("master-controls")
+        .label("Master controls")
+        .gap(8.0)
+        .items_center()
+        .child(section(k, "Master"))
+        .child(gain_slider)
         .child(
-            text("—")
+            text(format!("{:.0}%", gain * 100.0))
                 .key("master-gain-value")
                 .font(k.numeric_small())
-                .color(k.dim),
+                .color(k.text_soft),
         )
-        .child(
-            row()
-                .key("master-placeholder")
-                .h(17.0)
-                .px(5.0)
-                .items_center()
-                .radius(2.0)
-                .fill(k.panel_deep)
-                .border(1.0, k.border)
-                .child(
-                    text("Placeholder")
-                        .font(TextStyle::new(8.5, 600.0))
-                        .color(k.muted),
-                ),
-        )
-        .child(vu_placeholder(k));
+        .child(vu_meter(k, state.live.as_ref()));
 
     row()
         .key("top-bar")
@@ -180,11 +196,35 @@ fn top_bar(k: &Kit, state: &State) -> El {
         )
 }
 
-fn vu_placeholder(k: Kit) -> El {
-    let channel = |name: &str| {
+fn vu_meter(k: Kit, live: Option<&SessionLiveEvent>) -> El {
+    let level = |value: f64| {
+        if value.is_finite() {
+            value.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let left = live.map_or(0.0, |live| level(live.master_left));
+    let right = live.map_or(0.0, |live| level(live.master_right));
+    let channel = |name: &'static str, key_prefix: &'static str, level: f64| {
+        let lit = (level * 8.0).round() as usize;
         let mut segments = row().gap(1.5).items_center();
-        for _ in 0..8 {
-            segments = segments.child(el().size(4.0, 5.0).radius(1.0).fill(k.border));
+        for index in 0..8 {
+            let color = if index >= lit {
+                k.border
+            } else if index < 5 {
+                k.green
+            } else if index < 7 {
+                k.amber
+            } else {
+                k.red
+            };
+            segments = segments.child(
+                el().key(format!("{key_prefix}-{index}"))
+                    .size(4.0, 5.0)
+                    .radius(1.0)
+                    .fill(color),
+            );
         }
         row()
             .gap(4.0)
@@ -194,10 +234,10 @@ fn vu_placeholder(k: Kit) -> El {
     };
     col()
         .key("master-vu")
-        .label("Master stereo level placeholder")
+        .label("Master stereo level")
         .gap(3.0)
-        .child(channel("L"))
-        .child(channel("R"))
+        .child(channel("L", "master-vu-left", left))
+        .child(channel("R", "master-vu-right", right))
 }
 
 fn waveform_area(k: &Kit, snapshot: &SessionSnapshot) -> El {
@@ -303,8 +343,9 @@ fn waveform_strip(
         .child(body)
 }
 
-fn deck_cards(k: &Kit, snapshot: &SessionSnapshot) -> El {
+fn deck_cards(k: &Kit, state: &State) -> El {
     let k = *k;
+    let snapshot = &state.snapshot;
     el().key("deck-cards")
         .w_full()
         .px(14.0)
@@ -319,6 +360,7 @@ fn deck_cards(k: &Kit, snapshot: &SessionSnapshot) -> El {
             true,
             snapshot.current_track_id,
             snapshot,
+            state.live.as_ref(),
         ))
         .child(deck_card(
             &k,
@@ -327,6 +369,7 @@ fn deck_cards(k: &Kit, snapshot: &SessionSnapshot) -> El {
             false,
             snapshot.next_track_id,
             snapshot,
+            None,
         ))
 }
 
@@ -337,6 +380,7 @@ fn deck_card(
     is_current: bool,
     track_id: Option<usize>,
     snapshot: &SessionSnapshot,
+    live: Option<&SessionLiveEvent>,
 ) -> El {
     let k = *k;
     let track = track_id.and_then(|id| find_track(snapshot, id));
@@ -353,9 +397,16 @@ fn deck_card(
         badge(tag, k.panel_3, k.muted, k.border)
     };
     let title_text = track_title(track_id, track, is_current);
-    let time_text = track
-        .map(|features| format_time(features.duration))
-        .unwrap_or_else(|| "—".to_string());
+    let time_text = match track {
+        Some(features) if is_current => match live {
+            Some(live) if live.position.is_finite() => {
+                format_remaining(features.duration - live.position)
+            }
+            _ => format_time(features.duration),
+        },
+        Some(features) => format_time(features.duration),
+        None => "—".to_string(),
+    };
     let head = row()
         .w_full()
         .items_center()
@@ -490,6 +541,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
         next = next.on_press(|state: &mut State| state.next_track());
     }
     let center = row()
+        .key("transport-controls")
         .items_center()
         .gap(8.0)
         .child(pause)
@@ -498,6 +550,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
 
     let planned = format_planned_length(snapshot.planned_length_seconds);
     let left = row()
+        .key("transport-planned")
         .items_center()
         .gap(8.0)
         .child(section(k, "Planned length"))
@@ -516,13 +569,30 @@ fn transport_row(k: &Kit, state: &State) -> El {
                 .child(text(planned).font(k.small()).color(k.text_soft)),
         );
 
-    let runout = format_runout_placeholder();
     let right = row()
+        .key("transport-right")
         .justify_end()
         .items_center()
-        .gap(7.0)
-        .child(section(k, "Queue ends in"))
-        .child(text(runout).font(k.numeric()).color(k.text));
+        .gap(7.0);
+    let right = if snapshot.planned_length_seconds.is_some() {
+        right.child(
+            row()
+                .key("transport-runout")
+                .items_center()
+                .gap(7.0)
+                .child(section(k, "Queue ends in"))
+                .child(
+                    text(format_runout(
+                        state.live.as_ref().map(|live| live.runout_seconds),
+                    ))
+                    .key("transport-runout-value")
+                    .font(k.numeric())
+                    .color(k.text),
+                ),
+        )
+    } else {
+        right
+    };
 
     let main = el()
         .w_full()
@@ -1954,7 +2024,8 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         )
         .child(
             text(format!(
-                "{} track{}",
+                "Ends in {} · {} track{}",
+                format_runout(state.live.as_ref().map(|live| live.runout_seconds)),
                 snapshot.queue.len(),
                 if snapshot.queue.len() == 1 { "" } else { "s" }
             ))
@@ -2817,9 +2888,26 @@ fn format_trimmed(value: f64, decimals: usize) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-fn format_runout_placeholder() -> String {
-    // Placeholder until the Brain sends the live runout estimate.
-    "~—".to_string()
+fn format_remaining(seconds: f64) -> String {
+    let total = if seconds.is_finite() {
+        seconds.max(0.0).round() as u64
+    } else {
+        0
+    };
+    format!("-{}:{:02}", total / 60, total % 60)
+}
+
+fn format_runout(seconds: Option<f64>) -> String {
+    let Some(seconds) = seconds.filter(|seconds| seconds.is_finite()) else {
+        return "~—".to_string();
+    };
+    let total = seconds.max(0.0).round() as u64;
+    format!(
+        "~{}:{:02}:{:02}",
+        total / 3600,
+        (total / 60) % 60,
+        total % 60
+    )
 }
 
 fn transport_label(state: TransportState) -> &'static str {
@@ -3102,9 +3190,11 @@ mod tests {
         assert!(!available.disabled, "analysed unqueued track must be queueable");
         assert!(has_key(&rt, "queue-remove-0"));
         assert!(has_key(&rt, "queue-count"));
-        assert!(!has_key(&rt, "queue-runout"));
         let texts = all_text(&rt);
-        assert!(texts.contains("1 track"), "queue count missing: {texts}");
+        assert!(
+            texts.contains("Ends in ~0:04:47 · 1 track"),
+            "queue runout and count missing: {texts}"
+        );
     }
 
     #[test]
@@ -3218,7 +3308,7 @@ mod tests {
     }
 
     #[test]
-    fn playing_deck_cards_show_full_duration_until_live_position_exists() {
+    fn playing_deck_cards_show_live_remaining_and_next_duration() {
         let rt = render(scene_state("playing"));
         let elements = rt.elements();
         let time_for = |key: &str| {
@@ -3228,8 +3318,30 @@ mod tests {
                 .and_then(|element| element.text.clone())
                 .unwrap_or_else(|| panic!("{key} missing"))
         };
-        assert_eq!(time_for("deck-current-time"), "0:40");
+        assert_eq!(time_for("deck-current-time"), "-0:28");
         assert_eq!(time_for("deck-next-time"), "3:00");
+    }
+
+    #[test]
+    fn stopped_deck_card_shows_full_duration_without_live_position() {
+        let rt = render(scene_state("analysing"));
+        let time = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .and_then(|element| element.text)
+            .expect("deck current time");
+        assert_eq!(time, "—");
+        let mut stopped = scene_state("ordered");
+        stopped.snapshot.current_track_id = Some(1_000_000);
+        let rt = render(stopped);
+        let time = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .and_then(|element| element.text)
+            .expect("deck current time");
+        assert_eq!(time, "0:40");
     }
 
     #[test]
@@ -3251,41 +3363,84 @@ mod tests {
     }
 
     #[test]
-    fn master_gain_and_vu_are_disabled_and_marked_placeholder() {
+    fn master_gain_and_vu_show_live_state() {
         let rt = render(scene_state("playing"));
         let texts = all_text(&rt);
         assert!(
-            texts.contains("Placeholder"),
-            "master placeholder marker missing: {texts}"
+            !texts.contains("Placeholder"),
+            "master placeholder should be gone: {texts}"
         );
-        assert!(!texts.contains("80%"), "hard-coded master gain still shown");
         let elements = rt.elements();
         let gain = elements
             .iter()
             .find(|element| element.key.as_deref() == Some("master-gain-value"))
             .and_then(|element| element.text.as_deref());
-        assert_eq!(
-            gain,
-            Some("—"),
-            "master gain should show a neutral placeholder"
-        );
+        assert_eq!(gain, Some("80%"), "master gain should show its snapshot value");
         let master = elements
             .iter()
             .find(|element| element.key.as_deref() == Some("master-controls"))
             .expect("master controls");
-        assert!(master.disabled, "master controls should be disabled");
+        assert!(!master.disabled, "master controls should be enabled");
+        let slider = elements
+            .iter()
+            .find(|element| element.key.as_deref() == Some("master-gain-slider"))
+            .expect("master gain slider");
+        assert!(!slider.disabled, "master gain slider should be enabled");
+        assert_eq!(slider.label.as_deref(), Some("Master gain"));
         let vu = elements
             .iter()
             .find(|element| element.key.as_deref() == Some("master-vu"))
             .expect("master VU");
-        assert!(vu.disabled, "master VU should be disabled");
-        assert!(
-            vu.label
-                .as_deref()
-                .is_some_and(|label| label.to_lowercase().contains("placeholder")),
-            "master VU label should mark the placeholder: {:?}",
-            vu.label
-        );
+        assert!(!vu.disabled, "master VU should be enabled");
+        assert_eq!(vu.label.as_deref(), Some("Master stereo level"));
+        for channel in ["left", "right"] {
+            for segment in 0..8 {
+                assert!(has_key(&rt, &format!("master-vu-{channel}-{segment}")));
+            }
+        }
+    }
+
+    #[test]
+    fn live_events_update_remaining_time_runout_and_levels() {
+        let mut state = scene_state("playing");
+        state.live = None;
+        let mut rt = render(state);
+        let texts = all_text(&rt);
+        assert!(texts.contains("Ends in ~— · 1 track"), "texts: {texts}");
+        assert!(texts.contains("Queue ends in"), "texts: {texts}");
+        assert!(texts.contains("~—"), "texts: {texts}");
+        let current_time = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .and_then(|element| element.text);
+        assert_eq!(current_time.as_deref(), Some("0:40"));
+
+        rt.update(|state, tx| {
+            assert!(state.apply_event(BrainEvent::Live(
+                crate::fixtures::live_event(),
+            )));
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        let texts = all_text(&rt);
+        assert!(texts.contains("Ends in ~0:04:47 · 1 track"), "texts: {texts}");
+        assert!(texts.contains("~0:04:47"), "texts: {texts}");
+        let current_time = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .and_then(|element| element.text);
+        assert_eq!(current_time.as_deref(), Some("-0:28"));
+    }
+
+    #[test]
+    fn transport_runout_is_hidden_without_a_planned_length() {
+        let mut state = scene_state("playing");
+        state.snapshot.planned_length_seconds = None;
+        let rt = render(state);
+        assert!(!has_key(&rt, "transport-runout"));
+        assert!(!all_text(&rt).contains("Queue ends in"));
     }
 
     #[test]

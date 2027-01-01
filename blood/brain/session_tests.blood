@@ -54,6 +54,86 @@ test "Session snapshot carries normalized artist identity and unknown stays unkn
     assert encoded.contains("\"artist\":null")
 }
 
+test "Session adopts master gain and levels and emits a live telemetry event" {
+    let session = Session.new()
+    let initial = Session.snapshot(session)
+    assert initial.master_gain == 0.5
+    session.apply_master_gain(0.8)
+    assert Session.snapshot(session).master_gain == 0.8
+    session.apply_master_levels(protocol.MasterLevelsEvent { left: 0.62, right: 0.48 })
+    session.playback_position = 12.5
+    let live = Session.live_event(session)
+    assert live.position == 12.5
+    assert live.runout_seconds == 0.0
+    assert live.master_left == 0.62
+    assert live.master_right == 0.48
+    let encoded = std.json.encode(live)
+    assert encoded.contains("\"master_left\":0.62")
+    assert encoded.contains("\"master_right\":0.48")
+}
+
+test "Queue runout estimate uses durations, overlaps, armed window and clamps at zero" {
+    let session = Session.new()
+    let _ = session.finish_analysis(sample_features_duration(10u64, 100.0))
+    let _ = session.finish_analysis(sample_features_duration(11u64, 200.0))
+    let _ = session.finish_analysis(sample_features_duration(12u64, 50.0))
+    session.queue = [11u64, 12u64]
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 235.0) < 1e-9
+
+    session.current_track_id = .Some(10u64)
+    session.playback_position = 20.0
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 300.0) < 1e-9
+
+    session.transition = .Some(protocol.TransitionStatus {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        state: protocol.TransitionState.Armed,
+        mix_point: 60.0,
+        mix_end: 72.0,
+        progress: 0.0,
+        fallback_reason: .None,
+        warning: .None,
+    })
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 303.0) < 1e-9
+
+    session.transition = .Some(protocol.TransitionStatus {
+        from_track_id: .Some(10u64),
+        to_track_id: 11u64,
+        mode: protocol.ArmMode.PhrasePlan,
+        state: protocol.TransitionState.Armed,
+        mix_point: 80.0,
+        mix_end: 60.0,
+        progress: 0.0,
+        fallback_reason: .None,
+        warning: .None,
+    })
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 315.0) < 1e-9
+
+    let short = Session.new()
+    let _ = short.finish_analysis(sample_features_duration(10u64, 5.0))
+    let _ = short.finish_analysis(sample_features_duration(11u64, 5.0))
+    let _ = short.finish_analysis(sample_features_duration(12u64, 5.0))
+    short.current_track_id = .Some(10u64)
+    short.queue = [11u64, 12u64]
+    assert Session.queue_runout_seconds(short) == 0.0
+}
+
+test "Queue runout in Repeat mode counts only until the current pass drains" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.playback_position = 60.0
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 450.0) < 1e-9
+
+    session.pass_number = 2u64
+    session.fresh_pass_active = true
+    session.current_track_id = .Some(12u64)
+    session.queue = []
+    session.next_track_id = .None
+    session.transition = .None
+    session.playback_position = 60.0
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 120.0) < 1e-9
+}
+
 test "Session snapshot exposes the log directory when set" {
     let session = Session.new()
     let directory = "logs/session-1"
@@ -95,6 +175,12 @@ priv fn sample_features_with_artist(
 
 priv fn sample_features(track_id: u64) -> protocol.TrackFeatures {
     sample_features_with(track_id, 120.0, "8B")
+}
+
+priv fn sample_features_duration(track_id: u64, duration: f64) -> protocol.TrackFeatures {
+    let features = sample_features(track_id)
+    features.duration = duration
+    features
 }
 
 priv fn sample_features_with_energy(

@@ -5,11 +5,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use autodj_protocol::{
-    AUDIO_ERROR_EVENT, IMPORT_METHOD, ImportRequest, ImportResponse, Message, NEXT_METHOD,
-    PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT, PlayRequest, PlayResponse,
-    PlaybackPositionEvent, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, SEEK_METHOD,
-    STOP_METHOD, SeekRequest, SeekResponse, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
-    TRANSITION_PROGRESS_EVENT, TransitionFinishedEvent, TransitionProgressEvent, TransportState,
+    AUDIO_ERROR_EVENT, IMPORT_METHOD, ImportRequest, ImportResponse, MASTER_LEVELS_EVENT,
+    Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
+    SET_MASTER_GAIN_METHOD, PlayRequest, PlayResponse, PlaybackPositionEvent,
+    PlaybackStateEvent, PreloadResponse, RESUME_METHOD, SEEK_METHOD, STOP_METHOD, SeekRequest,
+    SeekResponse, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT,
+    MasterGainResponse, MasterLevelsEvent, TransitionFinishedEvent, TransitionProgressEvent,
+    TransportState,
 };
 use autodj_protocol::{ArmMode, ArmResponse};
 
@@ -130,6 +132,62 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     let stop_again = engine.request(10, STOP_METHOD, serde_json::json!({}));
     let stopped_again: PlaybackStateEvent = ok_payload(stop_again);
     assert_eq!(stopped_again.state, TransportState::Stopped);
+    let output = engine.finish();
+    assert!(output.status.success(), "stderr: {}", output.stderr);
+}
+
+#[test]
+fn master_gain_and_level_events_stream_over_protocol() {
+    let temp = TempDir::new("master");
+    let root = temp.path();
+    let track_a = root.join("a.wav");
+    write_wav(&track_a, 8.0);
+    let mut engine = EngineProcess::spawn(root);
+    let imported = engine.import_ok(1, &[&track_a]);
+    let a = imported.tracks[0].track_id;
+    let _: PlayResponse = ok_payload(engine.play(2, a));
+    engine.wait_for_state(Duration::from_secs(5), |s| {
+        s.state == TransportState::Playing && s.track_id == Some(a)
+    });
+
+    let params = serde_json::to_value(autodj_protocol::MasterGainRequest { gain: 0.8 })
+        .expect("encode gain");
+    let response = engine.request(3, SET_MASTER_GAIN_METHOD, params);
+    let applied: MasterGainResponse = ok_payload(response);
+    assert!((applied.gain - 0.8).abs() < 1e-9);
+
+    let invalid = engine.request(
+        4,
+        SET_MASTER_GAIN_METHOD,
+        serde_json::json!({"gain": 1.5}),
+    );
+    assert_eq!(
+        invalid.error.expect("invalid gain error").code,
+        "invalid_request"
+    );
+
+    let levels = |message: &Message| {
+        matches!(message, Message::Event(event) if event.event == MASTER_LEVELS_EVENT)
+    };
+    let first: MasterLevelsEvent = engine
+        .wait_for_event(Duration::from_secs(3), levels)
+        .pipe_payload(MASTER_LEVELS_EVENT);
+    assert!((0.0..=1.0).contains(&first.left));
+    assert!((0.0..=1.0).contains(&first.right));
+    let started = Instant::now();
+    let second: MasterLevelsEvent = engine
+        .wait_for_event(Duration::from_secs(1), levels)
+        .pipe_payload(MASTER_LEVELS_EVENT);
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "master level events should stream near 20 Hz, took {:?}",
+        started.elapsed()
+    );
+    assert!((0.0..=1.0).contains(&second.left));
+    assert!((0.0..=1.0).contains(&second.right));
+
+    let stop_response = engine.request(5, STOP_METHOD, serde_json::json!({}));
+    assert!(stop_response.error.is_none());
     let output = engine.finish();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }

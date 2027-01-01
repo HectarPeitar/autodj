@@ -13,11 +13,11 @@ use std::time::{Duration, Instant};
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, ArmMode, CREATE_CRATE_METHOD, Crate,
     DELETE_CRATE_METHOD, Handshake, IMPORT_LIBRARY_METHOD, ImportResponse, LIBRARY_SNAPSHOT_EVENT,
-    LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, Message, MixPlanFallbackReason, NEXT_METHOD,
-    ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
-    REMOVE_FROM_CRATE_METHOD,
-    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, SESSION_SNAPSHOT_EVENT,
-    SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot,
+    LibrarySnapshot, MOVE_QUEUE_ENTRY_METHOD, MasterGainResponse, Message, MixPlanFallbackReason,
+    NEXT_METHOD, ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
+    REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
+    SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
     TransitionState, TransportState,
 };
 
@@ -237,6 +237,18 @@ fn assert_snapshot_event(message: &Message) -> SessionSnapshot {
             serde_json::from_value(event.data.clone()).expect("snapshot payload")
         }
         other => panic!("expected session snapshot, got {other:?}"),
+    }
+}
+
+fn read_snapshot(brain: &mut BrainProcess) -> SessionSnapshot {
+    loop {
+        let message = brain.read_message();
+        if let Message::Event(event) = &message
+            && event.event == SESSION_LIVE_EVENT
+        {
+            continue;
+        }
+        return assert_snapshot_event(&message);
     }
 }
 
@@ -1740,8 +1752,8 @@ done"#,
             .log_directory
             .expect("initial snapshot exposes log_directory"),
     );
-    let _ = assert_snapshot_event(&brain.read_message());
-    let _ = assert_snapshot_event(&brain.read_message());
+    let _ = read_snapshot(&mut brain);
+    let _ = read_snapshot(&mut brain);
     queue_tracks_for_test(&mut brain, &[100, 101]);
 
     brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
@@ -1755,6 +1767,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -1791,6 +1804,7 @@ done"#,
                 assert_eq!(response.id, 2);
                 assert!(response.error.is_none());
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.playback_state == autodj_protocol::TransportState::Paused {
@@ -1812,6 +1826,7 @@ done"#,
                 assert_eq!(response.id, 3);
                 assert!(response.error.is_none());
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.playback_state == autodj_protocol::TransportState::Playing {
@@ -1835,6 +1850,7 @@ done"#,
                 assert!(response.error.is_none());
                 stop_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.playback_state == autodj_protocol::TransportState::Stopped
@@ -1979,8 +1995,8 @@ done"#,
             .log_directory
             .expect("initial snapshot exposes log_directory"),
     );
-    let _ = assert_snapshot_event(&brain.read_message());
-    let _ = assert_snapshot_event(&brain.read_message());
+    let _ = read_snapshot(&mut brain);
+    let _ = read_snapshot(&mut brain);
     queue_tracks_for_test(&mut brain, &[100, 101]);
 
     brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
@@ -1993,6 +2009,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(transition) = &snapshot.transition {
@@ -2229,7 +2246,7 @@ fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
             .expect("initial snapshot exposes log_directory"),
     );
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             break;
         }
@@ -2246,6 +2263,7 @@ fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -2279,6 +2297,7 @@ fn brain_next_starts_a_transition_and_prearms_the_following_pair() {
                 assert!(response.error.is_none(), "next error: {response:?}");
                 next_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(transition) = &snapshot.transition {
@@ -2434,7 +2453,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -2444,6 +2463,7 @@ done"#,
     loop {
         match brain.read_message() {
             Message::Response(response) => assert_eq!(response.id, 1),
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot
@@ -2467,6 +2487,7 @@ done"#,
                 assert!(response.error.is_none(), "next error: {response:?}");
                 next_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(transition) = &snapshot.transition {
@@ -2595,7 +2616,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -2615,6 +2636,7 @@ done"#,
                     "set_planned_length error: {response:?}"
                 );
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.planned_length_seconds == Some(0.0) {
@@ -2639,6 +2661,7 @@ done"#,
                 assert!(response.error.is_none(), "order_queue error: {response:?}");
                 ordered_responded = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue_ordered {
@@ -2663,6 +2686,7 @@ done"#,
                     start_ok = true;
                 }
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.planned_length_seconds != Some(0.0) {
@@ -2764,7 +2788,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 4 {
             break;
         }
@@ -2780,6 +2804,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -2814,6 +2839,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert_eq!(error.message, "next track is locked by the Preload lock");
                 move_rejected = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.warnings.iter().any(|diagnostic| {
@@ -2851,6 +2877,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert_eq!(error.code, "preload_lock");
                 remove_rejected = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 102, 103] && snapshot.preload_lock.active {
@@ -2884,6 +2911,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert_eq!(response.ok, Some(serde_json::json!({})));
                 mode_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 102, 103] && snapshot.preload_lock.active {
@@ -2914,6 +2942,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert_eq!(response.ok, Some(serde_json::json!({})));
                 move_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 103, 102] {
@@ -2946,6 +2975,7 @@ fn brain_preload_lock_refuses_locked_queue_edits_while_other_entries_stay_editab
                 assert_eq!(response.ok, Some(serde_json::json!({})));
                 remove_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 102] {
@@ -3049,6 +3079,7 @@ done"#,
     loop {
         match brain.read_message() {
             Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {}
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.track_features.len() == 3 {
@@ -3070,6 +3101,7 @@ done"#,
                 start_ok = true;
             }
             Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {}
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -3101,6 +3133,7 @@ done"#,
                 assert!(response.error.is_none(), "add_to_queue error: {response:?}");
                 add_queue_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 102, 202]
@@ -3145,6 +3178,7 @@ done"#,
                     library_refreshed = true;
                 }
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 assert_eq!(snapshot.queue, vec![101, 102, 202]);
@@ -3317,7 +3351,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             assert_eq!(snapshot.pass_number, 0);
             assert!(!snapshot.fresh_pass_active);
@@ -3338,6 +3372,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(current) = snapshot.current_track_id {
@@ -3445,7 +3480,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -3461,6 +3496,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -3493,6 +3529,7 @@ done"#,
                     "set_planned_length error: {response:?}"
                 );
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.planned_length_seconds == Some(0.0) {
@@ -3523,6 +3560,7 @@ done"#,
                     pause_ok = true;
                 }
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.fresh_pass_active || snapshot.pass_number > 1 {
@@ -3720,7 +3758,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             break;
         }
@@ -3737,6 +3775,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -3768,6 +3807,7 @@ done"#,
                 assert!(response.error.is_none(), "remove next error: {response:?}");
                 remove_one_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [102]
@@ -3803,6 +3843,7 @@ done"#,
                 );
                 remove_last_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue.is_empty()
@@ -3910,7 +3951,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -3926,6 +3967,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -3955,6 +3997,7 @@ done"#,
                 assert_eq!(response.id, 2);
                 assert!(response.error.is_none(), "remove next error: {response:?}");
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.pass_number == 2
@@ -4052,7 +4095,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -4066,6 +4109,7 @@ done"#,
     loop {
         match brain.read_message() {
             Message::Response(response) => assert_eq!(response.id, 0),
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.planned_length_seconds == Some(0.0) {
@@ -4088,6 +4132,7 @@ done"#,
                 assert!(response.error.is_none(), "order_queue error: {response:?}");
                 ordered_responded = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue_ordered {
@@ -4106,6 +4151,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -4138,6 +4184,7 @@ done"#,
                 assert!(response.error.is_none(), "remove next error: {response:?}");
                 remove_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.playback_state == TransportState::Stopped
@@ -4223,7 +4270,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             break;
         }
@@ -4239,6 +4286,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -4294,6 +4342,7 @@ done"#,
                 );
                 add_rejected = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 assert_eq!(snapshot.current_track_id, Some(100));
@@ -4329,6 +4378,7 @@ done"#,
                 assert!(response.error.is_none(), "analysed add error: {response:?}");
                 later_add_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [101, 102, 300]
@@ -4413,7 +4463,7 @@ done"#,
             .expect("initial snapshot exposes log_directory"),
     );
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -4429,6 +4479,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(transition) = &snapshot.transition {
@@ -4536,7 +4587,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             break;
         }
@@ -4551,6 +4602,7 @@ done"#,
                 assert_eq!(response.id, 1);
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -4579,6 +4631,7 @@ done"#,
                 assert!(response.error.is_none(), "remove error: {response:?}");
                 edit_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [102]
@@ -4754,7 +4807,7 @@ done"#,
             .expect("initial snapshot exposes log_directory"),
     );
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -4769,6 +4822,7 @@ done"#,
                 assert_eq!(response.id, 1);
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -4799,6 +4853,7 @@ done"#,
                 assert_eq!(error.code, "not_analysed");
                 add_rejected = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 assert_eq!(snapshot.current_track_id, Some(100));
@@ -4896,7 +4951,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 2 {
             break;
         }
@@ -4908,7 +4963,7 @@ done"#,
         serde_json::json!({"paths": ["/music/slow-import.wav"]}),
     ));
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot
             .import_progress
             .as_ref()
@@ -4925,6 +4980,7 @@ done"#,
             Message::Response(response) => {
                 assert_eq!(response.id, 2);
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot
@@ -5036,7 +5092,7 @@ done"#,
             .expect("initial snapshot exposes log_directory"),
     );
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 4 {
             assert_eq!(snapshot.order_mode, autodj_protocol::OrderMode::EnergyAware);
             break;
@@ -5054,6 +5110,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if let Some(transition) = &snapshot.transition {
@@ -5316,7 +5373,7 @@ done"#,
     let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
     handshake_and_snapshot(&mut brain);
     loop {
-        let snapshot = assert_snapshot_event(&brain.read_message());
+        let snapshot = read_snapshot(&mut brain);
         if snapshot.track_features.len() == 3 {
             break;
         }
@@ -5333,6 +5390,7 @@ done"#,
                 assert!(response.error.is_none(), "start error: {response:?}");
                 start_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.current_track_id == Some(100)
@@ -5367,6 +5425,7 @@ done"#,
                 assert!(response.error.is_none(), "order_queue error: {response:?}");
                 order_ok = true;
             }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
             message => {
                 let snapshot = assert_snapshot_event(&message);
                 if snapshot.queue == [102, 101]
@@ -5419,4 +5478,204 @@ done"#,
         start_plan < disarm && disarm < replacement_plan && replacement_plan < replacement_arm,
         "Engine next pair must resync after order_queue: {stderr}"
     );
+}
+
+
+#[cfg(unix)]
+#[test]
+fn brain_forwards_master_gain_and_emits_live_telemetry_while_playing() {
+    let temp = TempDir::new("brain-live-telemetry");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-live-telemetry",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":124.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"library_list"'*)
+      printf '{"type":"response","id":%s,"ok":{"tracks":[]}}\n' "$id"
+      ;;
+    *'"method":"track_features"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"track_id":%s,"title":"Track %s","bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}\n' "$id" "$tid" "$tid"
+      ;;
+    *'"method":"mix_plan"'*)
+      from=$(printf '%s' "$line" | sed -n 's/.*"from_track_id":\([0-9]*\).*/\1/p')
+      to=$(printf '%s' "$line" | sed -n 's/.*"to_track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":%s,"to_track_id":%s,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id" "$from" "$to"
+      ;;
+    *'"method":"play"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
+      printf '%s\n' '{"type":"event","event":"master_levels","data":{"left":0.62,"right":0.48}}'
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":%s}}\n' "$id" "$tid"
+      ;;
+    *'"method":"arm"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":20.0,"duration":180.0}}'
+      ;;
+    *'"method":"set_master_gain"'*)
+      gain=$(printf '%s' "$line" | sed -n 's/.*"gain":\([0-9.]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"gain":%s}}\n' "$id" "$gain"
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    let initial = handshake_and_snapshot(&mut brain);
+    let log_dir = PathBuf::from(
+        assert_snapshot_event(&initial)
+            .log_directory
+            .expect("initial snapshot exposes log_directory"),
+    );
+    let _ = read_snapshot(&mut brain);
+    let _ = read_snapshot(&mut brain);
+    queue_tracks_for_test(&mut brain, &[100, 101]);
+
+    brain.send(&Message::request(1, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut playing = false;
+    let mut live_events: Vec<SessionLiveEvent> = Vec::new();
+    let live_started = Instant::now();
+    while !(start_ok && playing) {
+        match brain.read_message() {
+            Message::Response(response) => {
+                assert_eq!(response.id, 1);
+                assert!(response.error.is_none(), "start error: {response:?}");
+                start_ok = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if snapshot.playback_state == TransportState::Playing {
+                    playing = true;
+                }
+            }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {
+                live_events.push(
+                    serde_json::from_value(event.data).expect("session live payload"),
+                );
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message while starting: {other:?}"),
+        }
+    }
+
+    brain.send(&Message::request(
+        2,
+        SET_MASTER_GAIN_METHOD,
+        serde_json::json!({"gain": 0.8}),
+    ));
+    let mut gain_ok = false;
+    let mut adopt_snapshot = false;
+    while !(gain_ok && adopt_snapshot) {
+        match brain.read_message() {
+            Message::Response(response) if response.id == 2 => {
+                assert!(response.error.is_none(), "gain error: {response:?}");
+                let applied: MasterGainResponse = serde_json::from_value(
+                    response.ok.expect("master gain ok payload"),
+                )
+                .expect("master gain response payload");
+                assert!((applied.gain - 0.8).abs() < 1e-9);
+                gain_ok = true;
+            }
+            Message::Response(other) => panic!("unexpected response {other:?}"),
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot payload");
+                if (snapshot.master_gain - 0.8).abs() < 1e-9 {
+                    adopt_snapshot = true;
+                }
+            }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {
+                live_events.push(
+                    serde_json::from_value(event.data).expect("session live payload"),
+                );
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message while setting gain: {other:?}"),
+        }
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let has_expected = live_events.iter().any(|live| {
+            (live.position - 20.0).abs() < 1e-6
+                && (live.runout_seconds - 320.0).abs() < 1e-6
+                && (live.master_left - 0.62).abs() < 1e-6
+                && (live.master_right - 0.48).abs() < 1e-6
+        });
+        if has_expected && live_events.len() >= 2 {
+            break;
+        }
+        let message = brain.read_message();
+        if let Message::Event(event) = message
+            && event.event == SESSION_LIVE_EVENT
+        {
+            live_events.push(serde_json::from_value(event.data).expect("session live payload"));
+        }
+    }
+    assert!(
+        live_started.elapsed() < Duration::from_secs(3),
+        "live telemetry should stream near 10 Hz, took {:?}",
+        live_started.elapsed()
+    );
+    assert!(
+        live_events.iter().any(|live| {
+            (live.position - 20.0).abs() < 1e-6
+                && (live.runout_seconds - 320.0).abs() < 1e-6
+                && (live.master_left - 0.62).abs() < 1e-6
+                && (live.master_right - 0.48).abs() < 1e-6
+        }),
+        "live telemetry should carry position, runout and master levels: {live_events:?}"
+    );
+    assert!(
+        live_events.len() >= 2,
+        "expected repeated live telemetry events: {live_events:?}"
+    );
+
+    brain.send(&Message::request(
+        3,
+        SET_MASTER_GAIN_METHOD,
+        serde_json::json!({"gain": 1.5}),
+    ));
+    let rejected = loop {
+        match brain.read_message() {
+            Message::Response(response) if response.id == 3 => break response,
+            Message::Event(_) => {}
+            other => panic!("unexpected message while rejecting gain: {other:?}"),
+        }
+    };
+    assert_eq!(
+        rejected.error.expect("invalid master gain error").code,
+        "invalid_request"
+    );
+
+    stop_brain(&mut brain, 4);
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("\"method\":\"set_master_gain\""),
+        "Brain should forward master gain to the Engine: {stderr}"
+    );
+    let brain_logs = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(events_named(&brain_logs, "intent").iter().any(|entry| {
+        entry["data"]["method"] == "set_master_gain" && entry["data"]["params"]["gain"] == 0.8
+    }));
+    let engine_logs = read_jsonl(&log_dir.join("engine.jsonl"));
+    let engine_events = events_named(&engine_logs, "engine_event");
+    assert!(engine_events
+        .iter()
+        .any(|entry| entry["data"]["engine_event"] == "master_levels"));
 }

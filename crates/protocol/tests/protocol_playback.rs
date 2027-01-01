@@ -1,10 +1,11 @@
 use autodj_protocol::{
-    AUDIO_ERROR_EVENT, AudioErrorEvent, Message, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
-    PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse,
-    PlaybackPositionEvent, PlaybackStateEvent, PreloadResponse, RESUME_METHOD, SEEK_METHOD,
-    STOP_METHOD, SeekRequest, SeekResponse, TRACK_FINISHED_EVENT, TRANSITION_FINISHED_EVENT,
-    TRANSITION_PROGRESS_EVENT, TrackFinishedEvent, TransitionFinishedEvent,
-    TransitionProgressEvent, TransportState,
+    AUDIO_ERROR_EVENT, AudioErrorEvent, MASTER_LEVELS_EVENT, Message, NEXT_METHOD, PAUSE_METHOD,
+    PLAY_METHOD, PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD,
+    SET_MASTER_GAIN_METHOD, STOP_METHOD, SEEK_METHOD, RESUME_METHOD, MasterGainRequest,
+    MasterGainResponse, MasterLevelsEvent, PlayRequest, PlayResponse, PlaybackPositionEvent,
+    PlaybackStateEvent, PreloadResponse, SeekRequest, SeekResponse, TRACK_FINISHED_EVENT,
+    TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFinishedEvent,
+    TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
 use serde_json::Value;
 
@@ -56,6 +57,7 @@ fn playback_request_fixtures_match_typed_params() {
         SEEK_METHOD,
         NEXT_METHOD,
         STOP_METHOD,
+        SET_MASTER_GAIN_METHOD,
     ] {
         assert!(methods.contains(&method), "missing fixture for {method}");
     }
@@ -86,6 +88,14 @@ fn playback_request_fixtures_match_typed_params() {
     assert_eq!(
         serde_json::from_value::<SeekRequest>(seek.params.clone()).expect("seek params"),
         SeekRequest { position: 42.5 }
+    );
+    let gain = requests
+        .iter()
+        .find(|r| r.method == SET_MASTER_GAIN_METHOD)
+        .expect("master gain request");
+    assert_eq!(
+        serde_json::from_value::<MasterGainRequest>(gain.params.clone()).expect("gain params"),
+        MasterGainRequest { gain: 0.8 }
     );
 }
 
@@ -132,6 +142,15 @@ fn playback_response_fixtures_match_typed_payloads() {
     assert_eq!(state.state, TransportState::Paused);
     assert_eq!(state.track_id, Some(1_000_000));
     assert_eq!(state.preloaded_track_id, Some(1_000_001));
+    let gain_ok = responses
+        .iter()
+        .find(|r| r.id == 17)
+        .and_then(|r| r.ok.clone())
+        .expect("master gain response");
+    assert_eq!(
+        serde_json::from_value::<MasterGainResponse>(gain_ok).expect("gain response payload"),
+        MasterGainResponse { gain: 0.8 }
+    );
 }
 
 #[test]
@@ -188,6 +207,15 @@ fn playback_event_fixtures_match_typed_payloads() {
     let audio_error: AudioErrorEvent =
         serde_json::from_value(payload(AUDIO_ERROR_EVENT)).expect("audio error event");
     assert_eq!(audio_error.message, "audio output lost");
+    let levels: MasterLevelsEvent =
+        serde_json::from_value(payload(MASTER_LEVELS_EVENT)).expect("master levels event");
+    assert_eq!(
+        levels,
+        MasterLevelsEvent {
+            left: 0.62,
+            right: 0.48,
+        }
+    );
     let _: SeekResponse = serde_json::from_value(serde_json::json!({
         "deck": 0, "track_id": 1_000_000, "position": 42.5
     }))

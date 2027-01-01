@@ -92,6 +92,9 @@ test "ui_brain fixtures decode to every typed intent" {
                         let request = params_of<CrateTracksRequest>(params)?
                         assert request.crate_id == 7u64
                         assert request.track_ids == [1000000u64]
+                    } else if method == SET_MASTER_GAIN_METHOD {
+                        let request = params_of<MasterGainRequest>(params)?
+                        assert request.gain == 0.8
                     } else {
                         assert std.json.encode(params) == "{}"
                     }
@@ -141,6 +144,7 @@ test "ui_brain fixtures decode to every typed intent" {
             DELETE_CRATE_METHOD,
             ADD_TO_CRATE_METHOD,
             REMOVE_FROM_CRATE_METHOD,
+            SET_MASTER_GAIN_METHOD,
         ] {
             assert methods.contains(method)
         }
@@ -175,6 +179,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.order_mode == OrderMode.SmoothFlow
         assert !idle.queue_ordered
         assert idle.planned_length_seconds is .None
+        assert idle.master_gain == 0.5
         assert idle.pass_number == 0u64
         assert !idle.fresh_pass_active
         assert idle.preload_lock == PreloadLock { active: false, track_id: .None }
@@ -200,6 +205,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.next_track_id == .Some(1000001u64)
         assert active.playback_state == TransportState.Playing
         assert active.planned_length_seconds == .Some(5400.0)
+        assert active.master_gain == 0.8
         assert active.pass_number == 1u64
         assert !active.fresh_pass_active
         assert active.preload_lock == PreloadLock { active: true, track_id: .Some(1000001u64) }
@@ -233,6 +239,25 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert opener.queue == [1000000u64, 1000001u64]
         assert opener.pins == [0u64]
         assert !opener.queue_ordered
+
+        let live_seen = false
+        for line in lines {
+            let message = Message.from_json_line(line)?
+            match message {
+                .Event { event, data } => {
+                    if event == SESSION_LIVE_EVENT {
+                        let live = params_of<SessionLiveEvent>(data)?
+                        assert live.position == 12.5
+                        assert live.runout_seconds == 287.0
+                        assert live.master_left == 0.62
+                        assert live.master_right == 0.48
+                        live_seen = true
+                    }
+                },
+                _ => (),
+            }
+        }
+        assert live_seen
     }
 }
 

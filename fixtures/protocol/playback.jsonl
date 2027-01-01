@@ -5,6 +5,9 @@
 {"type":"request","id":14,"method":"seek","params":{"position":42.5}}
 {"type":"request","id":15,"method":"next","params":{}}
 {"type":"request","id":16,"method":"stop","params":{}}
+{"type":"request","id":17,"method":"set_master_gain","params":{"gain":0.8}}
+{"type":"response","id":17,"ok":{"gain":0.8}}
+{"type":"event","event":"master_levels","data":{"left":0.62,"right":0.48}}
 {"type":"response","id":10,"ok":{"deck":0,"track_id":1000000}}
 {"type":"response","id":11,"ok":{"deck":1,"track_id":1000001}}
 {"type":"response","id":12,"ok":{"state":"paused","deck":0,"track_id":1000000,"position":1.25,"duration":180.0,"preloaded_track_id":1000001}}

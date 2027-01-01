@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use autodj_protocol::{
     LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message, RequestId, ResponseError,
-    SESSION_SNAPSHOT_EVENT, SessionSnapshot,
+    SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SessionLiveEvent, SessionSnapshot,
 };
 
 pub const BRAIN_BINARY_NAME: &str = "autodj-brain";
@@ -20,6 +20,7 @@ pub const UI_SENDER_NAME: &str = "autodj-ui-rune";
 pub enum BrainEvent {
     Connected,
     Snapshot(SessionSnapshot),
+    Live(SessionLiveEvent),
     LibrarySnapshot(LibrarySnapshot),
     Response {
         id: RequestId,
@@ -261,6 +262,18 @@ fn read_brain(stdout: std::process::ChildStdout, sink: EventSink, shutting_down:
                                 failure = Some((
                                     "protocol_error",
                                     format!("Invalid Session snapshot from the Brain: {error}"),
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                    Message::Event(event) if event.event == SESSION_LIVE_EVENT => {
+                        match serde_json::from_value::<SessionLiveEvent>(event.data) {
+                            Ok(live) => sink(BrainEvent::Live(live)),
+                            Err(error) => {
+                                failure = Some((
+                                    "protocol_error",
+                                    format!("Invalid session live event from the Brain: {error}"),
                                 ));
                                 break;
                             }

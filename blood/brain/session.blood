@@ -2,6 +2,7 @@
 namespace autodj.brain
 
 pub const PRELOAD_LOCK_SECONDS: f64 = 60.0
+pub const DEFAULT_OVERLAP_SECONDS: f64 = 15.0
 pub const NOT_ANALYSED_QUEUE_MESSAGE: str = "Songs need to be analysed before they can be added to the queue"
 
 @derive(std.Eq)
@@ -22,6 +23,9 @@ pub struct Session {
     pub next_track_id: Option<u64>,
     pub playback_state: protocol.TransportState,
     pub playback_position: f64,
+    pub master_gain: f64,
+    pub master_left: f64,
+    pub master_right: f64,
     pub planned_length_seconds: Option<f64>,
     pub started_at_seconds: Option<f64>,
     pub pass_number: u64,
@@ -111,6 +115,9 @@ pub fn Session.new() -> Session {
         next_track_id: .None,
         playback_state: protocol.TransportState.Stopped,
         playback_position: 0.0,
+        master_gain: protocol.DEFAULT_MASTER_GAIN,
+        master_left: 0.0,
+        master_right: 0.0,
         planned_length_seconds: .None,
         started_at_seconds: .None,
         pass_number: 0u64,
@@ -143,6 +150,7 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         playback_state: s.playback_state,
         order_mode: s.order_mode,
         planned_length_seconds: s.planned_length_seconds,
+        master_gain: s.master_gain,
         pass_number: s.pass_number,
         fresh_pass_active: s.fresh_pass_active,
         preload_lock: s.preload_lock,
@@ -972,6 +980,101 @@ pub fn Session.elapsed_seconds(s: Session, now_seconds: f64) -> f64 {
     }
 }
 
+pub fn Session.track_duration(s: Session, track_id: u64) -> f64 {
+    let index = s.track_features.find_index { item => item.track_id == track_id }
+    match index {
+        .Some(i) => {
+            let duration = s.track_features[i].duration
+            if std.f64.is_finite(duration) && duration > 0.0 {
+                duration
+            } else {
+                0.0
+            }
+        },
+        .None => 0.0,
+    }
+}
+
+/// Estimated seconds until the current pass's Queue drains: the current
+/// track's remaining time plus queued durations minus one overlap per
+/// transition (the armed transition's actual overlap when known, otherwise
+/// the 15 s default), clamped at zero.
+pub fn Session.queue_runout_seconds(s: Session) -> f64 {
+    let queued_duration = 0.0
+    for track_id in s.queue {
+        queued_duration += s.track_duration(track_id)
+    }
+    let current_remaining: f64 = match s.current_track_id {
+        .Some(current_id) => {
+            let remaining = s.track_duration(current_id) - s.playback_position
+            if std.f64.is_finite(remaining) && remaining > 0.0 {
+                remaining
+            } else {
+                0.0
+            }
+        },
+        .None => 0.0,
+    }
+    let overlaps = 0.0
+    if s.queue.len() > 0u64 {
+        if s.current_track_id.is_some() {
+            let overlap = match s.transition.clone() {
+                .Some(status) => {
+                    if status.to_track_id == s.queue[0u64] {
+                        let span = status.mix_end - status.mix_point
+                        if std.f64.is_finite(span) && span > 0.0 {
+                            span
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        DEFAULT_OVERLAP_SECONDS
+                    }
+                },
+                .None => DEFAULT_OVERLAP_SECONDS,
+            }
+            overlaps += overlap
+        }
+        if s.queue.len() > 1u64 {
+            overlaps += (s.queue.len() - 1u64).to_f64() * DEFAULT_OVERLAP_SECONDS
+        }
+    }
+    let total = current_remaining + queued_duration - overlaps
+    if std.f64.is_finite(total) && total > 0.0 {
+        total
+    } else {
+        0.0
+    }
+}
+
+pub fn Session.live_event(s: Session) -> protocol.SessionLiveEvent {
+    protocol.SessionLiveEvent {
+        position: s.playback_position,
+        runout_seconds: s.queue_runout_seconds(),
+        master_left: s.master_left,
+        master_right: s.master_right,
+    }
+}
+
+pub fn Session.apply_master_gain(mut s: Session, gain: f64) -> () {
+    if std.f64.is_finite(gain) {
+        s.master_gain = std.num.clamp(gain, 0.0, 1.0)
+    }
+}
+
+pub fn Session.apply_master_levels(mut s: Session, move levels: protocol.MasterLevelsEvent) -> () {
+    s.master_left = if std.f64.is_finite(levels.left) {
+        std.num.clamp(levels.left, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    s.master_right = if std.f64.is_finite(levels.right) {
+        std.num.clamp(levels.right, 0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 priv fn Session.fresh_pass_input(
     s: Session,
     last_played: Option<u64>,
@@ -1235,6 +1338,8 @@ fn Session.clear_active_playback(mut s: Session) -> () {
     s.current_track_id = .None
     s.next_track_id = .None
     s.playback_position = 0.0
+    s.master_left = 0.0
+    s.master_right = 0.0
     s.played_tracks = []
     s.pass_number = 0u64
     s.fresh_pass_active = false

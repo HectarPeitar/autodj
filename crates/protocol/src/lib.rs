@@ -32,6 +32,7 @@ pub const SEEK_METHOD: &str = "seek";
 pub const PRELOAD_METHOD: &str = "preload";
 pub const NEXT_METHOD: &str = "next";
 pub const STOP_METHOD: &str = "stop";
+pub const SET_MASTER_GAIN_METHOD: &str = "set_master_gain";
 
 /// Event names emitted by the Engine.
 pub const PLAYBACK_STATE_EVENT: &str = "playback_state";
@@ -40,6 +41,7 @@ pub const TRACK_FINISHED_EVENT: &str = "track_finished";
 pub const TRANSITION_PROGRESS_EVENT: &str = "transition_progress";
 pub const TRANSITION_FINISHED_EVENT: &str = "transition_finished";
 pub const AUDIO_ERROR_EVENT: &str = "audio_error";
+pub const MASTER_LEVELS_EVENT: &str = "master_levels";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
@@ -238,6 +240,25 @@ pub struct TransitionFinishedEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioErrorEvent {
     pub message: String,
+}
+
+/// Parameters of a [`SET_MASTER_GAIN_METHOD`] request; linear 0.0 to 1.0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MasterGainRequest {
+    pub gain: f64,
+}
+
+/// Payload of a successful [`SET_MASTER_GAIN_METHOD`] response.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MasterGainResponse {
+    pub gain: f64,
+}
+
+/// Payload of a [`MASTER_LEVELS_EVENT`] event: master L/R meter levels (0.0 to 1.0).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MasterLevelsEvent {
+    pub left: f64,
+    pub right: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

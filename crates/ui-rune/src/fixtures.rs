@@ -4,20 +4,30 @@ use std::sync::OnceLock;
 
 use autodj_protocol::{
     ArmMode, Diagnostic, ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message,
-    MixPlanFallbackReason, PreloadLock, SESSION_SNAPSHOT_EVENT, SessionSnapshot, TransitionState,
-    TransportState,
+    MixPlanFallbackReason, PreloadLock, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
+    SessionLiveEvent, SessionSnapshot, TransitionState, TransportState,
 };
 
 use crate::model::{ConnectionState, LibraryView, OrderingDialog, State, empty_snapshot};
 
 const PROTOCOL_FIXTURE: &str = include_str!("../../../fixtures/protocol/ui_brain.jsonl");
 
-fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot, LibrarySnapshot) {
-    static SNAPSHOTS: OnceLock<(SessionSnapshot, SessionSnapshot, LibrarySnapshot)> =
-        OnceLock::new();
+fn protocol_snapshots() -> &'static (
+    SessionSnapshot,
+    SessionSnapshot,
+    LibrarySnapshot,
+    SessionLiveEvent,
+) {
+    static SNAPSHOTS: OnceLock<(
+        SessionSnapshot,
+        SessionSnapshot,
+        LibrarySnapshot,
+        SessionLiveEvent,
+    )> = OnceLock::new();
     SNAPSHOTS.get_or_init(|| {
         let mut sessions = Vec::new();
         let mut library = None;
+        let mut live = None;
         for line in PROTOCOL_FIXTURE
             .lines()
             .filter(|line| !line.trim().is_empty())
@@ -28,6 +38,12 @@ fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot, LibrarySn
                     sessions.push(
                         serde_json::from_value::<SessionSnapshot>(event.data)
                             .expect("valid Session snapshot fixture"),
+                    );
+                }
+                Message::Event(event) if event.event == SESSION_LIVE_EVENT => {
+                    live = Some(
+                        serde_json::from_value::<SessionLiveEvent>(event.data)
+                            .expect("valid Session live fixture"),
                     );
                 }
                 Message::Event(event) if event.event == LIBRARY_SNAPSHOT_EVENT => {
@@ -50,7 +66,8 @@ fn protocol_snapshots() -> &'static (SessionSnapshot, SessionSnapshot, LibrarySn
             .cloned()
             .expect("active Session snapshot fixture");
         let library = library.expect("Library snapshot fixture");
-        (idle, active, library)
+        let live = live.expect("Session live fixture");
+        (idle, active, library, live)
     })
 }
 
@@ -64,6 +81,10 @@ pub fn active_snapshot() -> SessionSnapshot {
 
 pub fn library_snapshot() -> LibrarySnapshot {
     protocol_snapshots().2.clone()
+}
+
+pub fn live_event() -> SessionLiveEvent {
+    protocol_snapshots().3.clone()
 }
 
 pub const SCENES: &[(&str, fn(&mut State))] = &[
@@ -164,6 +185,7 @@ fn scene_playing(state: &mut State) {
     state.connection = ConnectionState::Connected;
     state.snapshot = active_snapshot();
     state.library = library_snapshot();
+    state.live = Some(live_event());
     state.shutdown();
 }
 

@@ -11,12 +11,13 @@ use autodj_protocol::{
     ANALYSIS_PROGRESS_EVENT, ARM_METHOD, AUDIO_ERROR_EVENT, AnalyseResponse, AnalysisFailure,
     AnalysisProgress, AnalysisStatus, ArmRequest, CREATE_CRATE_METHOD, CrateTracksRequest,
     CreateCrateRequest, DELETE_CRATE_METHOD, DISARM_METHOD, DeleteCrateRequest, IMPORT_METHOD,
-    ImportRequest, LIBRARY_LIST_METHOD, LibraryListResponse, MIX_PLAN_METHOD, Message,
-    MixPlanFallbackReason, MixPlanRequest, MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD,
-    PLAYBACK_POSITION_EVENT, PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse,
-    PlaybackStateEvent, PreloadResponse, REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD,
-    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseRequest, RenameCrateRequest, Request, RequestId,
-    SEEK_METHOD, STOP_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT,
+    ImportRequest, LIBRARY_LIST_METHOD, LibraryListResponse, MASTER_LEVELS_EVENT, MIX_PLAN_METHOD,
+    MasterGainRequest, MasterGainResponse, Message, MixPlanFallbackReason, MixPlanRequest,
+    MixPlanResponse, NEXT_METHOD, PAUSE_METHOD, PLAY_METHOD, PLAYBACK_POSITION_EVENT,
+    PLAYBACK_STATE_EVENT, PRELOAD_METHOD, PlayRequest, PlayResponse, PlaybackStateEvent,
+    PreloadResponse, REANALYSE_METHOD, REMOVE_FROM_CRATE_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
+    ReanalyseRequest, RenameCrateRequest, Request, RequestId, SEEK_METHOD, SET_MASTER_GAIN_METHOD,
+    STOP_METHOD, SeekRequest, TRACK_FEATURES_METHOD, TRACK_FINISHED_EVENT,
     TRANSITION_FINISHED_EVENT, TRANSITION_PROGRESS_EVENT, TrackFeatures, TrackFeaturesRequest,
     TransportState,
 };
@@ -1033,6 +1034,39 @@ impl<W: Write> Server<W> {
                     RequestResult::Respond(Message::response_error(id, "invalid_request", message))
                 }
             },
+            SET_MASTER_GAIN_METHOD => match decode_params::<MasterGainRequest>(&request.params) {
+                Ok(params) => {
+                    if !params.gain.is_finite() || !(0.0..=1.0).contains(&params.gain) {
+                        return RequestResult::Respond(Message::response_error(
+                            id,
+                            "invalid_request",
+                            "master gain must be a finite number between 0 and 1",
+                        ));
+                    }
+                    let result = match self.ensure_playback() {
+                        Ok(playback) => playback.set_master_gain(params.gain),
+                        Err(message) => {
+                            return RequestResult::Respond(Message::response_error(
+                                id,
+                                "playback_failed",
+                                message,
+                            ));
+                        }
+                    };
+                    match result {
+                        Ok(gain) => RequestResult::Respond(response_ok(
+                            id,
+                            MasterGainResponse { gain },
+                        )),
+                        Err(error) => RequestResult::Respond(playback_error(id, error)),
+                    }
+                }
+                Err(message) => RequestResult::Respond(Message::response_error(
+                    id,
+                    "invalid_request",
+                    message,
+                )),
+            },
             STOP_METHOD => match expect_no_params(&request.params) {
                 Ok(()) => match self.playback.as_mut() {
                     Some(playback) => match playback.stop() {
@@ -1107,6 +1141,10 @@ fn event_message(event: &PlaybackEvent) -> Option<Message> {
         PlaybackEvent::Position(payload) => (
             PLAYBACK_POSITION_EVENT,
             serde_json::to_value(payload).expect("position event serializes"),
+        ),
+        PlaybackEvent::MasterLevels(payload) => (
+            MASTER_LEVELS_EVENT,
+            serde_json::to_value(payload).expect("master levels event serializes"),
         ),
         PlaybackEvent::TrackFinished(payload) => (
             TRACK_FINISHED_EVENT,
