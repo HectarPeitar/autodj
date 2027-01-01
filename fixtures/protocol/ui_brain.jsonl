@@ -14,6 +14,7 @@
 {"type":"request","id":41,"method":"set_planned_length","params":{"planned_length_seconds":5400.0}}
 {"type":"request","id":42,"method":"set_planned_length","params":{"planned_length_seconds":null}}
 {"type":"request","id":50,"method":"set_master_gain","params":{"gain":0.8}}
+{"type":"request","id":51,"method":"get_track_art","params":{"track_id":1000000}}
 {"type":"request","id":43,"method":"create_crate","params":{"name":"Warm-up","track_ids":[1000000]}}
 {"type":"response","id":43,"ok":{"crate_id":7,"name":"Warm-up","track_ids":[1000000]}}
 {"type":"request","id":44,"method":"rename_crate","params":{"crate_id":7,"name":"Warm up"}}

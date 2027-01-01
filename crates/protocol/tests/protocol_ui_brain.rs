@@ -4,15 +4,15 @@ use common::fixture_lines;
 use autodj_protocol::{
     ADD_TO_CRATE_METHOD, ADD_TO_QUEUE_METHOD, AddToQueueRequest, ArmMode, CREATE_CRATE_METHOD,
     CrateTracksRequest, CreateCrateRequest, DELETE_CRATE_METHOD, DeleteCrateRequest, Diagnostic,
-    IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress, ImportResponse,
-    LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, Message,
+    GET_TRACK_ART_METHOD, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress,
+    ImportResponse, LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, Message,
     MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
     QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
     SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
     STOP_METHOD, SessionLiveEvent, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
-    TransitionState, TransitionStatus, TransportState,
+    TrackArtRequest, TransitionState, TransitionStatus, TransportState,
 };
 use serde_json::Value;
 
@@ -87,6 +87,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         ADD_TO_CRATE_METHOD,
         REMOVE_FROM_CRATE_METHOD,
         SET_MASTER_GAIN_METHOD,
+        GET_TRACK_ART_METHOD,
     ] {
         assert!(methods.contains(&method), "missing intent fixture {method}");
     }
@@ -178,6 +179,12 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
     assert_eq!(
         request_params::<MasterGainRequest>(SET_MASTER_GAIN_METHOD, 0),
         MasterGainRequest { gain: 0.8 }
+    );
+    assert_eq!(
+        request_params::<TrackArtRequest>(GET_TRACK_ART_METHOD, 0),
+        TrackArtRequest {
+            track_id: 1_000_000
+        }
     );
     for method in [
         ORDER_QUEUE_METHOD,

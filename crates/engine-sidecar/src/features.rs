@@ -5,6 +5,13 @@ use std::time::Duration;
 use autodj_protocol::TrackFeatures;
 use rusqlite::{Connection, OptionalExtension, params};
 
+/// Stored cover art for one track, as decoded RGBA pixels.
+pub struct StoredArt {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 /// Stores complete feature records next to openDJ's Library tables in the Engine's SQLite database.
 pub struct FeatureStore {
     db: Connection,
@@ -28,6 +35,12 @@ impl FeatureStore {
             CREATE TABLE IF NOT EXISTS autodj_track_failures (
                 track_id INTEGER PRIMARY KEY,
                 message TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autodj_track_art (
+                track_id INTEGER PRIMARY KEY,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                rgba BLOB NOT NULL
             )",
         )
         .map_err(|error| format!("failed to create feature store table: {error}"))?;
@@ -45,6 +58,55 @@ impl FeatureStore {
             )
             .map_err(|error| format!("failed to save feature record: {error}"))?;
         Ok(())
+    }
+
+    pub fn save_art(
+        &self,
+        track_id: usize,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.db
+            .execute(
+                "INSERT INTO autodj_track_art (track_id, width, height, rgba) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(track_id) DO UPDATE SET
+                    width = excluded.width,
+                    height = excluded.height,
+                    rgba = excluded.rgba",
+                params![track_id as i64, i64::from(width), i64::from(height), rgba],
+            )
+            .map_err(|error| format!("failed to save cover art: {error}"))?;
+        Ok(())
+    }
+
+    pub fn clear_art(&self, track_id: usize) -> Result<(), String> {
+        self.db
+            .execute(
+                "DELETE FROM autodj_track_art WHERE track_id = ?1",
+                [track_id as i64],
+            )
+            .map_err(|error| format!("failed to clear cover art: {error}"))?;
+        Ok(())
+    }
+
+    pub fn load_art(&self, track_id: usize) -> Result<Option<StoredArt>, String> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT width, height, rgba FROM autodj_track_art WHERE track_id = ?1",
+                [track_id as i64],
+                |row| {
+                    Ok(StoredArt {
+                        width: row.get::<_, i64>(0)? as u32,
+                        height: row.get::<_, i64>(1)? as u32,
+                        rgba: row.get::<_, Vec<u8>>(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|error| format!("failed to read cover art: {error}"))?;
+        Ok(row)
     }
 
     pub fn save_failure(&self, track_id: usize, message: &str) -> Result<(), String> {
