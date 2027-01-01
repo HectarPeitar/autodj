@@ -439,7 +439,7 @@ fn terminal_brain_client_launches_brain_and_engine_prints_snapshot_and_stops() {
     let ends = events_named(&brain_logs, "session_end");
     assert_eq!(
         ends.last().expect("session_end log")["data"]["reason"],
-        "stop"
+        "ui_link_eof"
     );
     assert!(!events_named(&engine_logs, "engine_request").is_empty());
     assert!(!events_named(&engine_logs, "engine_response").is_empty());
@@ -1729,7 +1729,6 @@ while read line; do
       ;;
     *'"method":"stop"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
-      exit 0
       ;;
   esac
 done"#,
@@ -1850,7 +1849,16 @@ done"#,
             break;
         }
     }
-    assert!(brain.read_line().is_none(), "brain should exit after Stop");
+    brain.send(&Message::request(5, STOP_METHOD, serde_json::json!({})));
+    loop {
+        match brain.read_message() {
+            Message::Response(response) if response.id == 5 => {
+                assert!(response.error.is_none(), "second stop error: {response:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
     let (status, stderr) = brain.finish();
     assert!(status.success(), "stderr: {stderr}");
     let mix_pos = stderr
@@ -1927,7 +1935,7 @@ done"#,
     let ends = events_named(&brain_logs, "session_end");
     assert_eq!(
         ends.last().expect("session_end log")["data"]["reason"],
-        "stop"
+        "ui_link_eof"
     );
 }
 

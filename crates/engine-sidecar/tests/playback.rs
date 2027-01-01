@@ -122,6 +122,14 @@ fn play_pause_resume_seek_preload_next_and_stop_work_over_protocol() {
     let stopped: PlaybackStateEvent = ok_payload(stop_response);
     assert_eq!(stopped.state, TransportState::Stopped);
     assert_eq!(stopped.track_id, None);
+    let played_again: PlayResponse = ok_payload(engine.play(9, a));
+    assert_eq!(played_again.track_id, a);
+    engine.wait_for_state(Duration::from_secs(10), |s| {
+        s.state == TransportState::Playing && s.track_id == Some(a)
+    });
+    let stop_again = engine.request(10, STOP_METHOD, serde_json::json!({}));
+    let stopped_again: PlaybackStateEvent = ok_payload(stop_again);
+    assert_eq!(stopped_again.state, TransportState::Stopped);
     let output = engine.finish();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }

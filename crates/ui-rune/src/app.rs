@@ -1653,10 +1653,6 @@ mod tests {
             "texts: {texts}"
         );
         assert!(
-            texts.contains("Add at least two analysed tracks to the Queue to start Automix"),
-            "texts: {texts}"
-        );
-        assert!(
             rt.state.start_gating_warning().is_some(),
             "Start stays gated after a short crate seed"
         );
@@ -1834,7 +1830,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn normal_session_end_closes_window_instead_of_showing_link_error() {
+    fn normal_session_end_stays_in_stopped_shell_instead_of_closing() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = temp_dir("normal-end");
@@ -1848,7 +1844,8 @@ mod tests {
                  printf '%s\\n' '{{\"type\":\"handshake\",\"protocol_version\":1,\"sender\":{{\"name\":\"autodj-brain\",\"version\":\"0.1.0\"}}}}'\n\
                  IFS= read -r line\n\
                  printf '%s\\n' '{}'\n\
-                 printf '%s\\n' '{}'\n",
+                 printf '%s\\n' '{}'\n\
+                 while IFS= read -r line; do :; done",
                 active.trim_end(),
                 stopped.trim_end()
             ),
@@ -1867,15 +1864,20 @@ mod tests {
             rt.frame(1.0 / 60.0);
             if let Some(request) = rt.take_shell_request() {
                 shell = Some(request);
+            }
+            if rt.state.snapshot.playback_state == TransportState::Stopped
+                && rt.state.link.is_some()
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(shell, Some(rune::Shell::Close));
+        assert_eq!(shell, None, "session end must leave the window open");
         assert!(!matches!(rt.state.connection, ConnectionState::Failed { .. }));
         assert!(rt.find("error-screen").is_none());
         assert_eq!(rt.state.snapshot.playback_state, TransportState::Stopped);
-        assert!(rt.state.link.is_none(), "the dead Brain link is retired");
+        assert!(rt.state.link.is_some());
+        rt.state.shutdown();
     }
 
     #[test]

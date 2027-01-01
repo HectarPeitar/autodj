@@ -56,7 +56,7 @@ Library tracks, stored analyses and Crates persist across launches. Session stat
 ### Lifecycle
 
 - **Start:** UI starts Brain, Brain starts Engine; each link completes its version handshake before the first command; Brain sends the first full snapshot to the UI.
-- **Normal end:** Stop or window-close intent goes UI → Brain → Engine; Engine fades out and exits, then Brain, then UI. Closing the window while music plays asks "Stop music and close?" first.
+- **Normal end:** Stop (after confirmation) or planned end fades out through the Engine and resets the Session to stopped (current/next cleared, Preload lock released); Brain, Engine and UI stay alive with the window open ready for another Queue and Start. Window close ends the app: closing while music plays asks "Stop music and close?" first, then the links close and all three processes exit.
 - **Link failure:** EOF or a failed write on any link ends the Session. The Engine fades quickly and exits; Brain and UI exit. Nothing reconnects, recovers or keeps playing orphaned.
 - **Protocol error:** a malformed or unexpected message is fatal on that link: log the offending line and exit.
 

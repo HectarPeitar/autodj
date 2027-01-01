@@ -292,9 +292,6 @@ impl<W: Write> Server<W> {
             self.begin_link_loss(format!("failed to write to link: {reason}"));
             return;
         }
-        if request.kind == PendingKind::Stop {
-            self.exit = true;
-        }
     }
 
     fn handle_worker_events(&mut self) {
@@ -1042,7 +1039,7 @@ impl<W: Write> Server<W> {
                         Ok(()) => RequestResult::Pending(id, PendingKind::Stop),
                         Err(error) => RequestResult::Respond(playback_error(id, error)),
                     },
-                    None => RequestResult::RespondAndExit(response_ok(id, stopped_snapshot())),
+                    None => RequestResult::Respond(response_ok(id, stopped_snapshot())),
                 },
                 Err(message) => {
                     RequestResult::Respond(Message::response_error(id, "invalid_request", message))

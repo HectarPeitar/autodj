@@ -706,10 +706,7 @@ pub fn handle_stop_response(
     if !sent {
         return .ExitOk
     }
-    if succeeded {
-        let _ = send_snapshot(mut logs, session)
-        .ExitOk
-    } else if send_snapshot(mut logs, session) {
+    if send_snapshot(mut logs, session) {
         .Continue
     } else {
         .ExitOk

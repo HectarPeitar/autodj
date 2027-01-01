@@ -161,8 +161,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
   next shows Mix in and the overlap end mapped onto the next track's timeline;
   Default fade shows its window; no markers when no transition is armed.
 - **Transport row**: centered `[Pause/Resume] [Start Automix / Stop] [Next]`.
-  Stop while playing asks "End the session? Music fades out.". Start is
-  disabled with the Brain's warning when gated. Planned set length dropdown
+  Stop while playing asks "End the session? Music fades out."; confirming
+  fades out and returns the window to the stopped state ready for another
+  Session. Start is disabled with the Brain's warning when gated. Planned set length dropdown
   (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) and the Queue runout timer sit
   with the transport. Stop/Start primary; Next available while playing.
 - **Bottom left — Library rail**: `All tracks (N)`, import buttons (Add songs,

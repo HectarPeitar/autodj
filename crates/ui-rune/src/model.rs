@@ -161,8 +161,6 @@ pub struct State {
     pub(crate) planned_length_dialog_open: bool,
     pub(crate) planned_length_input: TextEdit,
     pub(crate) start_seed: Option<StartSeed>,
-    normal_end_pending: bool,
-    close_window_requested: bool,
     pub(crate) dialog_name: TextEdit,
     pub(crate) ordering_progress_phase: f32,
     pub(crate) start_request: Option<RequestId>,
@@ -203,8 +201,6 @@ impl Default for State {
             planned_length_dialog_open: false,
             planned_length_input: TextEdit::new(""),
             start_seed: None,
-            normal_end_pending: false,
-            close_window_requested: false,
             dialog_name: TextEdit::new(""),
             ordering_progress_phase: 0.0,
             start_request: None,
@@ -1105,11 +1101,6 @@ impl State {
                         if state.apply_event(event) {
                             tx.instant();
                         }
-                        if state.close_window_requested {
-                            state.close_window_requested = false;
-                            state.shutdown();
-                            tx.close_window();
-                        }
                     });
                 });
                 let result = match brain_path {
@@ -1170,13 +1161,7 @@ impl State {
                     return false;
                 }
                 let ordered = snapshot.queue_ordered;
-                let was_active = self.session_active();
                 let playing = snapshot_session_active(&snapshot);
-                if playing {
-                    self.normal_end_pending = false;
-                } else if was_active {
-                    self.normal_end_pending = true;
-                }
                 if snapshot.playback_state == TransportState::Stopped {
                     self.stop_confirmation = false;
                     self.close_confirmation = false;
@@ -1271,14 +1256,6 @@ impl State {
                 self.start_request = None;
                 self.retry_start_after_snapshot = false;
                 self.ordering_dialog = None;
-                // A normal Session end sends a stopped snapshot, then the Brain exits and
-                // closes the link; that EOF is the expected end, not a link failure.
-                if code == "link_error" && self.normal_end_pending {
-                    self.normal_end_pending = false;
-                    self.close_window_requested = true;
-                    return false;
-                }
-                self.normal_end_pending = false;
                 self.connection = ConnectionState::Failed { code, message };
                 true
             }
@@ -1610,41 +1587,29 @@ mod tests {
     }
 
     #[test]
-    fn link_close_after_normal_session_end_requests_window_close_instead_of_error() {
+    fn stopped_snapshot_after_playback_keeps_the_ui_connected() {
         let mut state = State::default();
+        state.apply_event(BrainEvent::Connected);
         state.apply_event(BrainEvent::Snapshot(playing_snapshot()));
-        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
-        assert!(!state.apply_event(link_closed()));
-        assert!(!matches!(state.connection, ConnectionState::Failed { .. }));
-        assert!(state.close_window_requested);
+        assert!(state.apply_event(BrainEvent::Snapshot(stopped_snapshot())));
+        assert!(matches!(state.connection, ConnectionState::Connected));
+        assert_eq!(state.snapshot.playback_state, TransportState::Stopped);
+        assert!(!state.session_active());
     }
 
     #[test]
-    fn link_close_while_playing_still_shows_link_error() {
+    fn link_close_while_playing_shows_link_error() {
         let mut state = State::default();
         state.apply_event(BrainEvent::Snapshot(playing_snapshot()));
         assert!(state.apply_event(link_closed()));
         assert!(matches!(state.connection, ConnectionState::Failed { .. }));
-        assert!(!state.close_window_requested);
     }
 
     #[test]
-    fn link_close_from_stopped_or_idle_still_shows_link_error() {
+    fn link_close_from_stopped_or_idle_shows_link_error() {
         let mut state = State::default();
         state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
         assert!(state.apply_event(link_closed()));
         assert!(matches!(state.connection, ConnectionState::Failed { .. }));
-        assert!(!state.close_window_requested);
-    }
-
-    #[test]
-    fn active_snapshot_resets_pending_normal_session_end() {
-        let mut state = State::default();
-        state.apply_event(BrainEvent::Snapshot(playing_snapshot()));
-        state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
-        state.apply_event(BrainEvent::Snapshot(playing_snapshot()));
-        assert!(state.apply_event(link_closed()));
-        assert!(matches!(state.connection, ConnectionState::Failed { .. }));
-        assert!(!state.close_window_requested);
     }
 }

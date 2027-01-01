@@ -610,7 +610,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .child(playback)
         .child(lock_chip);
 
-    let mut transport = col()
+    let transport = col()
         .key("transport-row")
         .role("region")
         .label("Transport")
@@ -618,16 +618,6 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .px(14.0)
         .pt(2.0)
         .child(main);
-    if let Some(warning) = gate_warning {
-        transport = transport.child(
-            row()
-                .key("start-gate-warning")
-                .role("status")
-                .w_full()
-                .justify_center()
-                .child(text(warning).font(k.small()).color(k.amber)),
-        );
-    }
     transport.child(status)
 }
 
@@ -1706,14 +1696,24 @@ fn track_row(
         AnalysisStatus::Failed { .. } => ("Failed".to_string(), k.red, true),
     };
     let mut status_cell = row()
+        .w_full()
+        .justify_between()
         .items_center()
         .gap(5.0)
-        .child(el().size(5.0, 5.0).radius(2.5).fill(status_color))
         .child(
-            text(status_text)
-                .font(TextStyle::new(10.0, 500.0))
-                .color(status_color)
-                .truncate(),
+            row()
+                .items_center()
+                .gap(5.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .child(el().size(5.0, 5.0).radius(2.5).fill(status_color))
+                .child(
+                    text(status_text)
+                        .font(TextStyle::new(10.0, 500.0))
+                        .color(status_color)
+                        .truncate(),
+                ),
         );
     if can_reanalyse {
         let track_id = track.track_id;
@@ -1728,6 +1728,7 @@ fn track_row(
                 .radius(3.0)
                 .fill(k.button)
                 .border(1.0, k.button_border)
+                .shrink_by(0.0)
                 .on_press(move |state: &mut State| state.request_reanalyse(track_id))
                 .child(
                     text("Re-analyse")
@@ -1856,7 +1857,7 @@ fn song_columns() -> [GridTrack; 8] {
         GridTrack::fixed(48.0),
         GridTrack::fixed(48.0),
         GridTrack::fixed(60.0),
-        GridTrack::fixed(122.0),
+        GridTrack::fixed(138.0),
         GridTrack::fixed(84.0),
     ]
 }
@@ -1981,6 +1982,11 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         .child(el().grow(1.0))
         .child(order_button);
 
+    let queue_gate_warning = if snapshot.queue.is_empty() {
+        None
+    } else {
+        state.start_gating_warning()
+    };
     let body = if snapshot.queue.is_empty() {
         col()
             .key("queue-empty")
@@ -2009,17 +2015,46 @@ fn queue_panel(k: &Kit, state: &State) -> El {
                     .align(Align::Center),
             )
     } else {
+        let needs_more = queue_gate_warning.is_some();
         let mut rows = col()
             .key("queue-rows")
             .w_full()
-            .grow(1.0)
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec::default());
+        if !needs_more {
+            rows = rows.grow(1.0);
+        }
         for (index, track_id) in snapshot.queue.iter().copied().enumerate() {
             rows = rows.child(queue_row(k, state, snapshot, index, track_id));
         }
-        scroll_thumb(rows, k, "queue-rows", "queue-rows-scroll-thumb")
+        let mut content = col().w_full().grow(1.0).min_h(0.0).shrink();
+        content = content.child(scroll_thumb(rows, k, "queue-rows", "queue-rows-scroll-thumb"));
+        if let Some(warning) = queue_gate_warning {
+            content = content.child(
+                col()
+                    .key("queue-needs-more")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .center()
+                    .px(24.0)
+                    .gap(6.0)
+                    .child(
+                        text("Not enough tracks to start")
+                            .font(TextStyle::new(12.0, 600.0))
+                            .color(k.text_soft),
+                    )
+                    .child(
+                        text(warning)
+                            .font(TextStyle::new(10.5, 400.0))
+                            .color(k.dim)
+                            .wrap()
+                            .align(Align::Center),
+                    ),
+            );
+        }
+        content
     };
 
     panel(k)
@@ -3129,6 +3164,24 @@ mod tests {
     }
 
     #[test]
+    fn queue_panel_explains_when_one_track_is_not_enough_to_start() {
+        let mut state = scene_state("unordered");
+        state.snapshot.queue = vec![1_000_001];
+        let rt = render(state);
+        assert!(!has_key(&rt, "queue-empty"));
+        assert!(has_key(&rt, "queue-needs-more"));
+        let texts = all_text(&rt);
+        assert!(texts.contains("Not enough tracks to start"), "texts: {texts}");
+        assert!(
+            texts.contains("Add at least two analysed tracks to the Queue to start Automix"),
+            "texts: {texts}"
+        );
+
+        let rt = render(scene_state("unordered"));
+        assert!(!has_key(&rt, "queue-needs-more"));
+    }
+
+    #[test]
     fn crate_view_offers_queue_crate_action() {
         let mut state = scene_state("idle");
         state.library_view = LibraryView::Crate(7);
@@ -3694,7 +3747,7 @@ mod tests {
     }
 
     #[test]
-    fn start_is_disabled_with_visible_warnings_for_empty_and_short_queues() {
+    fn start_is_disabled_for_empty_and_short_queues() {
         let empty = render(scene_state("idle"));
         let start = empty
             .elements()
@@ -3703,14 +3756,14 @@ mod tests {
             .expect("start button");
         assert!(start.disabled, "Start is gated with an empty All tracks view");
         assert!(!has_key(&empty, "ordering-dialog"));
+        assert!(!has_key(&empty, "start-gate-warning"));
         let texts = all_text(&empty);
         assert!(
-            texts.contains(
+            !texts.contains(
                 "Queue is empty; open a Crate or add tracks to the Queue to start Automix"
             ),
             "texts: {texts}"
         );
-        assert!(has_key(&empty, "start-gate-warning"));
         assert!(texts.contains("0 warnings · 0 errors"), "texts: {texts}");
 
         for queue in [vec![1_000_001], vec![1_000_002, 1_000_003]] {
@@ -3727,6 +3780,8 @@ mod tests {
                 .expect("start button");
             assert!(start.disabled, "Start is gated below two analysed queued tracks");
             assert!(!has_key(&rt, "ordering-dialog"));
+            assert!(!has_key(&rt, "start-gate-warning"));
+            assert!(has_key(&rt, "queue-needs-more"));
             let texts = all_text(&rt);
             assert!(
                 texts.contains("Add at least two analysed tracks to the Queue to start Automix"),
