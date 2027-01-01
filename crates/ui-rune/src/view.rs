@@ -2889,12 +2889,7 @@ fn format_trimmed(value: f64, decimals: usize) -> String {
 }
 
 fn format_remaining(seconds: f64) -> String {
-    let total = if seconds.is_finite() {
-        seconds.max(0.0).round() as u64
-    } else {
-        0
-    };
-    format!("-{}:{:02}", total / 60, total % 60)
+    format!("-{}", format_time(seconds))
 }
 
 fn format_runout(seconds: Option<f64>) -> String {

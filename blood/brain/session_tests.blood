@@ -124,14 +124,30 @@ test "Queue runout in Repeat mode counts only until the current pass drains" {
     session.playback_position = 60.0
     assert std.f64.abs(Session.queue_runout_seconds(session) - 450.0) < 1e-9
 
-    session.pass_number = 2u64
-    session.fresh_pass_active = true
-    session.current_track_id = .Some(12u64)
-    session.queue = []
-    session.next_track_id = .None
-    session.transition = .None
+    let first_snapshot = Session.snapshot(session)
+    let first = match first_snapshot.current_track_id {
+        .Some(track_id) => track_id,
+        .None => 0u64,
+    }
+    let second = first_snapshot.queue[0u64]
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(first),
+        to_track_id: second,
+    })
+    let third = Session.snapshot(session).queue[0u64]
+    assert session.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(second),
+        to_track_id: third,
+    })
     session.playback_position = 60.0
     assert std.f64.abs(Session.queue_runout_seconds(session) - 120.0) < 1e-9
+
+    let fresh_next = session.start_fresh_pass(.Some(third))
+    assert fresh_next is .Some(_)
+    let fresh = Session.snapshot(session)
+    assert fresh.queue.len() == 2u64
+    session.playback_position = 60.0
+    assert std.f64.abs(Session.queue_runout_seconds(session) - 450.0) < 1e-9
 }
 
 test "Session snapshot exposes the log directory when set" {

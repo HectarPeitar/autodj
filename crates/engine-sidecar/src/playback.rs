@@ -288,7 +288,6 @@ impl Playback {
         std::mem::take(&mut self.events)
     }
 
-    /// The track currently on air and its duration in seconds.
     /// Sets openDJ's `[Master] gain` control (linear 0..1) and returns the applied value.
     pub fn set_master_gain(&mut self, gain: f64) -> Result<f64, PlaybackError> {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
@@ -301,6 +300,7 @@ impl Playback {
         Ok(self.master_gain.get())
     }
 
+    /// The track currently on air and its duration in seconds.
     pub fn active_track(&self) -> Option<(usize, f64)> {
         let active = self.active?;
         let duration = active

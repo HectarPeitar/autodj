@@ -1036,13 +1036,6 @@ impl<W: Write> Server<W> {
             },
             SET_MASTER_GAIN_METHOD => match decode_params::<MasterGainRequest>(&request.params) {
                 Ok(params) => {
-                    if !params.gain.is_finite() || !(0.0..=1.0).contains(&params.gain) {
-                        return RequestResult::Respond(Message::response_error(
-                            id,
-                            "invalid_request",
-                            "master gain must be a finite number between 0 and 1",
-                        ));
-                    }
                     let result = match self.ensure_playback() {
                         Ok(playback) => playback.set_master_gain(params.gain),
                         Err(message) => {

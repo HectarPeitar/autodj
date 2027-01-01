@@ -1109,12 +1109,9 @@ fn send_library_snapshot(mut logs: SessionLog, s: Session) -> bool needs { std.s
 }
 
 fn send_live(mut logs: SessionLog, s: Session) -> bool needs { std.sys.Stdio, std.sys.Fs } {
-    let live = Session.live_event(s)
-    let encoded = std.json.encode(live)
-    let value = try {
-        std.json.Value.parse(encoded)?
-    } catch {
-        std.json.Bad { .. } => {
+    let value = match encode_params(Session.live_event(s)) {
+        .Some(value) => value,
+        .None => {
             log("failed to encode the live Session event")
             return false
         },

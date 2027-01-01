@@ -684,7 +684,7 @@ pub fn handle_set_master_gain_intent(
                     .ExitOk
                 }
             } else {
-                match encode_params(protocol.MasterGainRequest { gain: request.gain }) {
+                match encode_params(request) {
                     .Some(encoded) => {
                         let engine_id = next_engine_id
                         next_engine_id += 1u64

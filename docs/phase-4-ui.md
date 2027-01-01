@@ -79,11 +79,10 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   durations, minus one overlap estimate per transition (current→first queued and
   between queued pairs). The current→next transition uses the armed plan's
   actual overlap when known; every other transition uses a default 15 s. Clamp
-  at zero. Shown in the main window next to the transport (`Queue ends in
-  ~1:23:45`), not duplicated in the Queue panel header; the Queue header shows
-  only the track count. When a planned length is set, the planned end sits with
-  the transport too. Updated from `session_live`; in Repeat mode it counts until
-  the current pass's Queue drains.
+  at zero. Shown in the Queue panel header (`Ends in ~1:23:45 · N tracks`) and
+  beside the transport when a planned length is set (`Queue ends in
+  ~1:23:45`), where the planned end sits too. Updated from `session_live`; in
+  Repeat mode it counts until the current pass's Queue drains.
 
 ### Manual crossover adjustment (v1)
 
@@ -124,7 +123,7 @@ section titles. Built from a small `Kit` derived from that palette on top of
 ├ bottom: three columns ────────────────────────────────────────────────┤
 │ Library rail         │ song list (+ search)        │ Queue            │
 │ All tracks (N)       │ Title Artist Length BPM Key │ [Order queue]    │
-│ Import files/folder  │ Energy Status               │ N tracks         │
+│ Import files/folder  │ Energy Status               │ Ends in ~…·N     │
 │ Crates               │ …                           │ rows, pins, lock │
 │ + New crate          │                             │                  │
 │ Warnings / logs      │                             │                  │
@@ -164,8 +163,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
   Stop while playing asks "End the session? Music fades out."; confirming
   fades out and returns the window to the stopped state ready for another
   Session. Start is disabled with the Brain's warning when gated. Planned set length dropdown
-  (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) and the Queue runout timer sit
-  with the transport. Stop/Start primary; Next available while playing.
+  (`Off / 30 min / 1 h / 1.5 h / 2 h / Custom…`) sits with the transport; when
+  a planned length is set the Queue runout timer sits beside it. Stop/Start
+  primary; Next available while playing.
 - **Bottom left — Library rail**: `All tracks (N)`, import buttons (Add songs,
   Add folder), flat `Crates` list, `+ New crate`, session warnings/errors count
   and log folder link. Selecting All tracks or a Crate switches the middle list
@@ -185,14 +185,14 @@ section titles. Built from a small `Kit` derived from that palette on top of
   the Queue are dimmed; unanalysed/failed rows have `+ Queue` disabled with the
   reason text; Re-analyse is offered on unanalysed, analysed and failed rows
   (hidden while a track is analysing).
-- **Bottom right — Queue panel**: header with "Queue", track count,
-  ordered/unordered badge and `Order queue` button. Rows use the openDJ
+- **Bottom right — Queue panel**: header with "Queue", the Queue runout timer
+  and track count (`Ends in ~… · N tracks`), ordered/unordered badge and
+  `Order queue` button. Rows use the openDJ
   Automix-style layout: album art (placeholder tile until cover art is wired),
   title/artist, BPM, key, energy and duration, with position/drag handle, pin
   marker and lock icon for the Preload-locked next track; drag to reorder/pin,
   ✕ to remove (locked row refuses). Drag crate from the rail onto the panel to
-  append. Empty state hint explains how to add tracks. The Queue runout timer
-  is not repeated here; it lives in the main transport row.
+  append. Empty state hint explains how to add tracks.
 - **Ordering dialog** (modal, shown when Play is pressed with an unordered
   Queue): title "Ordering the queue…", message "Energy aware ordering needs to
   finish before playback can start.", indeterminate progress bar, Cancel
