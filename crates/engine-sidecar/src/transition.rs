@@ -507,6 +507,7 @@ mod tests {
         assert_eq!(plan.mode, ArmMode::DefaultFade);
         assert_eq!((plan.start, plan.end), (178.0, 180.0));
         assert_eq!(plan.in_point, 0.0);
+        assert_eq!(plan.in_point + (plan.end - plan.start), 2.0);
         assert_eq!(plan.swap, None);
         assert!(!plan.beat_match);
 

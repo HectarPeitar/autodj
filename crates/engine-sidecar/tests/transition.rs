@@ -103,6 +103,7 @@ fn arm_phrase_plan_preloads_next_and_transitions_at_mix_point() {
     assert_eq!(armed.track_id, b);
     assert_eq!(armed.mode, ArmMode::PhrasePlan);
     assert_eq!((armed.mix_point, armed.mix_end), (1.0, 1.4));
+    assert_eq!((armed.in_point, armed.in_end), (0.6, 1.0));
     assert_eq!(armed.plan, Some(plan));
     assert_eq!(armed.warning, None);
     engine.wait_for_state(Duration::from_secs(5), |state| {
@@ -357,6 +358,8 @@ fn next_starts_a_fresh_transition_at_the_nearest_phrase_boundary() {
     );
     assert!(armed.mix_end <= duration + 1e-3, "mix ends past the track");
     assert_eq!(armed.warning, None);
+    assert_eq!(armed.in_point, plan.in_point);
+    assert!((armed.in_end - (plan.in_point + length)).abs() < 1e-6);
     let chosen = armed.plan.expect("chosen phrase plan");
     assert!((chosen.start - boundary).abs() < 1e-3);
     assert_eq!(chosen.in_point, plan.in_point);
@@ -425,6 +428,8 @@ fn next_without_a_fitting_boundary_falls_back_to_default_fade_with_warning() {
     assert_eq!(armed.deck, 1);
     assert_eq!(armed.track_id, b);
     assert_eq!(armed.plan, None);
+    assert_eq!(armed.in_point, 0.0);
+    assert!((armed.in_end - (armed.mix_end - armed.mix_point)).abs() < 1e-6);
     assert!(
         armed.mix_point >= position - 0.1 && armed.mix_end > armed.mix_point,
         "fallback fade points: {}..{}",
@@ -480,6 +485,8 @@ fn next_missing_analysis_uses_default_fade_with_warning() {
     assert_eq!(armed.track_id, b);
     assert_eq!(armed.plan, None);
     assert!(armed.mix_end > armed.mix_point && armed.mix_end <= 4.5);
+    assert_eq!(armed.in_point, 0.0);
+    assert!((armed.in_end - (armed.mix_end - armed.mix_point)).abs() < 1e-6);
     assert_eq!(
         armed.fallback_reason,
         Some(MixPlanFallbackReason::MissingFeatures)

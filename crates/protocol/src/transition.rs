@@ -37,6 +37,10 @@ pub struct ArmResponse {
     pub mix_point: f64,
     /// Outgoing track seconds where the mix ends.
     pub mix_end: f64,
+    /// Incoming track seconds where the mix starts playing.
+    pub in_point: f64,
+    /// Incoming track seconds where the nominal overlap ends.
+    pub in_end: f64,
     /// The effective phrase plan, absent when the Default fade is armed.
     pub plan: Option<MixPlan>,
     /// Why the armed plan fell back to the Default fade, if it did.

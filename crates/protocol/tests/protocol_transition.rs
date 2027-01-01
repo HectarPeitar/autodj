@@ -89,6 +89,8 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
             mode: ArmMode::PhrasePlan,
             mix_point: 160.0,
             mix_end: 192.0,
+            in_point: 0.0,
+            in_end: 32.0,
             plan: Some(sample_plan()),
             warning: None,
             fallback_reason: None,
@@ -104,6 +106,7 @@ fn arm_response_fixtures_decode_phrase_and_default_fade() {
     assert_eq!(fallback.track_id, 1_000_002);
     assert_eq!(fallback.mode, ArmMode::DefaultFade);
     assert_eq!((fallback.mix_point, fallback.mix_end), (178.0, 180.0));
+    assert_eq!((fallback.in_point, fallback.in_end), (0.0, 2.0));
     assert_eq!(fallback.plan, None);
     assert_eq!(
         fallback.warning.as_deref(),

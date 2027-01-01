@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use autodj_protocol::{
     ArmMode, Diagnostic, ImportProgress, LIBRARY_SNAPSHOT_EVENT, LibrarySnapshot, Message,
     MixPlanFallbackReason, PreloadLock, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
-    SessionLiveEvent, SessionSnapshot, TransitionState, TransportState,
+    SessionLiveEvent, SessionSnapshot, TransitionState, TransitionStatus, TransportState,
 };
 use rune::Pixels;
 
@@ -97,6 +97,9 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("ordered", scene_ordered),
     ("ordering", scene_ordering),
     ("playing", scene_playing),
+    ("overview", scene_overview),
+    ("phrase", scene_phrase),
+    ("fade", scene_fade),
     ("fallback", scene_fallback),
     ("error", scene_error),
 ];
@@ -201,6 +204,61 @@ fn scene_playing(state: &mut State) {
     state.art.insert(1_000_000, Some(fixture_cover_pixels()));
     seed_waveforms(state);
     state.shutdown();
+}
+
+fn visual_scene_state(state: &mut State, transition: Option<TransitionStatus>) {
+    state.fixture = true;
+    state.connection = ConnectionState::Connected;
+    let mut snapshot = active_snapshot();
+    snapshot.playback_state = TransportState::Playing;
+    snapshot.transition = transition;
+    state.snapshot = snapshot;
+    state.library = library_snapshot();
+    state.live = Some(live_event());
+    seed_waveforms(state);
+    state.shutdown();
+}
+
+fn scene_overview(state: &mut State) {
+    visual_scene_state(state, None);
+}
+
+fn scene_phrase(state: &mut State) {
+    visual_scene_state(
+        state,
+        Some(TransitionStatus {
+            from_track_id: Some(1_000_000),
+            to_track_id: 1_000_001,
+            mode: ArmMode::PhrasePlan,
+            state: TransitionState::Armed,
+            mix_point: 20.0,
+            mix_end: 28.0,
+            in_point: 8.0,
+            in_end: 16.0,
+            progress: 0.0,
+            fallback_reason: None,
+            warning: None,
+        }),
+    );
+}
+
+fn scene_fade(state: &mut State) {
+    visual_scene_state(
+        state,
+        Some(TransitionStatus {
+            from_track_id: Some(1_000_000),
+            to_track_id: 1_000_001,
+            mode: ArmMode::DefaultFade,
+            state: TransitionState::Armed,
+            mix_point: 30.0,
+            mix_end: 32.0,
+            in_point: 0.0,
+            in_end: 2.0,
+            progress: 0.0,
+            fallback_reason: None,
+            warning: None,
+        }),
+    );
 }
 
 fn seed_waveforms(state: &mut State) {

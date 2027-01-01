@@ -1487,7 +1487,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -1731,7 +1731,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":80.0,"duration":180.0}}'
       ;;
     *'"method":"pause"'*)
@@ -1980,7 +1980,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id"
       ;;
     *'"method":"stop"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
@@ -2212,13 +2212,13 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       if printf '%s' "$line" | grep -q '"track_id":102'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":102,"mode":"phrase_plan","mix_point":100.0,"mix_end":120.0,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+        printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":102,"mode":"phrase_plan","mix_point":100.0,"mix_end":120.0,"in_point":0.0,"in_end":20.0,"plan":{"start":100.0,"end":120.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       fi
       ;;
     *'"method":"next"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":120.0,"mix_end":140.0,"plan":{"start":120.0,"end":140.0,"swap":null,"from":"phrase","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":120.0,"mix_end":140.0,"in_point":0.0,"in_end":20.0,"plan":{"start":120.0,"end":140.0,"swap":null,"from":"phrase","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       printf '%s\n' '{"type":"event","event":"transition_progress","data":{"from_track_id":100,"to_track_id":101,"progress":0.5}}'
       printf '%s\n' '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":101}}'
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":1,"track_id":101,"position":45.0,"duration":180.0}}'
@@ -2439,10 +2439,10 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"next"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":120.0,"mix_end":122.0,"plan":null,"warning":"no usable phrase boundary at or after 120.00 s fits before the end of track 100; using Default fade","fallback_reason":"no_usable_plan"}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"default_fade","mix_point":120.0,"mix_end":122.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":"no usable phrase boundary at or after 120.00 s fits before the end of track 100; using Default fade","fallback_reason":"no_usable_plan"}}\n' "$id"
       ;;
     *'"method":"stop"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
@@ -2731,7 +2731,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"track_features"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
@@ -3007,7 +3007,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"track_features"'*)
       if printf '%s' "$line" | grep -qF '"track_id":202'; then
@@ -3306,7 +3306,7 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       if [ "$arms" -le 5 ]; then
         printf '{"type":"event","event":"transition_finished","data":{"from_track_id":%s,"to_track_id":%s}}\n' "$current" "$tid"
         printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":1,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
@@ -3436,7 +3436,7 @@ while read line; do
       printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":100}}\n' "$id"
       ;;
     *'"method":"arm"'*)
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":101,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -3570,7 +3570,7 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       if [ "$arms" -eq 1 ]; then
         printf '{"type":"event","event":"transition_finished","data":{"from_track_id":100,"to_track_id":%s}}\n' "$tid"
         printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":1,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
@@ -3667,7 +3667,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -3855,7 +3855,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -4128,7 +4128,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"import"'*)
       printf '{"type":"response","id":%s,"ok":{"tracks":[{"track_id":300},{"track_id":301}],"errors":[]}}\n' "$id"
@@ -4328,9 +4328,9 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":40.0,"mix_end":48.0,"in_point":0.0,"in_end":8.0,"plan":{"start":40.0,"end":48.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       ;;
     *'"method":"stop"'*)
@@ -4454,9 +4454,9 @@ while read line; do
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       ;;
     *'"method":"disarm"'*)
@@ -4658,7 +4658,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"track_features"'*)
       if printf '%s' "$line" | grep -qF '"track_id":150'; then
@@ -4819,7 +4819,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       printf '%s\n' '{"type":"event","event":"audio_error","data":{"message":"audio output lost"}}'
       printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}'
       ;;
@@ -4950,9 +4950,9 @@ while read line; do
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       arms=$((arms + 1))
       if printf '%s' "$line" | grep -q '"plan":null'; then
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"plan":null,"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"default_fade","mix_point":178.0,"mix_end":180.0,"in_point":0.0,"in_end":2.0,"plan":null,"warning":null}}\n' "$id" "$tid"
       else
-        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+        printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       fi
       if [ "$arms" -eq 1 ] && [ "$failed" -eq 0 ]; then
         failed=1
@@ -5243,7 +5243,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       ;;
     *'"method":"disarm"'*)
       printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
@@ -5403,7 +5403,7 @@ while read line; do
       ;;
     *'"method":"arm"'*)
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
-      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":140.0,"mix_end":160.0,"in_point":0.0,"in_end":20.0,"plan":{"start":140.0,"end":160.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
       printf '%s\n' '{"type":"event","event":"playback_position","data":{"deck":0,"track_id":100,"position":20.0,"duration":180.0}}'
       ;;
     *'"method":"set_master_gain"'*)

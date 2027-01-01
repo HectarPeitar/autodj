@@ -126,6 +126,8 @@ pub struct TransitionStatus {
     pub state: TransitionState,
     pub mix_point: f64,
     pub mix_end: f64,
+    pub in_point: f64,
+    pub in_end: f64,
     pub progress: f64,
     #[serde(default)]
     pub fallback_reason: Option<MixPlanFallbackReason>,

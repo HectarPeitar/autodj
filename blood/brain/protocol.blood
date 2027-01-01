@@ -449,6 +449,8 @@ pub struct ArmResponse {
     pub mode: ArmMode,
     pub mix_point: f64,
     pub mix_end: f64,
+    pub in_point: f64,
+    pub in_end: f64,
     pub plan: Option<MixPlan>,
     pub warning: Option<str>,
     @std.Json(omit_empty: true)
@@ -620,6 +622,8 @@ pub struct TransitionStatus {
     pub state: TransitionState,
     pub mix_point: f64,
     pub mix_end: f64,
+    pub in_point: f64,
+    pub in_end: f64,
     pub progress: f64,
     pub fallback_reason: Option<MixPlanFallbackReason>,
     pub warning: Option<str>,

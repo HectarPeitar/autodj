@@ -1523,6 +1523,8 @@ pub fn Session.apply_transition_progress(
                     state: protocol.TransitionState.InProgress,
                     mix_point: transition.mix_point,
                     mix_end: transition.mix_end,
+                    in_point: transition.in_point,
+                    in_end: transition.in_end,
                     progress: event.progress,
                     fallback_reason: transition.fallback_reason,
                     warning: transition.warning,
