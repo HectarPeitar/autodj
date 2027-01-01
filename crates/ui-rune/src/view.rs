@@ -21,7 +21,8 @@ use crate::model::{
 };
 use crate::theme::Kit;
 use crate::waveform::{
-    WaveformPhrase, WaveformStyle, WaveformSummary, phrases_from_features, waveform_shape,
+    CrossoverGeometry, WaveformPhrase, WaveformStyle, WaveformSummary, crossover_shape,
+    crossover_version, phrases_from_features, waveform_shape,
 };
 
 const RAIL_WIDTH: f32 = 196.0;
@@ -29,6 +30,12 @@ const QUEUE_WIDTH: f32 = 380.0;
 const QUEUE_ROW_HEIGHT: f32 = 61.0;
 const RAIL_PADDING: f32 = 8.0;
 const ANALYSIS_CARD_PADDING: f32 = 8.0;
+const CROSSOVER_PANEL_HEIGHT: f32 = 134.0;
+const CROSSOVER_CHIP_TOP: f32 = 55.0;
+const CROSSOVER_OUTGOING_MARKER_TOP: f32 = 15.0 / 134.0;
+const CROSSOVER_OUTGOING_MARKER_HEIGHT: f32 = 48.0 / 134.0;
+const CROSSOVER_INCOMING_MARKER_TOP: f32 = 88.0 / 134.0;
+const CROSSOVER_INCOMING_MARKER_HEIGHT: f32 = 44.0 / 134.0;
 
 pub fn view(state: &State, _: &mut Cx<State>) -> El {
     let k = Kit::dark();
@@ -258,7 +265,7 @@ fn vu_meter(k: Kit, live: Option<&SessionLiveEvent>) -> El {
 fn waveform_area(k: &Kit, state: &State) -> El {
     let k = *k;
     let snapshot = &state.snapshot;
-    col()
+    let mut area = col()
         .key("waveform-area")
         .role("region")
         .label("Waveform area")
@@ -266,23 +273,368 @@ fn waveform_area(k: &Kit, state: &State) -> El {
         .px(14.0)
         .pt(10.0)
         .pb(2.0)
-        .gap(6.0)
-        .child(waveform_strip(
-            &k,
-            state,
-            "waveform-current",
-            "Current",
-            snapshot.current_track_id,
+        .gap(6.0);
+    if let Some(preview) = crossover_preview_context(state) {
+        area = area.child(crossover_preview(&k, state, &preview));
+    } else {
+        area = area
+            .child(waveform_strip(
+                &k,
+                state,
+                "waveform-current",
+                "Current",
+                snapshot.current_track_id,
+                true,
+            ))
+            .child(waveform_strip(
+                &k,
+                state,
+                "waveform-next",
+                "Next",
+                snapshot.next_track_id,
+                false,
+            ));
+    }
+    area
+}
+
+struct CrossoverPreview<'a> {
+    transition: &'a TransitionStatus,
+    outgoing_id: usize,
+    incoming_id: usize,
+    outgoing: &'a TrackFeatures,
+    incoming: &'a TrackFeatures,
+    geometry: CrossoverGeometry,
+}
+
+fn crossover_preview_context(state: &State) -> Option<CrossoverPreview<'_>> {
+    let snapshot = &state.snapshot;
+    if snapshot.playback_state != TransportState::Playing {
+        return None;
+    }
+    let transition = snapshot.transition.as_ref()?;
+    let outgoing_id = snapshot.current_track_id?;
+    let incoming_id = snapshot.next_track_id?;
+    if transition.to_track_id != incoming_id
+        || transition
+            .from_track_id
+            .is_some_and(|from| from != outgoing_id)
+    {
+        return None;
+    }
+    let outgoing = find_track(snapshot, outgoing_id)?;
+    let incoming = find_track(snapshot, incoming_id)?;
+    let geometry = CrossoverGeometry::from_transition(
+        outgoing.bpm,
+        outgoing.beat_grid.beats_per_bar,
+        transition.mix_point,
+        transition.mix_end,
+        transition.in_point,
+    );
+    Some(CrossoverPreview {
+        transition,
+        outgoing_id,
+        incoming_id,
+        outgoing,
+        incoming,
+        geometry,
+    })
+}
+
+fn crossover_preview(k: &Kit, state: &State, preview: &CrossoverPreview<'_>) -> El {
+    let k = *k;
+    let transition = preview.transition;
+    let fade = transition.mode == ArmMode::DefaultFade;
+    let geometry = preview.geometry;
+    let outgoing_phrases = Arc::new(phrases_from_features(&preview.outgoing.phrases));
+    let incoming_phrases = Arc::new(phrases_from_features(&preview.incoming.phrases));
+    let outgoing_summary = state.waveforms.get(&preview.outgoing_id);
+    let incoming_summary = state.waveforms.get(&preview.incoming_id);
+    let version = crossover_version(
+        outgoing_summary,
+        &outgoing_phrases,
+        preview.outgoing.duration,
+        incoming_summary,
+        &incoming_phrases,
+        preview.incoming.duration,
+        geometry,
+    );
+
+    let mut panel = el()
+        .key("waveform-crossover")
+        .h(CROSSOVER_PANEL_HEIGHT)
+        .w_full()
+        .radius(3.0)
+        .clip_rounded(3.0)
+        .fill(k.strip)
+        .border(1.0, k.strip_border);
+
+    if outgoing_summary.is_some() || incoming_summary.is_some() {
+        let out_bands = outgoing_summary
+            .map(|summary| summary.bands.clone())
+            .unwrap_or_default();
+        let in_bands = incoming_summary
+            .map(|summary| summary.bands.clone())
+            .unwrap_or_default();
+        let out_phrases = Arc::clone(&outgoing_phrases);
+        let in_phrases = Arc::clone(&incoming_phrases);
+        let out_duration = preview.outgoing.duration;
+        let in_duration = preview.incoming.duration;
+        let canvas = memo("waveform-crossover-waveform".to_string(), version, move || {
+            let out_bands = out_bands;
+            let in_bands = in_bands;
+            let out_phrases = out_phrases;
+            let in_phrases = in_phrases;
+            el().w_full()
+                .h_full()
+                .label("Crossover waveform summary")
+                .child(
+                    canvas_with(move |size, _scale| {
+                        crossover_shape(
+                            &out_bands,
+                            &out_phrases,
+                            out_duration,
+                            &in_bands,
+                            &in_phrases,
+                            in_duration,
+                            geometry,
+                            size,
+                        )
+                    })
+                    .w_full()
+                    .h_full(),
+                )
+        });
+        panel = panel.child(canvas);
+    }
+
+    if outgoing_summary.is_none() {
+        panel = panel.child(
+            waveform_pending(k, "waveform-outgoing-pending".to_string(), 48.0)
+                .absolute(0.0, 15.0),
+        );
+    }
+    if incoming_summary.is_none() {
+        panel = panel.child(
+            waveform_pending(k, "waveform-incoming-pending".to_string(), 44.0)
+                .absolute(0.0, 88.0),
+        );
+    }
+
+    let shade = if fade { k.amber } else { k.accent };
+    let x0 = geometry.x_frac(transition.mix_point);
+    let x1 = geometry.x_frac(transition.mix_end);
+    panel = panel.child(
+        el().key("waveform-overlap-column")
+            .absolute_frac(x0, 0.0)
+            .w_frac((x1 - x0).max(0.001))
+            .h_full()
+            .fill(shade.alpha(0.085))
+            .a11y_hidden(),
+    );
+
+    let first_marker = if fade { k.amber } else { k.accent_strong };
+    let second_marker = if fade { k.amber } else { k.teal };
+    for (key, u, top, height, color) in [
+        (
+            "waveform-outgoing-mix-point",
+            transition.mix_point,
+            CROSSOVER_OUTGOING_MARKER_TOP,
+            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+            first_marker,
+        ),
+        (
+            "waveform-outgoing-mix-end",
+            transition.mix_end,
+            CROSSOVER_OUTGOING_MARKER_TOP,
+            CROSSOVER_OUTGOING_MARKER_HEIGHT,
+            second_marker,
+        ),
+        (
+            "waveform-incoming-mix-in",
+            transition.in_point + geometry.shift,
+            CROSSOVER_INCOMING_MARKER_TOP,
+            CROSSOVER_INCOMING_MARKER_HEIGHT,
+            first_marker,
+        ),
+        (
+            "waveform-incoming-overlap-end",
+            transition.in_end + geometry.shift,
+            CROSSOVER_INCOMING_MARKER_TOP,
+            CROSSOVER_INCOMING_MARKER_HEIGHT,
+            second_marker,
+        ),
+    ] {
+        panel = panel.child(
+            el().key(key)
+                .absolute_frac(geometry.x_frac(u), top)
+                .w(1.5)
+                .h_frac(height)
+                .fill(color)
+                .a11y_hidden(),
+        );
+    }
+
+    if let Some(live) = state.live.as_ref()
+        && live.position.is_finite()
+        && live.position >= geometry.u0
+        && live.position <= geometry.u1
+    {
+        panel = panel.child(
+            el().key("waveform-crossover-playhead")
+                .absolute_frac(geometry.x_frac(live.position), 0.0)
+                .w(1.5)
+                .h_full()
+                .fill(Color::srgb(0xffffff))
+                .a11y_hidden(),
+        );
+    }
+
+    panel = panel
+        .child(crossover_lane_header(
+            k,
+            "waveform-outgoing",
+            "Outgoing",
             true,
+            preview.outgoing_id,
+            preview.outgoing,
+            crossover_lane_summary(transition, fade, true),
         ))
-        .child(waveform_strip(
-            &k,
-            state,
-            "waveform-next",
-            "Next",
-            snapshot.next_track_id,
+        .child(crossover_lane_header(
+            k,
+            "waveform-incoming",
+            "Incoming",
             false,
-        ))
+            preview.incoming_id,
+            preview.incoming,
+            crossover_lane_summary(transition, fade, false),
+        ));
+
+    let chip_text = crossover_chip_text(preview, geometry, fade);
+    panel.child(
+        row()
+            .absolute(0.0, CROSSOVER_CHIP_TOP)
+            .w_full()
+            .justify_center()
+            .child(crossover_chip(k, chip_text, fade)),
+    )
+}
+
+fn crossover_lane_header(
+    k: Kit,
+    key_prefix: &str,
+    tag: &str,
+    outgoing: bool,
+    track_id: usize,
+    features: &TrackFeatures,
+    summary: String,
+) -> El {
+    let badge_el = if outgoing {
+        badge(tag, k.accent, k.current_badge_fg, k.accent)
+    } else {
+        badge(tag, k.panel_deep, k.muted, k.border)
+    };
+    let top = if outgoing { 0.0 } else { 73.0 };
+    row()
+        .key(format!("{key_prefix}-header"))
+        .pin(Some(8.0), Some(top), Some(8.0), None)
+        .h(15.0)
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            row().items_center().gap(6.0).child(badge_el).child(
+                text(track_label(track_id, features))
+                    .key(format!("{key_prefix}-title"))
+                    .font(TextStyle::new(10.5, 500.0))
+                    .color(k.text_soft)
+                    .truncate(),
+            ),
+        )
+        .child(
+            text(summary)
+                .key(format!("{key_prefix}-summary"))
+                .font(k.tiny())
+                .color(k.muted),
+        )
+}
+
+fn crossover_lane_summary(transition: &TransitionStatus, fade: bool, outgoing: bool) -> String {
+    let (first_label, second_label, first, second) = if outgoing {
+        let labels = if fade {
+            ("Fade out", "Fade end")
+        } else {
+            ("Mix out", "Mix end")
+        };
+        (
+            labels.0,
+            labels.1,
+            transition.mix_point,
+            transition.mix_end,
+        )
+    } else {
+        let labels = if fade {
+            ("Fade in", "Overlap ends")
+        } else {
+            ("Mix in", "Overlap ends")
+        };
+        (
+            labels.0,
+            labels.1,
+            transition.in_point,
+            transition.in_end,
+        )
+    };
+    format!(
+        "{first_label} {} · {second_label} {}",
+        format_time(first),
+        format_time(second)
+    )
+}
+
+fn crossover_chip_text(
+    preview: &CrossoverPreview<'_>,
+    geometry: CrossoverGeometry,
+    fade: bool,
+) -> String {
+    let overlap = (preview.transition.mix_end - preview.transition.mix_point).max(0.0);
+    if fade {
+        format!("Default fade · {}", format_time(overlap))
+    } else {
+        let bars = geometry.overlap_bars(
+            preview.outgoing.bpm,
+            preview.outgoing.beat_grid.beats_per_bar,
+        );
+        format!("Overlap · {bars} bars · {}", format_time(overlap))
+    }
+}
+
+fn crossover_chip(k: Kit, label: String, fade: bool) -> El {
+    let color = if fade { k.amber } else { k.accent_strong };
+    let border = if fade {
+        k.amber.alpha(0.42)
+    } else {
+        k.accent.alpha(0.38)
+    };
+    row()
+        .key("waveform-overlap-chip")
+        .role("status")
+        .label(label.clone())
+        .h(18.0)
+        .px(9.0)
+        .items_center()
+        .radius(9.0)
+        .fill(if fade {
+            Color::srgb(0x17130d)
+        } else {
+            Color::srgb(0x101014)
+        })
+        .border(1.0, border)
+        .child(
+            text(label)
+                .font(TextStyle::new(9.0, 700.0).tracking(0.45))
+                .color(color),
+        )
 }
 
 fn waveform_strip(
@@ -642,7 +994,14 @@ fn deck_card(
             }
             _ => format_time(features.duration),
         },
-        Some(features) => format_time(features.duration),
+        Some(features) => match snapshot
+            .transition
+            .as_ref()
+            .filter(|transition| transition.in_point.is_finite())
+        {
+            Some(transition) => format_remaining(features.duration - transition.in_point),
+            None => format_time(features.duration),
+        },
         None => "—".to_string(),
     };
     let head = row()
@@ -3591,19 +3950,28 @@ mod tests {
         assert!(!has_key(&rt, "error-screen"));
     }
 
+    fn deck_time(rt: &rune::Runtime<State>, key: &str) -> String {
+        rt.elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(key))
+            .and_then(|element| element.text)
+            .unwrap_or_else(|| panic!("{key} missing"))
+    }
+
     #[test]
     fn playing_deck_cards_show_live_remaining_and_next_duration() {
         let rt = render(scene_state("playing"));
-        let elements = rt.elements();
-        let time_for = |key: &str| {
-            elements
-                .iter()
-                .find(|element| element.key.as_deref() == Some(key))
-                .and_then(|element| element.text.clone())
-                .unwrap_or_else(|| panic!("{key} missing"))
-        };
-        assert_eq!(time_for("deck-current-time"), "-0:28");
-        assert_eq!(time_for("deck-next-time"), "3:00");
+        assert_eq!(deck_time(&rt, "deck-current-time"), "-0:28");
+        assert_eq!(
+            deck_time(&rt, "deck-next-time"),
+            "-3:00",
+            "an armed transition maps the next deck remaining time from Mix in"
+        );
+        let phrase = render(scene_state("phrase"));
+        assert_eq!(deck_time(&phrase, "deck-current-time"), "-0:28");
+        assert_eq!(deck_time(&phrase, "deck-next-time"), "-2:52");
+        let overview = render(scene_state("overview"));
+        assert_eq!(deck_time(&overview, "deck-next-time"), "3:00");
     }
 
     #[test]
@@ -3631,9 +3999,12 @@ mod tests {
     #[test]
     fn cached_waveforms_replace_the_pending_placeholder() {
         let rt = render(scene_state("playing"));
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(!has_key(&rt, "waveform-current"));
+        assert!(!has_key(&rt, "waveform-next"));
         for key in [
-            "waveform-current-pending",
-            "waveform-next-pending",
+            "waveform-outgoing-pending",
+            "waveform-incoming-pending",
             "deck-current-pending",
             "deck-next-pending",
         ] {
@@ -3643,8 +4014,7 @@ mod tests {
             );
         }
         for key in [
-            "waveform-current-waveform",
-            "waveform-next-waveform",
+            "waveform-crossover-waveform",
             "deck-current-waveform",
             "deck-next-waveform",
         ] {
@@ -3709,36 +4079,119 @@ mod tests {
     }
 
     #[test]
-    fn phrase_plan_scene_markers_map_outgoing_and_incoming_windows() {
+    fn phrase_plan_scene_renders_aligned_crossover_preview_and_markers() {
         let rt = render(scene_state("phrase"));
         let kit = Kit::dark();
-        for prefix in ["waveform-current", "deck-current"] {
-            for (suffix, seconds, color) in [
-                ("mix-point", 20.0, kit.accent_strong),
-                ("mix-end", 28.0, kit.teal),
-            ] {
-                let key = format!("{prefix}-{suffix}");
-                let element = element_by_key(&rt, &key);
-                assert_eq!(element.fill, color, "{key} colour");
-                let frac = relative_x(&rt, &format!("{prefix}-wave"), &key);
-                let expected = (seconds / 40.0) as f32;
-                assert!(
-                    (frac - expected).abs() < 0.03,
-                    "{key} at {frac}, expected {expected}"
-                );
-            }
-            assert!(!has_key(&rt, &format!("{prefix}-mix-window")));
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(!has_key(&rt, "waveform-current"));
+        assert!(!has_key(&rt, "waveform-next"));
+        for key in [
+            "waveform-crossover-waveform",
+            "waveform-outgoing-header",
+            "waveform-incoming-header",
+            "waveform-outgoing-title",
+            "waveform-incoming-title",
+            "waveform-outgoing-summary",
+            "waveform-incoming-summary",
+            "waveform-overlap-chip",
+            "waveform-overlap-column",
+            "waveform-crossover-playhead",
+        ] {
+            assert!(has_key(&rt, key), "missing {key}");
         }
-        for prefix in ["waveform-next", "deck-next"] {
-            for (suffix, seconds, color) in [
-                ("mix-in", 8.0, kit.accent_strong),
-                ("overlap-end", 16.0, kit.teal),
-            ] {
+        let texts = all_text(&rt);
+        for expected in [
+            "Outgoing",
+            "Incoming",
+            "Track 1000000 — artist-a",
+            "Track 1000001",
+            "Mix out 0:20 · Mix end 0:28",
+            "Mix in 0:08 · Overlap ends 0:16",
+            "Overlap · 4 bars · 0:08",
+        ] {
+            assert!(texts.contains(expected), "missing {expected:?}: {texts}");
+        }
+        assert_eq!(
+            element_by_key(&rt, "waveform-outgoing-summary").text.as_deref(),
+            Some("Mix out 0:20 · Mix end 0:28")
+        );
+        assert_eq!(
+            element_by_key(&rt, "waveform-incoming-summary").text.as_deref(),
+            Some("Mix in 0:08 · Overlap ends 0:16")
+        );
+        let panel_rect = element_by_key(&rt, "waveform-crossover").rect;
+        let outgoing_rect = element_by_key(&rt, "waveform-outgoing-header").rect;
+        let incoming_rect = element_by_key(&rt, "waveform-incoming-header").rect;
+        assert!(
+            outgoing_rect[1] >= panel_rect[1] - 0.5
+                && outgoing_rect[1] < incoming_rect[1]
+                && incoming_rect[1] + incoming_rect[3] <= panel_rect[1] + panel_rect[3] + 0.5,
+            "outgoing must sit above incoming: {outgoing_rect:?} / {incoming_rect:?} in {panel_rect:?}"
+        );
+        let chip_rect = element_by_key(&rt, "waveform-overlap-chip").rect;
+        let chip_center = chip_rect[0] + chip_rect[2] * 0.5;
+        let panel_center = panel_rect[0] + panel_rect[2] * 0.5;
+        assert!(
+            (chip_center - panel_center).abs() < 2.0,
+            "overlap chip should be centred: {chip_center} vs {panel_center}"
+        );
+        let shade_start = relative_x(&rt, "waveform-crossover", "waveform-overlap-column");
+        let shade_width = relative_width(&rt, "waveform-crossover", "waveform-overlap-column");
+        assert!((shade_start - 0.4).abs() < 0.03, "shade start {shade_start}");
+        assert!((shade_width - 0.2).abs() < 0.02, "shade width {shade_width}");
+
+        let out_point = relative_x(&rt, "waveform-crossover", "waveform-outgoing-mix-point");
+        let in_point = relative_x(&rt, "waveform-crossover", "waveform-incoming-mix-in");
+        let out_end = relative_x(&rt, "waveform-crossover", "waveform-outgoing-mix-end");
+        let in_end = relative_x(&rt, "waveform-crossover", "waveform-incoming-overlap-end");
+        assert!((out_point - 0.4).abs() < 0.03, "outgoing mix point {out_point}");
+        assert!((out_end - 0.6).abs() < 0.03, "outgoing mix end {out_end}");
+        assert!(
+            (out_point - in_point).abs() < 0.005,
+            "outgoing Mix point {out_point} should align with incoming Mix in {in_point}"
+        );
+        assert!(
+            (out_end - in_end).abs() < 0.005,
+            "outgoing Mix end {out_end} should align with incoming overlap end {in_end}"
+        );
+        for (key, color) in [
+            ("waveform-outgoing-mix-point", kit.accent_strong),
+            ("waveform-outgoing-mix-end", kit.teal),
+            ("waveform-incoming-mix-in", kit.accent_strong),
+            ("waveform-incoming-overlap-end", kit.teal),
+        ] {
+            assert_eq!(element_by_key(&rt, key).fill, color, "{key} colour");
+        }
+        let playhead = relative_x(&rt, "waveform-crossover", "waveform-crossover-playhead");
+        let expected_playhead = ((12.5 - 4.0) / 40.0) as f32;
+        assert!(
+            (playhead - expected_playhead).abs() < 0.03,
+            "crossover playhead {playhead}, expected {expected_playhead}"
+        );
+
+        for (prefix, markers) in [
+            (
+                "deck-current",
+                [
+                    ("mix-point", 20.0, kit.accent_strong),
+                    ("mix-end", 28.0, kit.teal),
+                ],
+            ),
+            (
+                "deck-next",
+                [
+                    ("mix-in", 8.0, kit.accent_strong),
+                    ("overlap-end", 16.0, kit.teal),
+                ],
+            ),
+        ] {
+            let duration = if prefix == "deck-current" { 40.0 } else { 180.0 };
+            for (suffix, seconds, color) in markers {
                 let key = format!("{prefix}-{suffix}");
                 let element = element_by_key(&rt, &key);
                 assert_eq!(element.fill, color, "{key} colour");
                 let frac = relative_x(&rt, &format!("{prefix}-wave"), &key);
-                let expected = (seconds / 180.0) as f32;
+                let expected = (seconds / duration) as f32;
                 assert!(
                     (frac - expected).abs() < 0.03,
                     "{key} at {frac}, expected {expected}"
@@ -3749,40 +4202,71 @@ mod tests {
     }
 
     #[test]
-    fn default_fade_scene_shades_windows_and_marks_them_amber() {
+    fn default_fade_scene_shades_crossover_and_deck_windows_amber() {
         let rt = render(scene_state("fade"));
         let kit = Kit::dark();
-        for prefix in ["waveform-current", "deck-current"] {
-            for suffix in ["mix-point", "mix-end"] {
-                let key = format!("{prefix}-{suffix}");
-                assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
-            }
-            let window_key = format!("{prefix}-mix-window");
-            let window = element_by_key(&rt, &window_key);
-            assert!((window.fill.a - 0.13).abs() < 0.001, "{window_key} alpha");
-            assert!((window.fill.r - kit.amber.r).abs() < 0.001, "{window_key} hue");
-            let start = relative_x(&rt, &format!("{prefix}-wave"), &window_key);
-            let width = relative_width(&rt, &format!("{prefix}-wave"), &window_key);
-            assert!((start - 0.75).abs() < 0.03, "{window_key} start {start}");
-            assert!((width - 0.05).abs() < 0.01, "{window_key} width {width}");
+        assert!(has_key(&rt, "waveform-crossover"));
+        let texts = all_text(&rt);
+        for expected in [
+            "Fade out 0:30 · Fade end 0:32",
+            "Fade in 0:00 · Overlap ends 0:02",
+            "Default fade · 0:02",
+        ] {
+            assert!(texts.contains(expected), "missing {expected:?}: {texts}");
         }
-        for prefix in ["waveform-next", "deck-next"] {
-            for suffix in ["mix-in", "overlap-end"] {
-                let key = format!("{prefix}-{suffix}");
-                assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
-            }
-            let window_key = format!("{prefix}-mix-window");
-            let window = element_by_key(&rt, &window_key);
-            assert!((window.fill.a - 0.13).abs() < 0.001, "{window_key} alpha");
-            let start = relative_x(&rt, &format!("{prefix}-wave"), &window_key);
-            let width = relative_width(&rt, &format!("{prefix}-wave"), &window_key);
-            assert!(start.abs() < 0.01, "{window_key} start {start}");
-            let expected_width = (2.0 / 180.0) as f32;
-            assert!(
-                (width - expected_width).abs() < 0.02,
-                "{window_key} width {width}, expected {expected_width}"
-            );
+        let shade_start = relative_x(&rt, "waveform-crossover", "waveform-overlap-column");
+        let shade_width = relative_width(&rt, "waveform-crossover", "waveform-overlap-column");
+        let expected_start = (16.0 / 34.0) as f32;
+        let expected_width = (2.0 / 34.0) as f32;
+        assert!(
+            (shade_start - expected_start).abs() < 0.03,
+            "fade shade start {shade_start}"
+        );
+        assert!(
+            (shade_width - expected_width).abs() < 0.02,
+            "fade shade width {shade_width}"
+        );
+        for key in [
+            "waveform-outgoing-mix-point",
+            "waveform-outgoing-mix-end",
+            "waveform-incoming-mix-in",
+            "waveform-incoming-overlap-end",
+        ] {
+            assert_eq!(element_by_key(&rt, key).fill, kit.amber, "{key}");
         }
+        assert!(
+            !has_key(&rt, "waveform-crossover-playhead"),
+            "playhead should hide outside the zoomed window"
+        );
+
+        for suffix in ["mix-point", "mix-end"] {
+            let key = format!("deck-current-{suffix}");
+            assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
+        }
+        let window_key = "deck-current-mix-window";
+        let window = element_by_key(&rt, window_key);
+        assert!((window.fill.a - 0.13).abs() < 0.001, "{window_key} alpha");
+        assert!((window.fill.r - kit.amber.r).abs() < 0.001, "{window_key} hue");
+        let start = relative_x(&rt, "deck-current-wave", window_key);
+        let width = relative_width(&rt, "deck-current-wave", window_key);
+        assert!((start - 0.75).abs() < 0.03, "{window_key} start {start}");
+        assert!((width - 0.05).abs() < 0.01, "{window_key} width {width}");
+
+        for suffix in ["mix-in", "overlap-end"] {
+            let key = format!("deck-next-{suffix}");
+            assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
+        }
+        let next_window_key = "deck-next-mix-window";
+        let next_window = element_by_key(&rt, next_window_key);
+        assert!((next_window.fill.a - 0.13).abs() < 0.001, "{next_window_key} alpha");
+        let next_start = relative_x(&rt, "deck-next-wave", next_window_key);
+        let next_width = relative_width(&rt, "deck-next-wave", next_window_key);
+        assert!(next_start.abs() < 0.01, "{next_window_key} start {next_start}");
+        let expected_next_width = (2.0 / 180.0) as f32;
+        assert!(
+            (next_width - expected_next_width).abs() < 0.02,
+            "{next_window_key} width {next_width}, expected {expected_next_width}"
+        );
     }
 
     #[test]
@@ -3825,8 +4309,76 @@ mod tests {
     }
 
     #[test]
+    fn live_playhead_updates_do_not_rebuild_crossover_geometry() {
+        let mut rt = render(scene_state("phrase"));
+        let keys = [
+            "waveform-crossover-waveform",
+            "deck-current-waveform",
+            "deck-next-waveform",
+        ];
+        let before: Vec<_> = keys
+            .iter()
+            .map(|key| element_by_key(&rt, key).memo.clone())
+            .collect();
+        assert!(
+            before.iter().all(Option::is_some),
+            "crossover shapes should be memoized: {before:?}"
+        );
+        let first_x = element_by_key(&rt, "waveform-crossover-playhead").rect[0];
+        rt.update(|state, tx| {
+            let mut live = state.live.clone().expect("live event");
+            live.position = 30.0;
+            state.live = Some(live);
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        let moved_x = element_by_key(&rt, "waveform-crossover-playhead").rect[0];
+        assert!(
+            moved_x > first_x + 10.0,
+            "crossover playhead should move right: {first_x} -> {moved_x}"
+        );
+        for (key, expected) in keys.iter().zip(before) {
+            assert_eq!(
+                element_by_key(&rt, key).memo,
+                expected,
+                "{key} geometry should stay memoized across live playhead updates"
+            );
+        }
+    }
+
+    #[test]
+    fn armed_preview_without_summaries_keeps_chip_markers_and_placeholders() {
+        let rt = render(scene_state("phrase-pending"));
+        assert!(has_key(&rt, "waveform-crossover"));
+        assert!(!has_key(&rt, "waveform-crossover-waveform"));
+        for key in [
+            "waveform-outgoing-pending",
+            "waveform-incoming-pending",
+            "waveform-outgoing-mix-point",
+            "waveform-incoming-mix-in",
+            "waveform-overlap-column",
+            "waveform-overlap-chip",
+        ] {
+            assert!(has_key(&rt, key), "missing {key}");
+        }
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("Overlap · 4 bars · 0:08"),
+            "texts: {texts}"
+        );
+        assert_eq!(
+            texts
+                .lines()
+                .filter(|line| *line == "Waveform pending")
+                .count(),
+            4,
+            "both crossover lanes and deck cards should show pending placeholders"
+        );
+    }
+
+    #[test]
     fn waveform_scenes_fit_both_target_window_sizes() {
-        for scene in ["overview", "phrase", "fade"] {
+        for scene in ["overview", "phrase", "phrase-pending", "fade"] {
             for size in [(1280.0f32, 800.0f32), (1100.0, 720.0)] {
                 let mut rt = rune::Runtime::new(
                     scene_state(scene),
@@ -3835,13 +4387,18 @@ mod tests {
                     Env::new(true, 1.0),
                 );
                 rt.frame(0.0);
-                for key in [
+                let mut keys = vec![
                     "waveform-area",
                     "deck-current",
                     "deck-next",
                     "transport-row",
                     "bottom-columns",
-                ] {
+                ];
+                if scene != "overview" {
+                    keys.push("waveform-crossover");
+                    keys.push("waveform-overlap-chip");
+                }
+                for key in keys {
                     let (rect, _) = rt
                         .presented(key)
                         .unwrap_or_else(|| panic!("{scene} {size:?}: missing {key}"));
@@ -3881,13 +4438,14 @@ mod tests {
         state.waveforms.clear();
         let rt = render(state);
         for key in [
-            "waveform-current-pending",
-            "waveform-next-pending",
+            "waveform-outgoing-pending",
+            "waveform-incoming-pending",
             "deck-current-pending",
             "deck-next-pending",
         ] {
             assert!(has_key(&rt, key), "missing pending waveform {key}");
         }
+        assert!(!has_key(&rt, "waveform-crossover-waveform"));
         assert!(!has_key(&rt, "deck-current-waveform"));
         assert!(!has_key(&rt, "deck-next-waveform"));
         let pending = all_text(&rt)
@@ -4702,7 +5260,7 @@ mod tests {
         assert_eq!(text_for("deck-next-title"), "Track 1000001");
         assert_eq!(text_for("deck-next-bpm"), "126");
         assert_eq!(text_for("deck-next-key"), "9A");
-        assert_eq!(text_for("deck-next-time"), "3:00");
+        assert_eq!(text_for("deck-next-time"), "-3:00");
     }
 
     #[test]

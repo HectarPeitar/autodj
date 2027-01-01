@@ -99,6 +99,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("playing", scene_playing),
     ("overview", scene_overview),
     ("phrase", scene_phrase),
+    ("phrase-pending", scene_phrase_pending),
     ("fade", scene_fade),
     ("fallback", scene_fallback),
     ("error", scene_error),
@@ -240,6 +241,11 @@ fn scene_phrase(state: &mut State) {
             warning: None,
         }),
     );
+}
+
+fn scene_phrase_pending(state: &mut State) {
+    scene_phrase(state);
+    state.waveforms.clear();
 }
 
 fn scene_fade(state: &mut State) {
