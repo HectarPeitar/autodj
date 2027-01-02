@@ -1601,10 +1601,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
     );
     rail_children.push(el().grow(1.0).min_h(0.0));
 
-    let diagnostics: Vec<DiagnosticEntry> = collect_diagnostics(snapshot, state)
-        .into_iter()
-        .filter(|entry| state.notice_visible(&entry.key))
-        .collect();
+    let diagnostics = collect_diagnostics(snapshot, state);
     let warning_count = diagnostics
         .iter()
         .filter(|entry| entry.severity == Severity::Warning)
@@ -5087,6 +5084,27 @@ mod tests {
         );
         assert!(has_key(&rt, "log-folder"));
         assert!(texts.contains("logs/session-1"));
+    }
+
+    #[test]
+    fn diagnostics_count_persists_after_messages_expire() {
+        let mut state = scene_state("playing");
+        state.fixture = false;
+        let snapshot = state.snapshot.clone();
+        state.apply_event(BrainEvent::Snapshot(snapshot));
+        let mut rt = render(state);
+        let texts = all_text(&rt);
+        assert!(texts.contains("1 warning · 1 error"), "texts: {texts}");
+        assert!(texts.contains("path does not exist"), "texts: {texts}");
+
+        rt.update(|state, tx| {
+            state.expire_notices_for_test();
+            tx.instant();
+        });
+        rt.frame(0.0);
+        let texts = all_text(&rt);
+        assert!(texts.contains("1 warning · 1 error"), "texts: {texts}");
+        assert!(!texts.contains("path does not exist"), "texts: {texts}");
     }
 
     #[test]

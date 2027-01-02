@@ -314,7 +314,7 @@ Manual Default fade adjustment is deferred to Phase 5.5.
 
 ### Phase 4.1: Real-app verification checklist
 
-Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); the Keylock/Tempo reset checks for #33 are complete (windowed WSLg audible pass). Audible output and Windows-device checks remain for the party build.
+Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); the Keylock/Tempo reset checks for #33 are complete (windowed WSLg audible pass). The Queue-end/Settings checks for #34 are complete (windowed WSLg audible pass). Audible output and Windows-device checks remain for the party build.
 
 #### Waveforms, visuals and transitions (#32, #33, #37, #38)
 
@@ -325,8 +325,8 @@ Run these checks in the windowed Rune UI with the sibling Brain and Engine binar
 
 #### Queue end, settings and smoke flow (#34, #35, #36)
 
-- [ ] Settings gear opens the dialog with Queue-end behaviour (Repeat/Stop), log folder access, audio/engine status and versions; the Library rail shows session warnings/errors count and log folder; the Queue-end setting persists across relaunch.
-- [ ] With Stop, the Session ends when the Queue drains; with Repeat (default), it starts a fresh Pass over tracks already played in this Session with Pins cleared, reordered automatically, never pulling unplayed Crate tracks; planned set length lands the final track near the target and lets it finish without a hard cut, regardless of Queue-end behaviour.
+- [x] Settings gear opens the dialog with Queue-end behaviour (Repeat/Stop), log folder access, audio/engine status and versions; the Library rail shows session warnings/errors count and log folder; the Queue-end setting persists across relaunch.
+- [x] With Stop, the Session ends when the Queue drains; with Repeat (default), it starts a fresh Pass over tracks already played in this Session with Pins cleared, reordered automatically, never pulling unplayed Crate tracks; planned set length lands the final track near the target and lets it finish without a hard cut, regardless of Queue-end behaviour.
 - [ ] Three-process smoke flow succeeds without setup: import into Library → create/edit Crates (Queue unchanged) → build Queue → order → start → manually adjust and Reset a phrase-plan crossover → Pause/Resume → Next → Stop → test Repeat and Stop endings.
 - [ ] Build and launch the three Windows binaries side by side, repeat the smoke flow on the Windows default audio device, confirm `logs/<session-id>/brain.jsonl` and `engine.jsonl` contain the decisions/events, no orphan processes remain after close or link loss, and headless renders cover idle, analysing, unordered, ordered, ordering dialog, playing with Preload lock, custom crossover override and link-loss error.
 - [ ] Drag/reorder and full-width waveform interactions feel responsive at both 1280×800 and 1100×720; record any Rune API gaps or workarounds before the party build.

@@ -420,6 +420,17 @@ impl State {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn expire_notices_for_test(&mut self) {
+        let now = self
+            .notices
+            .iter()
+            .map(|notice| notice.expires_at)
+            .max()
+            .unwrap_or_else(Instant::now);
+        self.expire_notices_at(now);
+    }
+
     fn expire_notices_at(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for notice in &mut self.notices {
