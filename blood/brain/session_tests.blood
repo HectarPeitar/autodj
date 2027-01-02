@@ -60,9 +60,9 @@ test "Session snapshot carries normalized artist identity and unknown stays unkn
 test "Session adopts master gain and levels and emits a live telemetry event" {
     let session = Session.new()
     let initial = Session.snapshot(session)
-    assert initial.master_gain == 0.5
-    session.apply_master_gain(0.8)
-    assert Session.snapshot(session).master_gain == 0.8
+    assert initial.master_gain == 0.8
+    session.apply_master_gain(0.6)
+    assert Session.snapshot(session).master_gain == 0.6
     session.apply_master_levels(protocol.MasterLevelsEvent { left: 0.62, right: 0.48 })
     session.playback_position = 12.5
     let live = Session.live_event(session, 0.0)

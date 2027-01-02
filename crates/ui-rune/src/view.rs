@@ -2,8 +2,8 @@
 
 use autodj_protocol::{
     AnalysisStatus, ArmMode, BeatGridFeatures, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
-    MixPlanFallbackReason, PreloadLock, PROTOCOL_VERSION, QueueEndBehavior, SessionLiveEvent,
-    SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
+    PROTOCOL_VERSION, QueueEndBehavior, SessionLiveEvent, SessionSnapshot, TrackFeatures,
+    TransitionState, TransitionStatus, TransportState,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use rune::{
     Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
-    PayloadHoverPhase, Phase, Pixels, PointerEvent, ScrollPos, ScrollSpec, SurfaceFit, TextCase,
-    TextStyle, Tx, canvas_with, col, el, memo, row, text, text_input,
+    PayloadHoverPhase, Phase, Pixels, PointerEvent, ScrollPos, ScrollSpec, Spring, SurfaceFit,
+    TextCase, TextStyle, Tx, canvas_with, col, el, memo, row, text, text_input,
 };
 
 use crate::model::{
@@ -25,6 +25,9 @@ use crate::waveform::{
     CrossoverGeometry, WaveformPhrase, WaveformStyle, WaveformSummary, crossover_shape,
     crossover_version, phrases_from_features, waveform_shape,
 };
+
+const VU_METER_WIDTH: f32 = 56.0;
+const VU_BAR_HEIGHT: f32 = 4.0;
 
 const RAIL_WIDTH: f32 = 196.0;
 const QUEUE_WIDTH: f32 = 380.0;
@@ -53,6 +56,9 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
         .child(deck_cards(&k, state))
         .child(transport_row(&k, state))
         .child(bottom_columns(&k, state));
+    if let Some(diagnostics) = diagnostics_list(k, state) {
+        root = root.child(diagnostics);
+    }
     if state.crate_menu_open && !state.selected_tracks.is_empty() {
         root = root.child(crate_menu_overlay(&k, state));
     }
@@ -107,29 +113,6 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .border(2.0, k.muted)
                 .center()
                 .child(el().size(4.0, 4.0).radius(2.0).fill(k.muted)),
-        );
-
-    let status_dot = match state.connection {
-        ConnectionState::Connecting => k.amber,
-        ConnectionState::Connected => k.green,
-        ConnectionState::Failed { .. } => k.red,
-    };
-    let status = row()
-        .key("connection-status")
-        .role("status")
-        .label(format!("Connection: {}", state.connection.status_label()))
-        .h(24.0)
-        .px(8.0)
-        .gap(6.0)
-        .items_center()
-        .radius(12.0)
-        .fill(k.panel_deep)
-        .border(1.0, k.border_soft)
-        .child(el().size(6.0, 6.0).radius(3.0).fill(status_dot))
-        .child(
-            text(state.connection.status_label())
-                .font(k.tiny())
-                .color(k.muted),
         );
 
     let gain = state.snapshot.master_gain.clamp(0.0, 1.0);
@@ -218,7 +201,6 @@ fn top_bar(k: &Kit, state: &State) -> El {
                 .justify_end()
                 .items_center()
                 .gap(10.0)
-                .child(status)
                 .child(master),
         )
 }
@@ -234,35 +216,51 @@ fn vu_meter(k: Kit, live: Option<&SessionLiveEvent>) -> El {
     let left = live.map_or(0.0, |live| level(live.master_left));
     let right = live.map_or(0.0, |live| level(live.master_right));
     let channel = |name: &'static str, key_prefix: &'static str, level: f64| {
-        let lit = (level * 8.0).round() as usize;
-        let mut segments = row().gap(1.5).items_center();
-        for index in 0..8 {
-            let color = if index >= lit {
-                k.border
-            } else if index < 5 {
-                k.green
-            } else if index < 7 {
-                k.amber
-            } else {
-                k.red
-            };
-            segments = segments.child(
-                el().key(format!("{key_prefix}-{index}"))
-                    .size(4.0, 5.0)
-                    .radius(1.0)
-                    .fill(color),
+        let fill = el()
+            .key(format!("{key_prefix}-fill"))
+            .h(VU_BAR_HEIGHT)
+            .clip_x()
+            .animated_width(level as f32 * VU_METER_WIDTH, Spring::new(0.18, 0.0))
+            .child(
+                el().w(VU_METER_WIDTH)
+                    .h(VU_BAR_HEIGHT)
+                    .fill(k.green)
+                    .linear_gradient(
+                        std::f32::consts::FRAC_PI_2,
+                        [
+                            (0.0, k.green),
+                            (0.64, k.green),
+                            (0.70, k.amber),
+                            (0.86, k.amber),
+                            (0.92, k.red),
+                            (1.0, k.red),
+                        ],
+                    ),
             );
-        }
+        let bar = el()
+            .key(format!("{key_prefix}-bar"))
+            .w(VU_METER_WIDTH)
+            .h(VU_BAR_HEIGHT)
+            .radius(VU_BAR_HEIGHT * 0.5)
+            .fill(k.track)
+            .clip_rounded(VU_BAR_HEIGHT * 0.5)
+            .child(fill);
         row()
-            .gap(4.0)
+            .gap(5.0)
             .items_center()
-            .child(text(name).font(TextStyle::new(8.0, 600.0)).color(k.dim))
-            .child(segments)
+            .child(
+                text(name)
+                    .w(6.0)
+                    .font(TextStyle::new(8.0, 600.0))
+                    .color(k.dim),
+            )
+            .child(bar)
     };
     col()
         .key("master-vu")
         .label("Master stereo level")
-        .gap(3.0)
+        .gap(4.0)
+        .items_end()
         .child(channel("L", "master-vu-left", left))
         .child(channel("R", "master-vu-right", right))
 }
@@ -1275,13 +1273,10 @@ fn deck_card(
 
     let meta_left = match track {
         Some(features) => track_facts(k, key, features),
-        None => text(if is_current {
-            "Stopped"
-        } else {
-            "Waiting for queue"
-        })
-        .font(k.tiny())
-        .color(k.dim),
+        None if is_current => el(),
+        None => text("Waiting for queue")
+            .font(k.tiny())
+            .color(k.dim),
     };
     let meta = row()
         .w_full()
@@ -1302,7 +1297,7 @@ fn deck_card(
                 k,
                 key,
                 34.0,
-                WaveformStyle::Phrase,
+                WaveformStyle::ThreeBandHalf,
                 summary,
                 features,
                 is_current,
@@ -1434,9 +1429,8 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .key("transport-right")
         .justify_end()
         .items_center()
-        .gap(7.0);
-    let right = if snapshot.planned_length_seconds.is_some() {
-        right.child(
+        .gap(7.0)
+        .child(
             row()
                 .key("transport-runout")
                 .items_center()
@@ -1453,10 +1447,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
                     .font(k.numeric())
                     .color(k.text),
                 ),
-        )
-    } else {
-        right
-    };
+        );
 
     let main = el()
         .w_full()
@@ -1472,88 +1463,15 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .child(center)
         .child(right);
 
-    let playback = row()
-        .items_center()
-        .gap(6.0)
-        .child(section(k, "Playback"))
-        .child(
-            text(transport_label(snapshot.playback_state))
-                .key("playback-state")
-                .font(TextStyle::new(10.5, 600.0))
-                .color(if is_playing { k.accent } else { k.text_soft }),
-        )
-        .child(text("·").color(k.dim))
-        .child(
-            text(transition_summary(snapshot.transition.as_ref()))
-                .key("transition-status")
-                .font(k.small())
-                .color(
-                    if snapshot
-                        .transition
-                        .as_ref()
-                        .and_then(|t| t.warning.as_ref())
-                        .is_some()
-                    {
-                        k.amber
-                    } else {
-                        k.muted
-                    },
-                ),
-        );
-
-    let lock_text = preload_lock_summary(&snapshot.preload_lock);
-    let lock_active = snapshot.preload_lock.active;
-    let lock_chip = row()
-        .key("preload-lock")
-        .label(lock_text.clone())
-        .gap(5.0)
-        .items_center()
-        .h(22.0)
-        .px(8.0)
-        .radius(11.0)
-        .fill(if lock_active {
-            k.accent_soft
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            1.0,
-            if lock_active {
-                k.accent_line
-            } else {
-                k.border_soft
-            },
-        )
-        .child(
-            el().size(5.0, 5.0)
-                .radius(2.5)
-                .fill(if lock_active { k.accent } else { k.dim }),
-        )
-        .child(
-            text(lock_text)
-                .font(k.tiny())
-                .color(if lock_active { k.accent } else { k.dim }),
-        );
-
-    let status = row()
-        .w_full()
-        .justify_between()
-        .items_center()
-        .gap(12.0)
-        .pt(5.0)
-        .pb(6.0)
-        .child(playback)
-        .child(lock_chip);
-
-    let transport = col()
+    col()
         .key("transport-row")
         .role("region")
         .label("Transport")
         .w_full()
         .px(14.0)
         .pt(2.0)
-        .child(main);
-    transport.child(status)
+        .pb(6.0)
+        .child(main)
 }
 
 fn bottom_columns(k: &Kit, state: &State) -> El {
@@ -2102,7 +2020,6 @@ fn song_list(k: &Kit, state: &State) -> El {
         ));
     }
 
-    let diagnostics = diagnostics_list(k, state);
     let selection = selection_bar(&k, state);
     let col_head = row()
         .w_full()
@@ -2157,7 +2074,6 @@ fn song_list(k: &Kit, state: &State) -> El {
         .role("region")
         .label("Song list")
         .child(header)
-        .children(diagnostics)
         .children(selection)
         .child(col_head)
         .child(scroll_thumb(rows, k, "song-rows", "song-rows-scroll-thumb"))
@@ -2548,10 +2464,11 @@ fn settings_dialog_overlay(k: &Kit, state: &State) -> El {
         }
     };
     let engine_status = match state.connection {
-        ConnectionState::Connecting => "Connecting…".to_string(),
-        ConnectionState::Failed { .. } => "Stopped".to_string(),
+        ConnectionState::Connecting => state.connection.status_label().to_string(),
+        ConnectionState::Failed { .. } => state.connection.status_label().to_string(),
         ConnectionState::Connected => format!(
-            "Library open · {} tracks · {} crates",
+            "{} · Library open · {} tracks · {} crates",
+            state.connection.status_label(),
             state.library.tracks.len(),
             state.library.crates.len()
         ),
@@ -2691,10 +2608,10 @@ fn diagnostics_list(k: Kit, state: &State) -> Option<El> {
         return None;
     }
     let mut list = col()
-        .key("song-list-diagnostics")
+        .key("diagnostics-list")
         .w_full()
-        .px(10.0)
-        .pt(6.0)
+        .px(14.0)
+        .pb(10.0)
         .gap(4.0);
     for (index, entry) in diagnostics.into_iter().enumerate() {
         let is_error = entry.severity == Severity::Error;
@@ -3059,6 +2976,23 @@ fn queue_panel(k: &Kit, state: &State) -> El {
             k.amber.alpha(0.28),
         )
     };
+    let queue_total_duration: f64 = snapshot
+        .queue
+        .iter()
+        .filter_map(|track_id| {
+            find_track(snapshot, *track_id)
+                .map(|features| features.duration)
+                .or_else(|| {
+                    state
+                        .library
+                        .tracks
+                        .iter()
+                        .find(|track| track.track_id == *track_id)
+                        .map(|track| track.duration)
+                })
+        })
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .sum();
     let header = row()
         .w_full()
         .px(10.0)
@@ -3074,8 +3008,8 @@ fn queue_panel(k: &Kit, state: &State) -> El {
         )
         .child(
             text(format!(
-                "Ends in {} · {} track{}",
-                format_runout(state.live.as_ref().map(|live| live.runout_seconds)),
+                "{} · {} track{}",
+                format_total_time(queue_total_duration),
                 snapshot.queue.len(),
                 if snapshot.queue.len() == 1 { "" } else { "s" }
             ))
@@ -3364,23 +3298,41 @@ fn queue_row(
         )
         .child(
             row()
-                .items_center()
+                .items_baseline()
                 .gap(5.0)
                 .child(
-                    text(key)
-                        .font(k.numeric_small())
-                        .color(if key_known { k.accent } else { k.dim }),
+                    row()
+                        .key(format!("queue-meta-key-{index}"))
+                        .w(20.0)
+                        .justify_end()
+                        .child(
+                            text(key)
+                                .font(k.numeric_small())
+                                .color(if key_known { k.accent } else { k.dim }),
+                        ),
                 )
                 .child(
-                    text(
-                        energy
-                            .map(|rating| format!("E{rating}"))
-                            .unwrap_or_else(|| "E—".to_string()),
-                    )
-                    .font(k.tiny())
-                    .color(if energy.is_some() { k.muted } else { k.dim }),
+                    row()
+                        .key(format!("queue-meta-energy-{index}"))
+                        .w(20.0)
+                        .justify_end()
+                        .child(
+                            text(
+                                energy
+                                    .map(|rating| format!("E{rating}"))
+                                    .unwrap_or_else(|| "E—".to_string()),
+                            )
+                            .font(k.tiny())
+                            .color(if energy.is_some() { k.muted } else { k.dim }),
+                        ),
                 )
-                .child(text(duration_text).font(k.numeric_small()).color(k.muted)),
+                .child(
+                    row()
+                        .key(format!("queue-meta-time-{index}"))
+                        .w(30.0)
+                        .justify_end()
+                        .child(text(duration_text).font(k.numeric_small()).color(k.muted)),
+                ),
         );
     let (drop_top, drop_bottom, drop_color) = if drop_before {
         (2.0, 0.0, k.accent)
@@ -3972,20 +3924,8 @@ fn format_clock(seconds: Option<f64>) -> String {
     )
 }
 
-fn format_runout(seconds: Option<f64>) -> String {
-    format!("~{}", format_clock(seconds))
-}
-
 fn format_planned_remaining(seconds: Option<f64>) -> String {
     format_clock(seconds)
-}
-
-fn transport_label(state: TransportState) -> &'static str {
-    match state {
-        TransportState::Stopped => "Stopped",
-        TransportState::Playing => "Playing",
-        TransportState::Paused => "Paused",
-    }
 }
 
 fn arm_mode_label(mode: ArmMode) -> &'static str {
@@ -4002,29 +3942,6 @@ fn transition_state_label(state: TransitionState) -> &'static str {
     }
 }
 
-fn transition_summary(transition: Option<&TransitionStatus>) -> String {
-    let Some(transition) = transition else {
-        return "No transition armed".to_string();
-    };
-    let mode = arm_mode_label(transition.mode);
-    let state = transition_state_label(transition.state);
-    let mut summary = format!(
-        "{mode} · {state} · {}–{} · {:.0}%",
-        format_time(transition.mix_point),
-        format_time(transition.mix_end),
-        transition.progress.clamp(0.0, 1.0) * 100.0
-    );
-    if let Some(reason) = &transition.fallback_reason {
-        summary.push_str(" · fallback: ");
-        summary.push_str(fallback_reason_label(reason));
-    }
-    if let Some(warning) = &transition.warning {
-        summary.push_str(" · ");
-        summary.push_str(warning);
-    }
-    summary
-}
-
 fn deck_transition_summary(transition: Option<&TransitionStatus>) -> String {
     match transition {
         None => "No transition armed".to_string(),
@@ -4036,26 +3953,12 @@ fn deck_transition_summary(transition: Option<&TransitionStatus>) -> String {
     }
 }
 
-fn fallback_reason_label(reason: &MixPlanFallbackReason) -> &'static str {
-    match reason {
-        MixPlanFallbackReason::MissingFeatures => "missing features",
-        MixPlanFallbackReason::NoUsablePlan => "no usable plan",
-    }
-}
-
-fn preload_lock_summary(lock: &PreloadLock) -> String {
-    match (lock.active, lock.track_id) {
-        (true, Some(id)) => format!("Preload lock active · Track {id} locked"),
-        (true, None) => "Preload lock active".to_string(),
-        (false, _) => "Preload lock inactive".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::brain::BrainEvent;
     use crate::fixtures::scene_state;
+    use autodj_protocol::PreloadLock;
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
 
     fn render(state: State) -> rune::Runtime<State> {
@@ -4133,9 +4036,6 @@ mod tests {
             "library-rail",
             "song-list",
             "queue-panel",
-            "connection-status",
-            "playback-state",
-            "preload-lock",
         ] {
             assert!(has_key(rt, key), "missing shell region {key}");
             let (rect, _) = rt
@@ -4290,8 +4190,8 @@ mod tests {
         assert!(has_key(&rt, "queue-count"));
         let texts = all_text(&rt);
         assert!(
-            texts.contains("Ends in ~0:04:47 · 1 track"),
-            "queue runout and count missing: {texts}"
+            texts.contains("3:00 · 1 track"),
+            "queue total duration and count missing: {texts}"
         );
     }
 
@@ -4384,16 +4284,18 @@ mod tests {
     }
 
     #[test]
-    fn idle_fixture_renders_shell_with_connected_status() {
+    fn idle_fixture_renders_shell_without_top_connection_badge() {
         let rt = render(scene_state("idle"));
         assert_shell_regions(&rt);
         let texts = all_text(&rt);
         assert!(texts.contains("autodj"), "wordmark missing: {texts}");
-        assert!(
-            texts.contains("Connected"),
-            "connection state missing: {texts}"
-        );
-        assert!(texts.contains("Stopped"), "playback state missing: {texts}");
+        for key in ["connection-status", "playback-state", "preload-lock"] {
+            assert!(!has_key(&rt, key), "{key} should be removed from the shell");
+        }
+        assert!(!texts.contains("Connected"), "connection badge should be gone: {texts}");
+        assert!(!texts.contains("Preload lock"), "preload badge should be gone: {texts}");
+        assert!(!texts.contains("Stopped"), "playback state should be gone: {texts}");
+        assert!(!texts.contains("Playing"), "playback state should be gone: {texts}");
         assert!(
             texts.contains("Queue is empty"),
             "queue empty state missing"
@@ -4402,6 +4304,8 @@ mod tests {
             texts.contains("0 warnings · 0 errors"),
             "diagnostics summary missing"
         );
+        assert!(has_key(&rt, "transport-runout"), "remaining queue time should stay visible");
+        assert!(!has_key(&rt, "transition-status"));
         assert!(!has_key(&rt, "error-screen"));
     }
 
@@ -4438,7 +4342,7 @@ mod tests {
             .find(|element| element.key.as_deref() == Some("deck-current-time"))
             .and_then(|element| element.text)
             .expect("deck current time");
-        assert_eq!(time, "—");
+        assert_eq!(time, "3:00", "the queued opener is previewed while stopped");
         let mut stopped = scene_state("ordered");
         stopped.snapshot.current_track_id = Some(1_000_000);
         let rt = render(stopped);
@@ -4449,6 +4353,23 @@ mod tests {
             .and_then(|element| element.text)
             .expect("deck current time");
         assert_eq!(time, "0:40");
+    }
+
+    #[test]
+    fn stopped_queue_previews_the_first_two_tracks_in_the_deck_cards() {
+        let rt = render(scene_state("ordered"));
+        assert_eq!(
+            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            Some("Track 1000001")
+        );
+        assert_eq!(deck_time(&rt, "deck-current-time"), "3:00");
+        assert_eq!(
+            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            Some("Track 1000000 — artist-a")
+        );
+        assert_eq!(deck_time(&rt, "deck-next-time"), "0:40");
+        assert!(has_key(&rt, "deck-current-pending"));
+        assert!(has_key(&rt, "deck-next-pending"));
     }
 
     #[test]
@@ -5174,10 +5095,47 @@ mod tests {
         assert!(!vu.disabled, "master VU should be enabled");
         assert_eq!(vu.label.as_deref(), Some("Master stereo level"));
         for channel in ["left", "right"] {
-            for segment in 0..8 {
-                assert!(has_key(&rt, &format!("master-vu-{channel}-{segment}")));
-            }
+            assert!(has_key(&rt, &format!("master-vu-{channel}-bar")));
+            assert!(has_key(&rt, &format!("master-vu-{channel}-fill")));
         }
+        let left_bar = element_by_key(&rt, "master-vu-left-bar").rect;
+        let right_bar = element_by_key(&rt, "master-vu-right-bar").rect;
+        assert_eq!(left_bar[0], right_bar[0], "L/R bars share the same left edge");
+        assert_eq!(left_bar[2], right_bar[2], "L/R bars share the same width");
+        let left_fill = element_by_key(&rt, "master-vu-left-fill").rect;
+        let right_fill = element_by_key(&rt, "master-vu-right-fill").rect;
+        assert!((left_fill[2] / left_bar[2] - 0.62).abs() < 0.02);
+        assert!((right_fill[2] / right_bar[2] - 0.48).abs() < 0.02);
+        let top = element_by_key(&rt, "top-bar").rect;
+        let meter_right = left_bar[0] + left_bar[2];
+        assert!(
+            (top[0] + top[2] - meter_right - 14.0).abs() < 1.5,
+            "meter should line up with the top bar's right padding: {meter_right} vs {top:?}"
+        );
+    }
+
+    #[test]
+    fn vu_meter_eases_level_changes() {
+        let mut rt = render(scene_state("playing"));
+        let before = element_by_key(&rt, "master-vu-left-fill").rect[2];
+        let bar_width = element_by_key(&rt, "master-vu-left-bar").rect[2];
+        rt.update(|state, tx| {
+            state.live.as_mut().expect("live event").master_left = 0.05;
+            tx.animated();
+        });
+        rt.frame(1.0 / 60.0);
+        let mid = element_by_key(&rt, "master-vu-left-fill").rect[2];
+        let target = bar_width * 0.05;
+        assert!(mid < before, "meter should start dropping: {before} -> {mid}");
+        assert!(
+            mid > target + 0.5,
+            "meter should not snap straight to the new level: {mid} vs {target}"
+        );
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let after = element_by_key(&rt, "master-vu-left-fill").rect[2];
+        assert!((after - target).abs() < 0.5, "meter should settle: {after} vs {target}");
     }
 
     #[test]
@@ -5186,9 +5144,9 @@ mod tests {
         state.live = None;
         let mut rt = render(state);
         let texts = all_text(&rt);
-        assert!(texts.contains("Ends in ~— · 1 track"), "texts: {texts}");
+        assert!(texts.contains("3:00 · 1 track"), "texts: {texts}");
+        assert!(!texts.contains("Ends in"), "texts: {texts}");
         assert!(texts.contains("Queue ends in"), "texts: {texts}");
-        assert!(texts.contains("~—"), "texts: {texts}");
         assert!(texts.contains("—"), "texts: {texts}");
         let current_time = rt
             .elements()
@@ -5205,8 +5163,7 @@ mod tests {
         });
         rt.frame(1.0 / 60.0);
         let texts = all_text(&rt);
-        assert!(texts.contains("Ends in ~0:04:47 · 1 track"), "texts: {texts}");
-        assert!(texts.contains("~0:04:47"), "texts: {texts}");
+        assert!(texts.contains("3:00 · 1 track"), "texts: {texts}");
         assert!(texts.contains("1:29:48"), "texts: {texts}");
         let current_time = rt
             .elements()
@@ -5217,12 +5174,45 @@ mod tests {
     }
 
     #[test]
-    fn transport_runout_is_hidden_without_a_planned_length() {
+    fn transport_runout_stays_visible_without_a_planned_length() {
         let mut state = scene_state("playing");
         state.snapshot.planned_length_seconds = None;
+        state.live = None;
         let rt = render(state);
-        assert!(!has_key(&rt, "transport-runout"));
-        assert!(!all_text(&rt).contains("Queue ends in"));
+        assert!(has_key(&rt, "transport-runout"));
+        assert!(all_text(&rt).contains("Queue ends in"));
+    }
+
+    #[test]
+    fn queue_metadata_columns_align_across_rows() {
+        let mut state = scene_state("ordered");
+        for features in &mut state.snapshot.track_features {
+            match features.track_id {
+                1_000_000 => {
+                    features.key = "10A".to_string();
+                    features.energy_rating = Some(10);
+                    features.duration = 600.0;
+                }
+                1_000_001 => {
+                    features.key = "8B".to_string();
+                    features.energy_rating = Some(7);
+                    features.duration = 40.0;
+                }
+                _ => {}
+            }
+        }
+        let rt = render(state);
+        for column in ["key", "energy", "time"] {
+            let first = element_by_key(&rt, &format!("queue-meta-{column}-0")).rect;
+            let second = element_by_key(&rt, &format!("queue-meta-{column}-1")).rect;
+            assert_eq!(first[0], second[0], "{column} column x position");
+            assert_eq!(first[2], second[2], "{column} column width");
+        }
+        assert_eq!(
+            element_by_key(&rt, "queue-count").text.as_deref(),
+            Some("10:40 · 2 tracks"),
+            "queue header should total every queued track's duration"
+        );
     }
 
     #[test]
@@ -5230,14 +5220,16 @@ mod tests {
         let rt = render(scene_state("playing"));
         assert_shell_regions(&rt);
         let texts = all_text(&rt);
-        assert!(texts.contains("Playing"));
+        assert!(!has_key(&rt, "playback-state"));
+        assert!(!has_key(&rt, "preload-lock"));
+        assert!(!texts.contains("Preload lock active"), "texts: {texts}");
         assert!(texts.contains("Track 1000000 — artist-a"));
         assert!(texts.contains("Track 1000001"));
         assert!(texts.contains("Phrase plan · In progress"));
-        assert!(texts.contains("Preload lock active · Track 1000001 locked"));
         assert!(has_key(&rt, "queue-lock-0"), "locked row should show its lock marker");
         assert!(has_key(&rt, "queue-next-0"), "next row should show its Next marker");
         assert!(texts.contains("next track is locked by the Preload lock"));
+        assert!(texts.contains("3:00 · 1 track"), "texts: {texts}");
         assert!(texts.contains("path does not exist"));
         assert!(texts.contains("Analysing 1 track"));
         assert!(texts.contains("75%"));
@@ -5280,20 +5272,27 @@ mod tests {
     }
 
     #[test]
-    fn fallback_fixture_surfaces_fallback_reason_warnings_and_errors() {
+    fn fallback_fixture_surfaces_warnings_and_errors() {
         let rt = render(scene_state("fallback"));
         assert_shell_regions(&rt);
         let texts = all_text(&rt);
-        assert!(
-            texts.contains("fallback: missing features"),
-            "fallback reason missing: {texts}"
-        );
+        assert!(!has_key(&rt, "transition-status"));
         assert!(
             texts.contains("track 1000001 has not been analysed; using Default fade"),
             "fallback warning missing: {texts}"
         );
         assert!(texts.contains("path does not exist"), "snapshot error missing: {texts}");
         assert!(texts.contains("2 warnings · 1 error"), "texts: {texts}");
+        let bottom = element_by_key(&rt, "bottom-columns").rect;
+        let first = element_by_key(&rt, "diagnostic-0").rect;
+        assert!(
+            first[1] >= bottom[1] + bottom[3] - 0.5,
+            "warning labels should sit below the main panels: {first:?} vs {bottom:?}"
+        );
+        assert!(
+            first[1] + first[3] <= 800.0,
+            "warning labels should stay inside the window: {first:?}"
+        );
     }
 
     #[test]
@@ -5320,7 +5319,7 @@ mod tests {
         assert!(texts.contains("Importing 0/3 paths"), "texts: {texts}");
         assert!(texts.contains("Analysing 1 track"));
         assert!(texts.contains("75%"));
-        assert!(texts.contains("Stopped"));
+        assert!(!has_key(&rt, "playback-state"));
     }
 
     #[test]
@@ -5437,8 +5436,8 @@ mod tests {
         rt.frame(0.0);
         let texts = all_text(&rt);
         assert!(texts.contains("Track 1000000 — artist-a"));
-        assert!(texts.contains("Playing"));
         assert!(has_key(&rt, "queue-row-0"));
+        assert!(!has_key(&rt, "playback-state"));
 
         let mut next = active.clone();
         next.playback_state = TransportState::Paused;
@@ -5451,7 +5450,7 @@ mod tests {
         assert!(changed);
         rt.frame(1.0 / 60.0);
         let texts = all_text(&rt);
-        assert!(texts.contains("Paused"));
+        assert!(texts.contains("Resume"), "paused transport should offer Resume: {texts}");
         assert!(!texts.contains("Phrase plan · In progress"));
     }
 
@@ -6089,7 +6088,7 @@ mod tests {
         assert!(texts.contains("logs/session-1"), "texts: {texts}");
         assert!(texts.contains("Default output · playing"), "texts: {texts}");
         assert!(
-            texts.contains("Library open · 5 tracks · 2 crates"),
+            texts.contains("Connected · Library open · 5 tracks · 2 crates"),
             "texts: {texts}"
         );
         assert!(texts.contains("UI 0.1.0"), "texts: {texts}");

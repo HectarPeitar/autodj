@@ -29,8 +29,8 @@ pub const LIBRARY_SNAPSHOT_EVENT: &str = "library_snapshot";
 /// Event emitted at about 10 Hz while playing with position, runout and levels.
 pub const SESSION_LIVE_EVENT: &str = "session_live";
 
-/// Initial linear master gain, matching openDJ's `[Master] gain` control.
-pub const DEFAULT_MASTER_GAIN: f64 = 0.5;
+/// Initial linear master gain: autodj starts at 80% volume.
+pub const DEFAULT_MASTER_GAIN: f64 = 0.8;
 
 fn default_master_gain() -> f64 {
     DEFAULT_MASTER_GAIN

@@ -58,7 +58,7 @@ pub const ANALYSIS_FAILED_EVENT: str = "analysis_failed"
 pub const SESSION_SNAPSHOT_EVENT: str = "session_snapshot"
 pub const LIBRARY_SNAPSHOT_EVENT: str = "library_snapshot"
 pub const SESSION_LIVE_EVENT: str = "session_live"
-pub const DEFAULT_MASTER_GAIN: f64 = 0.5
+pub const DEFAULT_MASTER_GAIN: f64 = 0.8
 
 @derive(std.Eq, std.Show)
 pub struct ProtocolError {
@@ -663,7 +663,7 @@ pub struct SessionSnapshot {
     pub playback_state: TransportState,
     pub order_mode: OrderMode,
     pub planned_length_seconds: Option<f64>,
-    pub master_gain: f64 = 0.5,
+    pub master_gain: f64 = 0.8,
     pub pass_number: u64 = 0u64,
     pub fresh_pass_active: bool = false,
     pub preload_lock: PreloadLock,

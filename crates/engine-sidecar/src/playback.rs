@@ -7,9 +7,9 @@
 use std::sync::Arc;
 
 use autodj_protocol::{
-    ArmMode, ArmResponse, AudioErrorEvent, MasterLevelsEvent, PlaybackPositionEvent,
-    PlaybackStateEvent, SeekResponse, TrackFinishedEvent, TransitionFinishedEvent,
-    TransitionProgressEvent, TransportState,
+    ArmMode, ArmResponse, AudioErrorEvent, DEFAULT_MASTER_GAIN, MasterLevelsEvent,
+    PlaybackPositionEvent, PlaybackStateEvent, SeekResponse, TrackFinishedEvent,
+    TransitionFinishedEvent, TransitionProgressEvent, TransportState,
 };
 use opendj_control::{ControlHandle, ControlRegistry};
 use opendj_engine::{AudioEngine, AudioSetup, LoadedTracks, Track, deck_group, eq_group, loader};
@@ -291,6 +291,7 @@ impl Playback {
             last_level_emit: 0.0,
         };
         playback.crossfader.force(crossfader_side(0));
+        playback.master_gain.force(DEFAULT_MASTER_GAIN);
         Ok(playback)
     }
 
@@ -1491,8 +1492,9 @@ mod tests {
     #[test]
     fn master_gain_and_levels_use_open_dj_controls() {
         with_headless_playback(|playback| {
-            assert!((playback.set_master_gain(0.8).expect("gain applied") - 0.8).abs() < 1e-9);
             assert!((playback.master_gain.get() - 0.8).abs() < 1e-9);
+            assert!((playback.set_master_gain(0.35).expect("gain applied") - 0.35).abs() < 1e-9);
+            assert!((playback.master_gain.get() - 0.35).abs() < 1e-9);
             let error = playback.set_master_gain(1.5).expect_err("out of range");
             assert_eq!(error.code, "invalid_request");
             playback.transport = Transport::Playing;

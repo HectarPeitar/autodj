@@ -9,6 +9,7 @@ use rune::{Color, Shape};
 const WAVE_PITCH: f32 = 2.0;
 const PHRASE_STRIP: f32 = 4.0;
 const WAVEFORM_BARS_PER_BEAT: usize = 4;
+const DECK_BARS_PER_BEAT: usize = WAVEFORM_BARS_PER_BEAT / 2;
 
 const CROSSOVER_LEAD_BARS: f64 = 8.0;
 const CROSSOVER_DEFAULT_BEATS_PER_BAR: f64 = 4.0;
@@ -56,13 +57,29 @@ const BAR_LINE: Color = Color {
     a: 0.30,
 };
 
-/// Which colour scheme a full-track waveform uses.
+/// Which rendering style a full-track waveform uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaveformStyle {
-    /// Overview strips: openDJ 3-Band stacking.
+    /// Overview and crossover strips: openDJ 3-Band stacking.
     ThreeBand,
-    /// Deck mini-waveforms: phrase-kind colours with a Trim fallback.
-    Phrase,
+    /// Deck mini-waveforms: 3-Band stacking at half bar resolution.
+    ThreeBandHalf,
+}
+
+impl WaveformStyle {
+    fn bars_per_beat(self) -> usize {
+        match self {
+            Self::ThreeBand => WAVEFORM_BARS_PER_BEAT,
+            Self::ThreeBandHalf => DECK_BARS_PER_BEAT,
+        }
+    }
+
+    fn column_pitch(self) -> f32 {
+        match self {
+            Self::ThreeBand => WAVE_PITCH,
+            Self::ThreeBandHalf => WAVE_PITCH * 2.0,
+        }
+    }
 }
 
 /// One phrase interval already mapped to its palette colour.
@@ -114,12 +131,6 @@ pub(crate) fn phrases_from_features(features: &[PhraseFeatures]) -> Vec<Waveform
         .collect()
 }
 
-impl WaveformPhrase {
-    fn covers(&self, seconds: f64) -> bool {
-        seconds >= self.start && seconds < self.end
-    }
-}
-
 /// One stored summary slice, already converted to openDJ's `0..1` square-root levels:
 /// peaks and RMS for low, mid, high and all.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -128,7 +139,7 @@ pub(crate) struct WaveformBin {
     pub(crate) rms: [f32; 4],
 }
 
-const _: () = assert!(WAVEFORM_BARS_PER_BEAT > 0);
+const _: () = assert!(WAVEFORM_BARS_PER_BEAT > 0 && DECK_BARS_PER_BEAT > 0);
 
 impl WaveformBin {
     fn from_bytes(bytes: [u8; 8]) -> Self {
@@ -260,7 +271,7 @@ impl WaveformSummary {
         version = version.rotate_left(13);
         version ^= match style {
             WaveformStyle::ThreeBand => 0x33,
-            WaveformStyle::Phrase => 0x51,
+            WaveformStyle::ThreeBandHalf => 0x52,
         };
         version
     }
@@ -388,7 +399,8 @@ impl WaveformGrid {
     }
 
     /// Every waveform bar as `(start, end)` seconds, a fixed count per beat.
-    fn bars(&self, duration: f64) -> Vec<(f64, f64)> {
+    fn bars(&self, duration: f64, bars_per_beat: usize) -> Vec<(f64, f64)> {
+        let bars_per_beat = bars_per_beat.max(1);
         let mut bars = Vec::new();
         if !(duration.is_finite() && duration > 0.0) {
             return bars;
@@ -408,8 +420,8 @@ impl WaveformGrid {
                 }
                 let beat_end = beat_start + beat;
                 if beat_end > from + 1e-9 {
-                    for bar in 0..WAVEFORM_BARS_PER_BEAT {
-                        let steps = WAVEFORM_BARS_PER_BEAT as f64;
+                    for bar in 0..bars_per_beat {
+                        let steps = bars_per_beat as f64;
                         let start = (beat_start + beat * bar as f64 / steps).max(from);
                         let end = (beat_start + beat * (bar + 1) as f64 / steps).min(to);
                         if end > start + 1e-9 {
@@ -933,12 +945,11 @@ pub(crate) fn waveform_shape(
     let mut shape = Shape::with_capacity(4096 * 3);
 
     let grid_model = grid.and_then(WaveformGrid::from_features);
-    if style == WaveformStyle::ThreeBand
-        && duration.is_finite()
+    if duration.is_finite()
         && duration > 0.0
         && let Some(model) = grid_model.as_ref()
     {
-        for (start, end) in model.bars(duration) {
+        for (start, end) in model.bars(duration, style.bars_per_beat()) {
             let x0 = (start / duration) * f64::from(w);
             let x1 = (end / duration) * f64::from(w);
             let pitch = (x1 - x0) as f32;
@@ -963,59 +974,32 @@ pub(crate) fn waveform_shape(
             );
         }
     } else {
-        let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 4096);
+        let columns = ((w / style.column_pitch()).ceil() as usize).clamp(8, 4096);
         let pitch = w / columns as f32;
         let gap = (pitch * 0.22).clamp(0.12, 0.5);
         let bar_w = (pitch - gap).max(0.32);
-        let fallback = phrase_color("Trim");
         for i in 0..columns {
-            let frac = (i as f32 + 0.5) / columns as f32;
             let from = i as f64 / columns as f64;
             let to = (i + 1) as f64 / columns as f64;
             let x = i as f32 * pitch + gap * 0.5;
-            match style {
-                WaveformStyle::ThreeBand => {
-                    let bin = aggregate_range(bins, from, to);
-                    let layers = bin.band_layers();
-                    if layers[2] <= 1e-6 {
-                        continue;
-                    }
-                    shape = push_three_band_bar(
-                        shape,
-                        x,
-                        bar_w,
-                        mid,
-                        wave_half - 1.0,
-                        layers,
-                        1.0,
-                    );
-                }
-                WaveformStyle::Phrase => {
-                    let bin = aggregate_range(bins, from, to);
-                    if bin.rms[3] <= 0.0001 {
-                        continue;
-                    }
-                    let total = bin.rms[3].clamp(0.04, 1.0);
-                    let bar_h = total * span;
-                    let y0 = mid - bar_h * 0.5;
-                    let seconds = if duration.is_finite() && duration > 0.0 {
-                        f64::from(frac) * duration
-                    } else {
-                        0.0
-                    };
-                    let color = phrases
-                        .iter()
-                        .find(|phrase| phrase.covers(seconds))
-                        .map_or(fallback, |phrase| phrase.color);
-                    shape = shape.rect([x, y0, bar_w, bar_h.max(0.55)], color);
-                }
+            let bin = aggregate_range(bins, from, to);
+            let layers = bin.band_layers();
+            if layers[2] <= 1e-6 {
+                continue;
             }
+            shape = push_three_band_bar(
+                shape,
+                x,
+                bar_w,
+                mid,
+                wave_half - 1.0,
+                layers,
+                1.0,
+            );
         }
     }
 
-    if style == WaveformStyle::ThreeBand
-        && let Some(model) = grid_model.as_ref()
-    {
+    if let Some(model) = grid_model.as_ref() {
         shape = model.push_lines(shape, duration, w, top, bottom);
     }
 
@@ -1217,7 +1201,7 @@ mod tests {
             start: None,
         };
         let model = WaveformGrid::from_features(&grid).expect("grid model");
-        let bars = model.bars(8.0);
+        let bars = model.bars(8.0, WAVEFORM_BARS_PER_BEAT);
         // 8 s at 120 BPM = 16 beats; 4 waveform bars per beat.
         assert_eq!(bars.len(), 16 * WAVEFORM_BARS_PER_BEAT);
         assert!((bars[0].0 - 0.0).abs() < 1e-9);
@@ -1226,20 +1210,34 @@ mod tests {
         for pair in bars.windows(2) {
             assert!((pair[0].1 - pair[1].0).abs() < 1e-9);
         }
+        let half = model.bars(8.0, DECK_BARS_PER_BEAT);
+        assert_eq!(half.len(), 16 * DECK_BARS_PER_BEAT);
+        assert!((half[0].1 - 0.25).abs() < 1e-9);
     }
 
     #[test]
-    fn mini_shape_uses_phrase_colours_with_trim_fallback() {
+    fn deck_shape_uses_half_resolution_three_band() {
         let bins = summary_bins(&[[200, 160, 120, 200, 150, 110, 80, 150]; 32]);
-        let shape = waveform_shape(
+        let phrases = phrases();
+        let grid = grid();
+        let full = waveform_shape(
             &bins,
-            &phrases(),
-            None,
+            &phrases,
+            Some(&grid),
             100.0,
             [600.0, 34.0],
-            WaveformStyle::Phrase,
+            WaveformStyle::ThreeBand,
         );
-        let colors: Vec<Color> = shape
+        let half = waveform_shape(
+            &bins,
+            &phrases,
+            Some(&grid),
+            100.0,
+            [600.0, 34.0],
+            WaveformStyle::ThreeBandHalf,
+        );
+        assert!(!half.ops.is_empty());
+        let colors: Vec<Color> = half
             .ops
             .iter()
             .filter_map(|op| match op {
@@ -1247,27 +1245,39 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(colors.contains(&phrase_color("Intro")));
-        assert!(colors.contains(&phrase_color("Drop")));
-        assert!(!colors.iter().any(|color| has_shade_of(*color, band_low())));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_low())));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_mid())));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_high())));
+        assert!(colors.iter().any(|color| *color == phrase_color("Intro").alpha(0.85)));
+        assert!(colors.iter().any(|color| *color == phrase_color("Drop").alpha(0.85)));
+        assert!(
+            half.ops.len() < full.ops.len(),
+            "half resolution should draw fewer bars: {} vs {}",
+            half.ops.len(),
+            full.ops.len()
+        );
 
-        let trim = waveform_shape(
+        let full_fallback = waveform_shape(
             &bins,
-            &[],
+            &phrases,
             None,
             100.0,
             [600.0, 34.0],
-            WaveformStyle::Phrase,
+            WaveformStyle::ThreeBand,
         );
-        let trim_colors: Vec<Color> = trim
-            .ops
-            .iter()
-            .filter_map(|op| match op {
-                rune::shape::Op::Rect { color, .. } => Some(*color),
-                _ => None,
-            })
-            .collect();
-        assert!(trim_colors.contains(&phrase_color("Trim")));
+        let half_fallback = waveform_shape(
+            &bins,
+            &phrases,
+            None,
+            100.0,
+            [600.0, 34.0],
+            WaveformStyle::ThreeBandHalf,
+        );
+        assert!(half_fallback.ops.len() < full_fallback.ops.len());
+        assert!(half_fallback.ops.iter().any(|op| matches!(
+            op,
+            rune::shape::Op::Rect { color, .. } if has_shade_of(*color, band_high())
+        )));
     }
 
     #[test]
@@ -1280,18 +1290,18 @@ mod tests {
 
         let phrases = phrases();
         let grid = grid();
-        let v1 = first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::Phrase);
+        let v1 = first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::ThreeBandHalf);
         let v2 = first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::ThreeBand);
         assert_ne!(v1, v2);
         assert_ne!(
             v1,
-            first.version_for(&phrases, Some(&grid), 120.0, WaveformStyle::Phrase)
+            first.version_for(&phrases, Some(&grid), 120.0, WaveformStyle::ThreeBandHalf)
         );
         let mut moved_grid = grid.clone();
         moved_grid.markers[0].seconds = 0.5;
         assert_ne!(
             v1,
-            first.version_for(&phrases, Some(&moved_grid), 100.0, WaveformStyle::Phrase)
+            first.version_for(&phrases, Some(&moved_grid), 100.0, WaveformStyle::ThreeBandHalf)
         );
         let other = phrases_from_features(&[
             PhraseFeatures {
@@ -1308,8 +1318,8 @@ mod tests {
             },
         ]);
         assert_ne!(
-            first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::Phrase),
-            first.version_for(&other, Some(&grid), 100.0, WaveformStyle::Phrase)
+            first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::ThreeBandHalf),
+            first.version_for(&other, Some(&grid), 100.0, WaveformStyle::ThreeBandHalf)
         );
     }
 

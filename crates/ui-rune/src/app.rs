@@ -239,9 +239,9 @@ mod tests {
             .filter_map(|element| element.text)
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(texts.contains("Playing"));
         assert!(texts.contains("Track 1000000 — artist-a"));
-        assert!(rt.find("connection-status").is_some());
+        assert!(rt.find("connection-status").is_none());
+        assert!(rt.find("playback-state").is_none());
         let handshake = fs::read_to_string(&handshake_file).expect("client handshake");
         assert!(
             handshake.contains("autodj-ui-rune"),
@@ -1231,7 +1231,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(texts.contains("Resume"), "texts: {texts}");
-        assert!(texts.contains("Paused"), "texts: {texts}");
+        assert!(!texts.contains("Paused"), "playback label should be removed: {texts}");
 
         click_element(&mut rt, "transport-pause");
         let captured = wait_for_intent(&intents, "\"method\":\"resume\"");

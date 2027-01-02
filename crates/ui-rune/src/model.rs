@@ -311,8 +311,18 @@ impl State {
     /// Fixed left/top and right/bottom deck lanes, falling back to current/next
     /// slot order when a fixture or direct state setup did not track lanes yet.
     pub(crate) fn deck_slots(&self) -> [Option<usize>; 2] {
-        let current = self.snapshot.current_track_id;
-        let next = self.snapshot.next_track_id;
+        let snapshot = &self.snapshot;
+        if snapshot.current_track_id.is_none()
+            && snapshot.next_track_id.is_none()
+            && snapshot.playback_state == TransportState::Stopped
+        {
+            return [
+                snapshot.queue.first().copied(),
+                snapshot.queue.get(1).copied(),
+            ];
+        }
+        let current = snapshot.current_track_id;
+        let next = snapshot.next_track_id;
         if slots_match(self.deck_lanes, current, next) {
             self.deck_lanes
         } else {
@@ -1293,7 +1303,8 @@ impl State {
         } else {
             &[]
         };
-        for track_id in [self.snapshot.current_track_id, self.snapshot.next_track_id]
+        for track_id in self
+            .deck_slots()
             .into_iter()
             .flatten()
             .chain(queue_ids.iter().copied())
@@ -1347,9 +1358,14 @@ impl State {
                 let sink_handle = spawn_handle.clone();
                 let sink = Box::new(move |event: BrainEvent| {
                     let handle = sink_handle.clone();
+                    let animate = matches!(&event, BrainEvent::Live(_));
                     handle.update(move |state, tx| {
                         if state.apply_event(event) {
-                            tx.instant();
+                            if animate {
+                                tx.animated();
+                            } else {
+                                tx.instant();
+                            }
                         }
                     });
                 });
@@ -1932,6 +1948,11 @@ mod tests {
     }
 
     #[test]
+    fn empty_snapshot_starts_at_eighty_percent_master_gain() {
+        assert_eq!(empty_snapshot().master_gain, 0.8);
+    }
+
+    #[test]
     fn diagnostics_hide_after_their_lifetime_and_return_when_readded() {
         let mut first = empty_snapshot();
         first.warnings.push(warning("bad import"));
@@ -2362,6 +2383,32 @@ mod tests {
 
         state.art.insert(3, None);
         assert_eq!(state.art_track_ids(), vec![1, 2]);
+    }
+
+    #[test]
+    fn stopped_queue_previews_the_first_two_tracks_on_the_decks_and_loads_their_waveforms() {
+        let mut state = State::default();
+        state.snapshot.playback_state = TransportState::Stopped;
+        state.snapshot.queue = vec![3, 4, 5];
+        let mut library = LibrarySnapshot::default();
+        for track_id in 3..=5 {
+            library.tracks.push(library_track(
+                track_id,
+                "Analysed",
+                AnalysisStatus::Analysed,
+            ));
+        }
+        state.library = library;
+        assert_eq!(state.deck_slots(), [Some(3), Some(4)]);
+        assert_eq!(state.deck_waveform_track_ids(), vec![3, 4]);
+
+        state.snapshot.queue = vec![3];
+        assert_eq!(state.deck_slots(), [Some(3), None]);
+        assert_eq!(state.deck_waveform_track_ids(), vec![3]);
+
+        state.snapshot.queue.clear();
+        assert_eq!(state.deck_slots(), [None, None]);
+        assert!(state.deck_waveform_track_ids().is_empty());
     }
 
     fn lingering_snapshot() -> SessionSnapshot {
