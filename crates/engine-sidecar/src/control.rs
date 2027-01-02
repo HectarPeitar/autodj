@@ -69,7 +69,6 @@ struct ArmMaterial {
 enum RequestResult {
     Respond(Message),
     RespondAndEmit(Message, Vec<Message>),
-    RespondAndExit(Message),
     Pending(RequestId, PendingKind),
     Deferred,
 }
@@ -116,7 +115,6 @@ struct Server<W: Write> {
     pending: Option<PendingRequest>,
     queued: VecDeque<Request>,
     link_lost: Option<String>,
-    exit: bool,
 }
 
 pub fn run<W: Write>(
@@ -142,7 +140,6 @@ pub fn run<W: Write>(
         pending: None,
         queued: VecDeque::new(),
         link_lost: None,
-        exit: false,
     };
     let mut last_tick = Instant::now();
     loop {
@@ -152,19 +149,19 @@ pub fn run<W: Write>(
             }
             Ok(InputEvent::Line(_)) => {}
             Ok(InputEvent::Eof(reason)) => {
-                if server.link_lost.is_none() && !server.exit {
+                if server.link_lost.is_none() {
                     server.begin_link_loss(reason);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                if server.link_lost.is_none() && !server.exit {
+                if server.link_lost.is_none() {
                     server.begin_link_loss("link closed: input channel ended".into());
                 }
             }
         }
 
-        if server.link_lost.is_none() && !server.exit {
+        if server.link_lost.is_none() {
             server.handle_worker_events();
         }
 
@@ -173,7 +170,7 @@ pub fn run<W: Write>(
         last_tick = now;
         server.tick_and_drain(dt);
 
-        while server.pending.is_none() && server.link_lost.is_none() && !server.exit {
+        while server.pending.is_none() && server.link_lost.is_none() {
             let Some(request) = server.queued.pop_front() else {
                 break;
             };
@@ -185,7 +182,7 @@ pub fn run<W: Write>(
                 .playback
                 .as_ref()
                 .is_none_or(Playback::link_loss_done);
-        if link_faded || server.exit {
+        if link_faded {
             let _ = server.writer.flush();
             if let Some(playback) = server.playback.as_mut() {
                 playback.shutdown();
@@ -222,10 +219,6 @@ impl<W: Write> Server<W> {
                 for event in events {
                     self.send_response(event);
                 }
-            }
-            RequestResult::RespondAndExit(response) => {
-                self.send_response(response);
-                self.exit = true;
             }
             RequestResult::Pending(id, kind) => {
                 self.pending = Some(PendingRequest { id, kind });
@@ -307,7 +300,7 @@ impl<W: Write> Server<W> {
     }
 
     fn handle_worker_event(&mut self, event: WorkerEvent) {
-        if self.link_lost.is_some() || self.exit {
+        if self.link_lost.is_some() {
             return;
         }
         match event {
