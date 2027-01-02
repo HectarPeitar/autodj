@@ -966,6 +966,8 @@ impl Playback {
         };
         self.decks[to.deck].volume.set(1.0);
         self.decks[to.deck].playposition.set(cue);
+        // Stop both decks' tempo reset so a one-shot beat-match has a steady reference.
+        self.decks[from.deck].rate_reset.set_bool(false);
         self.decks[to.deck].rate_reset.set_bool(false);
         self.decks[to.deck].play.set_bool(true);
         // Release before pressing so a stale held beatsync still makes one fresh edge.
@@ -1445,6 +1447,8 @@ mod tests {
     #[test]
     fn beat_match_clears_tempo_reset_and_releases_beatsync_afterwards() {
         with_headless_playback(|playback| {
+            playback.decks[0].rate.set(0.1);
+            playback.decks[0].rate_reset.set_bool(true);
             playback.decks[1].rate.set(0.05);
             playback.decks[1].rate_reset.set_bool(true);
             playback.decks[1].beatsync.set_bool(true);
@@ -1452,6 +1456,7 @@ mod tests {
                 playback,
                 resolved_plan(ArmMode::PhrasePlan, 2.0, 6.0, None, true),
             );
+            assert!(!playback.decks[0].rate_reset.get_bool());
             assert!(!playback.decks[1].rate_reset.get_bool());
             assert!(playback.decks[1].beatsync.get_bool());
             let transition = playback.transition.take().expect("transition running");
