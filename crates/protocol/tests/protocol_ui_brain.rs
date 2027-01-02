@@ -7,12 +7,13 @@ use autodj_protocol::{
     GET_TRACK_ART_METHOD, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, ImportProgress,
     ImportResponse, LIBRARY_SNAPSHOT_EVENT, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, Message,
     MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock,
-    QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
-    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
-    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT,
-    SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD, START_METHOD,
-    STOP_METHOD, SessionLiveEvent, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
-    TrackArtRequest, TransitionState, TransitionStatus, TransportState,
+    QUEUE_CRATE_METHOD, QueueCrateRequest, QueueEndBehavior, REANALYSE_TRACKS_METHOD,
+    REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
+    ReanalyseTracksRequest, RemoveQueueEntryRequest, RenameCrateRequest, SESSION_LIVE_EVENT,
+    SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
+    SET_PLANNED_LENGTH_METHOD, SET_QUEUE_END_BEHAVIOR_METHOD, START_METHOD, STOP_METHOD,
+    SessionLiveEvent, SessionSnapshot, SetOrderModeRequest, SetPlannedLengthRequest,
+    SetQueueEndBehaviorRequest, TrackArtRequest, TransitionState, TransitionStatus, TransportState,
 };
 use serde_json::Value;
 
@@ -81,6 +82,7 @@ fn ui_fixture_covers_handshake_and_every_operator_intent() {
         STOP_METHOD,
         SET_ORDER_MODE_METHOD,
         SET_PLANNED_LENGTH_METHOD,
+        SET_QUEUE_END_BEHAVIOR_METHOD,
         CREATE_CRATE_METHOD,
         RENAME_CRATE_METHOD,
         DELETE_CRATE_METHOD,
@@ -142,6 +144,18 @@ fn ui_intent_fixture_params_decode_to_typed_requests() {
         request_params::<SetPlannedLengthRequest>(SET_PLANNED_LENGTH_METHOD, 1),
         SetPlannedLengthRequest {
             planned_length_seconds: None
+        }
+    );
+    assert_eq!(
+        request_params::<SetQueueEndBehaviorRequest>(SET_QUEUE_END_BEHAVIOR_METHOD, 0),
+        SetQueueEndBehaviorRequest {
+            queue_end_behavior: QueueEndBehavior::Stop
+        }
+    );
+    assert_eq!(
+        request_params::<SetQueueEndBehaviorRequest>(SET_QUEUE_END_BEHAVIOR_METHOD, 1),
+        SetQueueEndBehaviorRequest {
+            queue_end_behavior: QueueEndBehavior::Repeat
         }
     );
     assert_eq!(
@@ -225,6 +239,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(idle.playback_state, TransportState::Stopped);
     assert_eq!(idle.order_mode, OrderMode::SmoothFlow);
     assert!(!idle.queue_ordered);
+    assert_eq!(idle.queue_end_behavior, QueueEndBehavior::Repeat);
     assert_eq!(idle.planned_length_seconds, None);
     assert_eq!(idle.master_gain, 0.5);
     assert_eq!(idle.pass_number, 0);
@@ -242,6 +257,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert!(idle.warnings.is_empty());
     assert!(idle.errors.is_empty());
     assert_eq!(idle.log_directory, None);
+    assert_eq!(idle.engine_version.as_deref(), Some("0.1.0"));
 
     let active = &snapshots[1];
     assert_eq!(active.pool, [1_000_000, 1_000_001]);
@@ -258,6 +274,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(active.playback_state, TransportState::Playing);
     assert_eq!(active.order_mode, OrderMode::SmoothFlow);
     assert!(active.queue_ordered);
+    assert_eq!(active.queue_end_behavior, QueueEndBehavior::Repeat);
     assert_eq!(active.planned_length_seconds, Some(5_400.0));
     assert_eq!(active.master_gain, 0.8);
     assert_eq!(active.pass_number, 1);
@@ -314,6 +331,7 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
         }]
     );
     assert_eq!(active.log_directory.as_deref(), Some("logs/session-1"));
+    assert_eq!(active.engine_version.as_deref(), Some("0.1.0"));
 
     let opener = &snapshots[2];
     assert_eq!(opener.playback_state, TransportState::Stopped);
@@ -321,6 +339,8 @@ fn ui_snapshot_fixture_decodes_to_typed_snapshots() {
     assert_eq!(opener.queue, [1_000_000, 1_000_001]);
     assert_eq!(opener.pins, [0]);
     assert!(!opener.queue_ordered);
+    assert_eq!(opener.queue_end_behavior, QueueEndBehavior::Stop);
+    assert_eq!(opener.engine_version.as_deref(), Some("0.1.0"));
 
     let live_event = ui_fixture()
         .into_iter()

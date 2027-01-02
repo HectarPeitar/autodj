@@ -30,7 +30,7 @@ pub fn accept_handshake(
     parsed: protocol.Message,
     line: str,
     link: str,
-) -> bool needs { std.sys.Stdio, std.sys.Fs } {
+) -> Option<str> needs { std.sys.Stdio, std.sys.Fs } {
     match parsed {
         .Handshake { protocol_version, sender } => {
             let handshake = protocol.Handshake { protocol_version, sender: sender.clone() }
@@ -45,17 +45,17 @@ pub fn accept_handshake(
                 },
             }
             if !compatible {
-                return false
+                return .None
             }
             let message = "handshake with $link ${handshake.sender.name} ${handshake.sender.version} (protocol ${handshake.protocol_version})"
             log(message)
             record_handshake(mut logs, link, true, message, .None)
-            true
+            .Some(handshake.sender.version.clone())
         },
         _ => {
             log("unexpected message before $link handshake: offending line \"${line}\"")
             record_handshake(mut logs, link, false, "unexpected message before handshake", .Some(line.clone()))
-            false
+            .None
         },
     }
 }

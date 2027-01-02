@@ -40,6 +40,7 @@ pub const ORDER_QUEUE_METHOD: str = "order_queue"
 pub const START_METHOD: str = "start"
 pub const SET_ORDER_MODE_METHOD: str = "set_order_mode"
 pub const SET_PLANNED_LENGTH_METHOD: str = "set_planned_length"
+pub const SET_QUEUE_END_BEHAVIOR_METHOD: str = "set_queue_end_behavior"
 pub const GET_TRACK_ART_METHOD: str = "get_track_art"
 pub const GET_TRACK_WAVEFORM_METHOD: str = "get_track_waveform"
 
@@ -591,6 +592,18 @@ pub struct SetPlannedLengthRequest {
     pub planned_length_seconds: Option<f64>,
 }
 
+@derive(std.Json, std.Eq, std.Show, Copy)
+@std.Json(rename_all: "snake_case")
+pub enum QueueEndBehavior {
+    Repeat,
+    Stop,
+}
+
+@derive(std.Json, std.Eq, Copy)
+pub struct SetQueueEndBehaviorRequest {
+    pub queue_end_behavior: QueueEndBehavior,
+}
+
 @derive(std.Json, std.Eq)
 pub struct Diagnostic {
     pub code: str,
@@ -641,6 +654,7 @@ pub struct SessionSnapshot {
     pub queue: Vec<u64> = [],
     pub pins: Vec<u64> = [],
     pub queue_ordered: bool = false,
+    pub queue_end_behavior: QueueEndBehavior = .Repeat,
     pub track_features: Vec<TrackFeatures> = [],
     pub current_track_id: Option<u64>,
     pub next_track_id: Option<u64>,
@@ -658,6 +672,8 @@ pub struct SessionSnapshot {
     pub errors: Vec<Diagnostic> = [],
     @std.Json(omit_empty: true)
     pub log_directory: Option<str> = .None,
+    @std.Json(omit_empty: true)
+    pub engine_version: Option<str> = .None,
 }
 
 @derive(std.Json, std.Eq, Copy)

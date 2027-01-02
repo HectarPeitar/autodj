@@ -18,8 +18,9 @@ use autodj_protocol::{
     ORDER_QUEUE_METHOD, PAUSE_METHOD, PROTOCOL_VERSION, QUEUE_CRATE_METHOD,
     REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD,
     SESSION_LIVE_EVENT, SESSION_SNAPSHOT_EVENT, SET_MASTER_GAIN_METHOD, SET_ORDER_MODE_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    TrackArtResponse, TrackWaveformResponse, TransitionState, TransportState,
+    SET_PLANNED_LENGTH_METHOD, SET_QUEUE_END_BEHAVIOR_METHOD, START_METHOD, STOP_METHOD,
+    QueueEndBehavior, SessionLiveEvent, SessionSnapshot, TrackArtResponse, TrackWaveformResponse,
+    TransitionState, TransportState,
 };
 
 use common::{TempDir, driver_command, write_fixture_wav, write_wav};
@@ -2576,6 +2577,79 @@ fn terminal_brain_client_triggers_next_and_observes_progress_and_following_prelo
             .any(|snapshot| snapshot["playback_state"] == "stopped"),
         "expected a stopped snapshot: {stdout}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_persists_queue_end_behavior_across_relaunches() {
+    let temp = TempDir::new("brain-queue-end-settings");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-settings",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+while read line; do :; done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    match handshake_and_snapshot(&mut brain) {
+        Message::Event(event) => {
+            let snapshot: SessionSnapshot =
+                serde_json::from_value(event.data).expect("initial snapshot");
+            assert_eq!(snapshot.queue_end_behavior, QueueEndBehavior::Repeat);
+            assert_eq!(snapshot.engine_version.as_deref(), Some("0.1.0"));
+        }
+        other => panic!("expected initial snapshot, got {other:?}"),
+    }
+    brain.send(&Message::request(
+        1,
+        SET_QUEUE_END_BEHAVIOR_METHOD,
+        serde_json::json!({"queue_end_behavior": "stop"}),
+    ));
+    let mut responded = false;
+    let mut updated = false;
+    while !(responded && updated) {
+        match brain.read_message() {
+            Message::Response(response) if response.id == 1 => {
+                assert!(
+                    response.error.is_none(),
+                    "set_queue_end_behavior: {response:?}"
+                );
+                responded = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot");
+                if snapshot.queue_end_behavior == QueueEndBehavior::Stop {
+                    updated = true;
+                }
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message after set_queue_end_behavior: {other:?}"),
+        }
+    }
+    let settings_path = root.join("config/autodj/settings.json");
+    let saved = fs::read_to_string(&settings_path).expect("settings file");
+    assert!(
+        saved.contains("\"queue_end_behavior\":\"stop\""),
+        "settings: {saved}"
+    );
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+
+    let mut relaunched = BrainProcess::spawn(root, &library, Some(&fake));
+    match handshake_and_snapshot(&mut relaunched) {
+        Message::Event(event) => {
+            let snapshot: SessionSnapshot =
+                serde_json::from_value(event.data).expect("relaunched snapshot");
+            assert_eq!(snapshot.queue_end_behavior, QueueEndBehavior::Stop);
+            assert_eq!(snapshot.engine_version.as_deref(), Some("0.1.0"));
+        }
+        other => panic!("expected relaunched snapshot, got {other:?}"),
+    }
+    let (status, stderr) = relaunched.finish();
+    assert!(status.success(), "stderr: {stderr}");
 }
 
 #[cfg(unix)]

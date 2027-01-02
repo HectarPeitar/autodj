@@ -138,15 +138,20 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
         },
     }
     let engine_buffer = std.bytes.Bytes.with_capacity(4096)
-    if !engine_handshake(mut logs, mut engine, mut engine_buffer) {
-        close_engine(engine)
-        logs.session_end("engine_handshake_failed", 1u8)
-        logs.close()
-        return 1
+    let engine_version = match engine_handshake(mut logs, mut engine, mut engine_buffer) {
+        .Some(version) => version,
+        .None => {
+            close_engine(engine)
+            logs.session_end("engine_handshake_failed", 1u8)
+            logs.close()
+            return 1
+        },
     }
 
     let session = Session.new()
     session.log_directory = logs.log_directory.clone()
+    session.engine_version = .Some(engine_version)
+    session.queue_end_behavior = load_queue_end_behavior()
     if !send_snapshot(mut logs, session) {
         close_engine(engine)
         logs.session_end("initial_snapshot_failed", 0u8)
@@ -347,6 +352,8 @@ fn run_session(ui_ch: std.sync.Channel<UiEvent>) -> u8 needs { std.sys.Stdio, st
                                     handle_order_queue_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.SET_PLANNED_LENGTH_METHOD {
                                     handle_set_planned_length_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id, params)
+                                } else if method == protocol.SET_QUEUE_END_BEHAVIOR_METHOD {
+                                    handle_set_queue_end_behavior_intent(mut logs, mut session, id, params)
                                 } else if method == protocol.START_METHOD {
                                     handle_start_intent(mut logs, mut engine, mut session, mut pending, mut next_engine_id, id)
                                 } else if method == protocol.PAUSE_METHOD {
@@ -818,7 +825,11 @@ fn decide_playback_continuation(
     let planned_stop = false
     if session.planned_tail_final {
         planned_stop = true
-        log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+        let reason = match session.planned_length_seconds {
+            .Some(_) => "planned_end",
+            .None => "queue_end_stop",
+        }
+        log_next_track(mut logs, session, reason, .Some(elapsed))
     } else if session.current_track_id is .None {
         if session.queue.len() > 0u64 {
             session.pass_number = prior_pass_number
@@ -829,7 +840,7 @@ fn decide_playback_continuation(
                 log_ordering(mut logs, session, cleared_reason)
                 log_next_track(mut logs, session, cleared_reason, .Some(elapsed))
             }
-        } else if should_start_fresh_pass(elapsed, session.planned_length_seconds) {
+        } else if should_start_fresh_pass(elapsed, session.planned_length_seconds, session.queue_end_behavior) {
             session.pass_number = prior_pass_number
             session.fresh_pass_active = prior_fresh_pass_active
             session.started_at_seconds = prior_started_at
@@ -840,7 +851,11 @@ fn decide_playback_continuation(
             }
         } else {
             planned_stop = true
-            log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+            let reason = match session.planned_length_seconds {
+                .Some(_) => "planned_end",
+                .None => "queue_end_stop",
+            }
+            log_next_track(mut logs, session, reason, .Some(elapsed))
         }
     }
     ContinuationDecision { start: start, planned_stop: planned_stop }

@@ -102,12 +102,14 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("phrase-pending", scene_phrase_pending),
     ("fade", scene_fade),
     ("fallback", scene_fallback),
+    ("settings", scene_settings),
     ("error", scene_error),
 ];
 
 fn scene_idle(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
+    state.brain_version = Some("0.1.0".to_string());
     state.snapshot = idle_snapshot();
     state.library = library_snapshot();
     state.shutdown();
@@ -199,6 +201,7 @@ fn fixture_cover_pixels() -> Pixels {
 fn scene_playing(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
+    state.brain_version = Some("0.1.0".to_string());
     state.snapshot = active_snapshot();
     state.library = library_snapshot();
     state.live = Some(live_event());
@@ -314,6 +317,11 @@ fn scene_fallback(state: &mut State) {
         track_id: Some(1_000_001),
         path: None,
     });
+}
+
+fn scene_settings(state: &mut State) {
+    scene_playing(state);
+    state.settings_open = true;
 }
 
 fn scene_error(state: &mut State) {

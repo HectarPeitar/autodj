@@ -615,6 +615,34 @@ pub fn handle_set_planned_length_intent(
     }
 }
 
+pub fn handle_set_queue_end_behavior_intent(
+    mut logs: SessionLog,
+    mut session: Session,
+    id: u64,
+    params: std.json.Value,
+) -> Outcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    match decode_ui_params<protocol.SetQueueEndBehaviorRequest>(params) {
+        .Some(request) => {
+            session.set_queue_end_behavior(request.queue_end_behavior)
+            if !save_queue_end_behavior(request.queue_end_behavior) {
+                let message = "failed to save the Queue-end setting"
+                logs.warning("settings_save_failed", message, .None)
+                session.record_warning("settings_save_failed", message, .None)
+            } else {
+                session.clear_warning_code("settings_save_failed")
+            }
+            if reply_ok_and_snapshot(mut logs, id, session) { .Continue } else { .ExitOk }
+        },
+        .None => {
+            if reply_error(mut logs, id, "invalid_request", "invalid set_queue_end_behavior params") {
+                .Continue
+            } else {
+                .ExitOk
+            }
+        },
+    }
+}
+
 pub fn handle_start_intent(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,

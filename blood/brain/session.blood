@@ -13,6 +13,7 @@ pub struct Session {
     pub queue: Vec<u64>,
     pub pins: Vec<u64>,
     pub queue_ordered: bool,
+    pub queue_end_behavior: protocol.QueueEndBehavior,
     pub track_features: Vec<protocol.TrackFeatures>,
     pub library_tracks: Vec<protocol.LibraryTrack>,
     pub crates: Vec<protocol.Crate>,
@@ -40,6 +41,7 @@ pub struct Session {
     pub played_tracks: Vec<u64>,
     pub pending_crate_queue: Option<PendingCrateQueue>,
     pub log_directory: Option<str>,
+    pub engine_version: Option<str>,
     pub last_arm_plan: Option<protocol.MixPlan>,
     pub last_audio_error: Option<str>,
     pub last_ordering: Vec<ordering.Placement>,
@@ -106,6 +108,7 @@ pub fn Session.new() -> Session {
         queue: [],
         pins: [],
         queue_ordered: false,
+        queue_end_behavior: .Repeat,
         track_features: [],
         library_tracks: [],
         crates: [],
@@ -133,6 +136,7 @@ pub fn Session.new() -> Session {
         played_tracks: [],
         pending_crate_queue: .None,
         log_directory: .None,
+        engine_version: .None,
         last_arm_plan: .None,
         last_audio_error: .None,
         last_ordering: [],
@@ -147,6 +151,7 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         queue: s.queue.clone(),
         pins: s.pins.clone(),
         queue_ordered: s.queue_ordered,
+        queue_end_behavior: s.queue_end_behavior,
         track_features: s.track_features.clone(),
         current_track_id: s.current_track_id,
         next_track_id: s.next_track_id,
@@ -163,6 +168,7 @@ pub fn Session.snapshot(s: Session) -> protocol.SessionSnapshot {
         warnings: s.warnings.clone(),
         errors: s.errors.clone(),
         log_directory: s.log_directory.clone(),
+        engine_version: s.engine_version.clone(),
     }
 }
 
@@ -945,11 +951,16 @@ pub fn Session.clear_warning_code(mut s: Session, code: str) -> () {
 pub fn should_start_fresh_pass(
     elapsed_seconds: f64,
     planned_length_seconds: Option<f64>,
+    queue_end_behavior: protocol.QueueEndBehavior,
 ) -> bool {
     match planned_length_seconds {
-        .None => true,
+        .None => queue_end_behavior == protocol.QueueEndBehavior.Repeat,
         .Some(planned) => elapsed_seconds < planned,
     }
+}
+
+pub fn Session.set_queue_end_behavior(mut s: Session, behavior: protocol.QueueEndBehavior) -> () {
+    s.queue_end_behavior = behavior
 }
 
 pub fn Session.set_planned_length(
@@ -1231,8 +1242,8 @@ priv fn Session.fresh_pass_input(
         history: s.artist_history(last_played),
         previous_track_id: last_played,
         pass_number: pass_number,
-        pins: s.pins.clone(),
-        old_queue: s.queue.clone(),
+        pins: [],
+        old_queue: [],
         mixing: ordering.Mixing.Harmonic,
     }
 }

@@ -2,8 +2,8 @@
 
 use autodj_protocol::{
     AnalysisStatus, ArmMode, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
-    MixPlanFallbackReason, PreloadLock, SessionLiveEvent, SessionSnapshot, TrackFeatures,
-    TransitionState, TransitionStatus, TransportState,
+    MixPlanFallbackReason, PreloadLock, PROTOCOL_VERSION, QueueEndBehavior, SessionLiveEvent,
+    SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -65,6 +65,9 @@ pub fn view(state: &State, _: &mut Cx<State>) -> El {
     if state.planned_length_dialog_open {
         root = root.child(planned_length_dialog_overlay(&k, state));
     }
+    if state.settings_open {
+        root = root.child(settings_dialog_overlay(&k, state));
+    }
     if state.stop_confirmation {
         root = root.child(stop_dialog_overlay(&k));
     }
@@ -97,6 +100,7 @@ fn top_bar(k: &Kit, state: &State) -> El {
         .radius(4.0)
         .border(1.0, k.border_soft)
         .center()
+        .on_press(|state: &mut State| state.open_settings())
         .child(
             el().size(13.0, 13.0)
                 .radius(7.0)
@@ -1642,8 +1646,11 @@ fn library_rail(k: &Kit, state: &State) -> El {
         .unwrap_or_else(|| "No session log yet".to_string());
     let log_line = row()
         .key("log-folder")
+        .role("button")
+        .label("Open session log folder")
         .gap(5.0)
         .items_center()
+        .on_press(|state: &mut State, tx: &mut Tx| state.open_log_folder(tx))
         .child(folder_mark(k))
         .child(text(log_text).font(k.mono()).color(k.muted).truncate());
 
@@ -2313,6 +2320,187 @@ fn close_dialog_overlay(k: &Kit) -> El {
                 .child(confirm),
         );
     modal_scrim("close-dialog-scrim", panel)
+}
+
+fn settings_dialog_overlay(k: &Kit, state: &State) -> El {
+    let k = *k;
+    let behavior = state.snapshot.queue_end_behavior;
+    let option = |key: &'static str,
+                  title: &'static str,
+                  description: &'static str,
+                  value: QueueEndBehavior| {
+        let selected = behavior == value;
+        row()
+            .key(key)
+            .role("button")
+            .label(format!("Queue end behaviour: {title}"))
+            .a11y_selected(selected)
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(8.0)
+            .items_center()
+            .radius(4.0)
+            .fill(if selected { k.accent_soft } else { k.panel_deep })
+            .border(1.0, if selected { k.accent } else { k.border })
+            .on_press(move |state: &mut State| state.set_queue_end_behavior(value))
+            .child(
+                el().size(12.0, 12.0)
+                    .radius(6.0)
+                    .border(2.0, if selected { k.accent } else { k.dim })
+                    .center()
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(if selected { k.accent } else { Color::TRANSPARENT }),
+                    ),
+            )
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(
+                        text(title)
+                            .font(TextStyle::new(12.0, 600.0))
+                            .color(k.text),
+                    )
+                    .child(
+                        text(description)
+                            .font(TextStyle::new(10.5, 400.0))
+                            .color(k.muted),
+                    ),
+            )
+    };
+    let log_path = state
+        .snapshot
+        .log_directory
+        .clone()
+        .unwrap_or_else(|| "No session log yet".to_string());
+    let log_open = button_placeholder(k, "settings-log-folder", "Open", false, false, true)
+        .h(24.0)
+        .px(8.0)
+        .on_press(|state: &mut State, tx: &mut Tx| state.open_log_folder(tx));
+    let audio_status = if let Some(error) = state
+        .snapshot
+        .errors
+        .iter()
+        .find(|error| error.code == "audio_error")
+    {
+        format!("Audio error · {}", error.message)
+    } else {
+        match state.snapshot.playback_state {
+            TransportState::Playing => "Default output · playing".to_string(),
+            TransportState::Paused => "Default output · paused".to_string(),
+            TransportState::Stopped => "Default output · ready".to_string(),
+        }
+    };
+    let engine_status = match state.connection {
+        ConnectionState::Connecting => "Connecting…".to_string(),
+        ConnectionState::Failed { .. } => "Stopped".to_string(),
+        ConnectionState::Connected => format!(
+            "Library open · {} tracks · {} crates",
+            state.library.tracks.len(),
+            state.library.crates.len()
+        ),
+    };
+    let versions = format!(
+        "UI {} · Brain {} · Engine {} · Protocol {}",
+        env!("CARGO_PKG_VERSION"),
+        state.brain_version.as_deref().unwrap_or("—"),
+        state.snapshot.engine_version.as_deref().unwrap_or("—"),
+        PROTOCOL_VERSION
+    );
+    let kv_row = |key: &'static str, label: &'static str, value: String| {
+        row()
+            .key(key)
+            .w_full()
+            .gap(12.0)
+            .items_center()
+            .child(
+                text(label)
+                    .w(74.0)
+                    .font(TextStyle::new(10.5, 500.0))
+                    .color(k.dim),
+            )
+            .child(
+                text(value)
+                    .font(TextStyle::new(11.0, 400.0))
+                    .color(k.text_soft),
+            )
+    };
+    let panel = col()
+        .key("settings-dialog")
+        .role("dialog")
+        .label("Settings")
+        .modal(true, |state: &mut State| state.close_settings())
+        .w(500.0)
+        .px(18.0)
+        .py(16.0)
+        .gap(10.0)
+        .radius(5.0)
+        .fill(k.panel)
+        .border(1.0, k.border)
+        .child(
+            text("Settings")
+                .key("settings-dialog-title")
+                .font(TextStyle::new(14.0, 600.0))
+                .color(k.text),
+        )
+        .child(
+            text("Queue end behaviour")
+                .font(TextStyle::new(11.0, 500.0))
+                .color(k.text_soft),
+        )
+        .child(option(
+            "queue-end-repeat",
+            "Repeat",
+            "Start a fresh Pass over the tracks already played in this Session.",
+            QueueEndBehavior::Repeat,
+        ))
+        .child(option(
+            "queue-end-stop",
+            "Stop",
+            "End the Session when the Queue drains.",
+            QueueEndBehavior::Stop,
+        ))
+        .child(
+            text("Repeat is the default. Saved on this machine and kept across launches.")
+                .font(TextStyle::new(10.0, 400.0))
+                .color(k.dim),
+        )
+        .child(el().w_full().h(1.0).fill(k.border_soft))
+        .child(
+            row()
+                .key("settings-log-folder-row")
+                .w_full()
+                .gap(12.0)
+                .items_center()
+                .child(
+                    text("Log folder")
+                        .w(74.0)
+                        .font(TextStyle::new(10.5, 500.0))
+                        .color(k.dim),
+                )
+                .child(
+                    text(log_path)
+                        .font(k.mono())
+                        .color(k.text_soft)
+                        .truncate(),
+                )
+                .child(log_open),
+        )
+        .child(kv_row("settings-audio-status", "Audio", audio_status))
+        .child(kv_row("settings-engine-status", "Engine", engine_status))
+        .child(kv_row("settings-versions", "Versions", versions))
+        .child(
+            row()
+                .w_full()
+                .justify_end()
+                .child(
+                    button_placeholder(k, "settings-done", "Done", true, false, true)
+                        .on_press(|state: &mut State, _tx: &mut Tx| state.close_settings()),
+                ),
+        );
+    modal_scrim("settings-dialog-scrim", panel)
 }
 
 fn small_bar_button(
@@ -5587,6 +5775,78 @@ mod tests {
         assert_eq!(text_for("deck-next-bpm"), "126");
         assert_eq!(text_for("deck-next-key"), "9A");
         assert_eq!(text_for("deck-next-time"), "-3:00");
+    }
+
+    #[test]
+    fn settings_dialog_shows_queue_end_log_status_versions_and_closes() {
+        let mut rt = render(scene_state("playing"));
+        assert!(!has_key(&rt, "settings-dialog"));
+        click_key(&mut rt, "settings-button", Mods::NONE);
+        assert!(has_key(&rt, "settings-dialog"));
+        assert!(has_key(&rt, "settings-dialog-title"));
+        for key in [
+            "queue-end-repeat",
+            "queue-end-stop",
+            "settings-log-folder",
+            "settings-audio-status",
+            "settings-engine-status",
+            "settings-versions",
+            "settings-done",
+        ] {
+            assert!(has_key(&rt, key), "missing settings element {key}");
+        }
+        let texts = all_text(&rt);
+        assert!(texts.contains("Queue end behaviour"), "texts: {texts}");
+        assert!(
+            texts.contains("Start a fresh Pass over the tracks already played in this Session."),
+            "texts: {texts}"
+        );
+        assert!(
+            texts.contains("End the Session when the Queue drains."),
+            "texts: {texts}"
+        );
+        assert!(texts.contains("logs/session-1"), "texts: {texts}");
+        assert!(texts.contains("Default output · playing"), "texts: {texts}");
+        assert!(
+            texts.contains("Library open · 5 tracks · 2 crates"),
+            "texts: {texts}"
+        );
+        assert!(texts.contains("UI 0.1.0"), "texts: {texts}");
+        assert!(texts.contains("Brain 0.1.0"), "texts: {texts}");
+        assert!(texts.contains("Engine 0.1.0"), "texts: {texts}");
+        assert!(texts.contains("Protocol 1"), "texts: {texts}");
+        let repeat = element_by_key(&rt, "queue-end-repeat");
+        assert_eq!(repeat.label.as_deref(), Some("Queue end behaviour: Repeat"));
+        click_key(&mut rt, "queue-end-stop", Mods::NONE);
+        assert!(has_key(&rt, "settings-dialog"));
+        click_key(&mut rt, "settings-done", Mods::NONE);
+        assert!(!has_key(&rt, "settings-dialog"));
+
+        let mut stopped = scene_state("settings");
+        stopped.snapshot.queue_end_behavior = QueueEndBehavior::Stop;
+        stopped.snapshot.errors.push(Diagnostic {
+            code: "audio_error".into(),
+            message: "output device lost".into(),
+            track_id: None,
+            path: None,
+        });
+        let rt = render(stopped);
+        let texts = all_text(&rt);
+        assert!(
+            texts.contains("Audio error · output device lost"),
+            "texts: {texts}"
+        );
+        let stop = element_by_key(&rt, "queue-end-stop");
+        assert_eq!(stop.label.as_deref(), Some("Queue end behaviour: Stop"));
+    }
+
+    #[test]
+    fn library_rail_log_folder_is_an_openable_link() {
+        let rt = render(scene_state("playing"));
+        let log_link = element_by_key(&rt, "log-folder");
+        assert_eq!(log_link.role, "button");
+        assert_eq!(log_link.label.as_deref(), Some("Open session log folder"));
+        assert!(all_text(&rt).contains("1 warning · 1 error"));
     }
 
     #[test]

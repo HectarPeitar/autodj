@@ -86,7 +86,10 @@ pub fn ui_handshake(mut logs: SessionLog, ui_ch: std.sync.Channel<UiEvent>) -> b
                     return false
                 },
             }
-            accept_handshake(mut logs, parsed, line, "UI client")
+            match accept_handshake(mut logs, parsed, line, "UI client") {
+                .Some(_) => true,
+                .None => false,
+            }
         },
         .Eof => {
             let reason = "expected UI handshake, got end of input"

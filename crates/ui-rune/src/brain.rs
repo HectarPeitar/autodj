@@ -18,7 +18,7 @@ pub const UI_SENDER_NAME: &str = "autodj-ui-rune";
 
 #[derive(Debug)]
 pub enum BrainEvent {
-    Connected,
+    Connected { version: String },
     Snapshot(SessionSnapshot),
     Live(SessionLiveEvent),
     LibrarySnapshot(LibrarySnapshot),
@@ -240,7 +240,9 @@ fn read_brain(stdout: std::process::ChildStdout, sink: EventSink, shutting_down:
                                 break;
                             }
                             handshake_pending = false;
-                            sink(BrainEvent::Connected);
+                            sink(BrainEvent::Connected {
+                                version: handshake.sender.version,
+                            });
                         }
                         _ => {
                             failure = Some((
@@ -426,7 +428,7 @@ mod tests {
             }
             got
         };
-        assert!(matches!(events[0], BrainEvent::Connected));
+        assert!(matches!(events[0], BrainEvent::Connected { .. }));
         match &events[1] {
             BrainEvent::Snapshot(snapshot) => assert!(snapshot.pool.is_empty()),
             other => panic!("expected snapshot, got {other:?}"),

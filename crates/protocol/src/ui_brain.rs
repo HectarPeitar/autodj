@@ -18,6 +18,7 @@ pub const ORDER_QUEUE_METHOD: &str = "order_queue";
 pub const START_METHOD: &str = "start";
 pub const SET_ORDER_MODE_METHOD: &str = "set_order_mode";
 pub const SET_PLANNED_LENGTH_METHOD: &str = "set_planned_length";
+pub const SET_QUEUE_END_BEHAVIOR_METHOD: &str = "set_queue_end_behavior";
 pub const GET_TRACK_ART_METHOD: &str = "get_track_art";
 pub const GET_TRACK_WAVEFORM_METHOD: &str = "get_track_waveform";
 
@@ -91,6 +92,21 @@ pub struct SetPlannedLengthRequest {
     pub planned_length_seconds: Option<f64>,
 }
 
+/// What happens when the Queue drains without a planned set length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueEndBehavior {
+    #[default]
+    Repeat,
+    Stop,
+}
+
+/// Parameters of a [`SET_QUEUE_END_BEHAVIOR_METHOD`] intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetQueueEndBehaviorRequest {
+    pub queue_end_behavior: QueueEndBehavior,
+}
+
 /// One warning or error shown in a Session snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
@@ -156,6 +172,8 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub queue_ordered: bool,
     #[serde(default)]
+    pub queue_end_behavior: QueueEndBehavior,
+    #[serde(default)]
     pub track_features: Vec<TrackFeatures>,
     pub current_track_id: Option<usize>,
     pub next_track_id: Option<usize>,
@@ -180,6 +198,9 @@ pub struct SessionSnapshot {
     /// Directory holding this Session's `brain.jsonl` and `engine.jsonl`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_directory: Option<String>,
+    /// Engine build reported by the Engine handshake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_version: Option<String>,
 }
 
 /// Small live telemetry event emitted by the Brain while playing.

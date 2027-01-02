@@ -1,0 +1,58 @@
+/// Persisted Brain settings kept next to the Library under the app config.
+namespace autodj.brain
+
+@derive(std.Json, std.Eq, std.Copy)
+pub struct SettingsFile {
+    pub queue_end_behavior: protocol.QueueEndBehavior,
+}
+
+pub fn settings_file_path() -> Option<str> needs { std.sys.Env } {
+    let base = std.sys.config_dir()?
+    let flavor = std.path.host_flavor()
+    let dir = std.path.join_in(flavor, base, "autodj")
+    .Some(std.path.join_in(flavor, dir, "settings.json"))
+}
+
+pub fn load_queue_end_behavior() -> protocol.QueueEndBehavior needs { std.sys.Env, std.sys.Fs } {
+    let path = match settings_file_path() {
+        .Some(path) => path,
+        .None => return .Repeat,
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .Repeat,
+        std.Malformed { .. } => return .Repeat,
+    }
+    let settings: SettingsFile = try {
+        std.json.decode<SettingsFile>(text)?
+    } catch {
+        std.json.Bad { .. } => return .Repeat,
+    }
+    settings.queue_end_behavior
+}
+
+pub fn save_queue_end_behavior(behavior: protocol.QueueEndBehavior) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = match settings_file_path() {
+        .Some(path) => path,
+        .None => return false,
+    }
+    let parent: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    let parent_dir = match parent {
+        .Some(dir) => dir,
+        .None => return false,
+    }
+    let settings = SettingsFile { queue_end_behavior: behavior }
+    let text = std.json.encode(settings)
+    try {
+        std.sys.Fs.make_dir_all(parent_dir)?
+        std.sys.write_text(path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

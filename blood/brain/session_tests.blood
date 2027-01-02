@@ -6,6 +6,8 @@ test "initial Session snapshot is stopped with Energy aware defaults" {
     assert snapshot.queue.len() == 0u64
     assert snapshot.pins.len() == 0u64
     assert !snapshot.queue_ordered
+    assert snapshot.queue_end_behavior == protocol.QueueEndBehavior.Repeat
+    assert snapshot.engine_version is .None
     assert snapshot.track_features.len() == 0u64
     assert snapshot.current_track_id is .None
     assert snapshot.next_track_id is .None
@@ -30,6 +32,7 @@ test "initial snapshot encodes to the shared idle fixture fields" {
     assert encoded.contains("\"playback_state\":\"stopped\"")
     assert encoded.contains("\"order_mode\":\"energy_aware\"")
     assert encoded.contains("\"queue_ordered\":false")
+    assert encoded.contains("\"queue_end_behavior\":\"repeat\"")
     assert encoded.contains("\"pass_number\":0")
     assert encoded.contains("\"fresh_pass_active\":false")
     assert encoded.contains("\"preload_lock\":{\"active\":false,\"track_id\":null}")
@@ -2259,6 +2262,77 @@ test "repeated fresh passes keep every Pool track and never repeat consecutively
     assert stopped.next_track_id is .None
 }
 
+test "queue end Repeat starts a fresh pass while Stop ends the Session and planned length overrides" {
+    let repeat = start_session_with_tracks([10u64, 11u64, 12u64])
+    let started = Session.snapshot(repeat)
+    let first = started.current_track_id ?? 0u64
+    let second = started.queue[0u64]
+    let third = started.queue[1u64]
+    repeat.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: first })
+    assert repeat.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(first),
+        to_track_id: second,
+    })
+    assert Session.snapshot(repeat).next_track_id == .Some(third)
+    assert repeat.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(second),
+        to_track_id: third,
+    })
+    let drained = Session.snapshot(repeat)
+    assert drained.next_track_id is .None && drained.queue.len() == 0u64
+    assert should_start_fresh_pass(0.0, .None, repeat.queue_end_behavior)
+    let next = repeat.start_fresh_pass(.Some(third))
+    assert next is .Some(_)
+    assert Session.snapshot(repeat).fresh_pass_active
+    assert Session.snapshot(repeat).pass_number == 2u64
+
+    let stop = start_session_with_tracks([10u64, 11u64, 12u64])
+    stop.set_queue_end_behavior(protocol.QueueEndBehavior.Stop)
+    assert Session.snapshot(stop).queue_end_behavior == protocol.QueueEndBehavior.Stop
+    let started_stop = Session.snapshot(stop)
+    let stop_first = started_stop.current_track_id ?? 0u64
+    let stop_second = started_stop.queue[0u64]
+    let stop_third = started_stop.queue[1u64]
+    stop.apply_play_response(protocol.PlayResponse { deck: 0u64, track_id: stop_first })
+    assert stop.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(stop_first),
+        to_track_id: stop_second,
+    })
+    assert stop.apply_transition_finished(protocol.TransitionFinishedEvent {
+        from_track_id: .Some(stop_second),
+        to_track_id: stop_third,
+    })
+    assert !should_start_fresh_pass(0.0, .None, stop.queue_end_behavior)
+    stop.apply_planned_tail_stop()
+    assert Session.snapshot(stop).next_track_id is .None
+    assert stop.planned_tail_final
+    stop.apply_stop()
+    assert Session.snapshot(stop).playback_state == protocol.TransportState.Stopped
+    assert Session.snapshot(stop).current_track_id is .None
+    assert !Session.snapshot(stop).fresh_pass_active
+
+    let planned = start_session_with_tracks([10u64, 11u64])
+    planned.set_queue_end_behavior(protocol.QueueEndBehavior.Stop)
+    let _ = planned.set_planned_length(.Some(3600.0))?
+    assert should_start_fresh_pass(0.0, planned.planned_length_seconds, planned.queue_end_behavior)
+    assert !should_start_fresh_pass(3600.0, planned.planned_length_seconds, planned.queue_end_behavior)
+}
+
+test "fresh pass clears Pins and re-orders the Session Pool from scratch" {
+    let session = start_session_with_tracks([10u64, 11u64, 12u64])
+    session.pins = [1u64]
+    session.queue = [12u64, 10u64]
+    let next = session.start_fresh_pass(.Some(10u64))
+    assert next is .Some(_)
+    let fresh = Session.snapshot(session)
+    assert fresh.pins.len() == 0u64
+    assert fresh.fresh_pass_active
+    assert fresh.queue.len() == 2u64
+    assert !fresh.queue.contains(10u64)
+    assert fresh.queue.contains(11u64) && fresh.queue.contains(12u64)
+    assert fresh.next_track_id == .Some(fresh.queue[0u64])
+}
+
 test "planned tail compares the current natural end with the armed next mix window" {
     let session = Session.new()
     let _ = session.finish_analysis(sample_features_duration(10u64, 200.0))
@@ -2339,14 +2413,19 @@ test "planned tail clears upcoming Queue entries and lets the current track fini
     assert !session.planned_tail_final
 }
 
-test "planned-end policy starts a fresh pass only before the planned end" {
-    assert should_start_fresh_pass(0.0, .None)
-    assert should_start_fresh_pass(100000.0, .None)
-    assert should_start_fresh_pass(0.0, .Some(100.0))
-    assert should_start_fresh_pass(99.5, .Some(100.0))
-    assert !should_start_fresh_pass(100.0, .Some(100.0))
-    assert !should_start_fresh_pass(100.5, .Some(100.0))
-    assert !should_start_fresh_pass(0.0, .Some(0.0))
+test "queue end policy repeats or stops and planned length overrides it" {
+    assert should_start_fresh_pass(0.0, .None, protocol.QueueEndBehavior.Repeat)
+    assert should_start_fresh_pass(100000.0, .None, protocol.QueueEndBehavior.Repeat)
+    assert !should_start_fresh_pass(0.0, .None, protocol.QueueEndBehavior.Stop)
+    assert !should_start_fresh_pass(100000.0, .None, protocol.QueueEndBehavior.Stop)
+    // A planned set length still starts Repeat passes before the target, even with Stop.
+    for behavior in [protocol.QueueEndBehavior.Repeat, protocol.QueueEndBehavior.Stop] {
+        assert should_start_fresh_pass(0.0, .Some(100.0), behavior)
+        assert should_start_fresh_pass(99.5, .Some(100.0), behavior)
+        assert !should_start_fresh_pass(100.0, .Some(100.0), behavior)
+        assert !should_start_fresh_pass(100.5, .Some(100.0), behavior)
+        assert !should_start_fresh_pass(0.0, .Some(0.0), behavior)
+    }
 }
 
 test "planned length can be set, changed mid-session and cleared with validation" {
@@ -2368,12 +2447,12 @@ test "planned length can be set, changed mid-session and cleared with validation
     assert session.elapsed_seconds(90.0) == 0.0
     let _ = session.set_planned_length(.Some(20.0))?
     assert Session.snapshot(session).planned_length_seconds == .Some(20.0)
-    assert !should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds)
+    assert !should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds, session.queue_end_behavior)
     let _ = session.set_planned_length(.Some(60.0))?
-    assert should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds)
+    assert should_start_fresh_pass(session.elapsed_seconds(145.5), session.planned_length_seconds, session.queue_end_behavior)
     let _ = session.set_planned_length(.None)?
     assert Session.snapshot(session).planned_length_seconds is .None
-    assert should_start_fresh_pass(session.elapsed_seconds(145.5), Session.snapshot(session).planned_length_seconds)
+    assert should_start_fresh_pass(session.elapsed_seconds(145.5), Session.snapshot(session).planned_length_seconds, session.queue_end_behavior)
 
     let rejected_negative = try {
         let _ = session.set_planned_length(.Some(-1.0))?
@@ -2619,7 +2698,7 @@ test "changing Order mode during the Preload lock preserves next and its plan an
     assert after.transition == transition_before
 }
 
-test "fresh passes preserve pinned Queue entries" {
+test "fresh passes clear Pins and reorder the Pool from scratch" {
     let session = Session.new()
     queue_analysed(mut session, sample_features_with(10u64, 120.0, "8A"))
     queue_analysed(mut session, sample_features_with(11u64, 121.0, "8A"))
@@ -2635,8 +2714,9 @@ test "fresh passes preserve pinned Queue entries" {
     let fresh = Session.snapshot(session)
     assert fresh.pass_number == 3u64
     assert fresh.fresh_pass_active
-    assert fresh.queue[2u64] == 13u64
-    assert fresh.pins == [2u64]
+    assert fresh.pins.len() == 0u64
+    assert fresh.queue.len() == 3u64
+    assert fresh.queue.contains(11u64) && fresh.queue.contains(12u64) && fresh.queue.contains(13u64)
 
     session.apply_stop()
     assert Session.snapshot(session).pins.len() == 0u64
@@ -2763,7 +2843,7 @@ test "fresh-pass explanations match the final Queue and never claim the head was
     assert session.last_ordering[0u64].position == 0u64
 }
 
-test "Pins survive Energy aware re-planning and fresh passes with artist variety" {
+test "Pins survive Energy aware re-planning and clear on fresh passes with artist variety" {
     let session = Session.new()
     analyse_artist_track(mut session, 10u64, .Some(7u8), .Some("artist-a"))
     analyse_artist_track(mut session, 11u64, .Some(3u8), .Some("artist-b"))
@@ -2783,8 +2863,8 @@ test "Pins survive Energy aware re-planning and fresh passes with artist variety
     session.pass_number = 1u64
     let _ = session.start_fresh_pass(.Some(last_played))
     let fresh = Session.snapshot(session)
-    assert fresh.pins == [1u64]
-    assert fresh.queue[1u64] == pinned_id
+    assert fresh.pins.len() == 0u64
+    assert fresh.queue.contains(pinned_id)
     assert fresh.pass_number == 2u64
     assert fresh.fresh_pass_active
 }

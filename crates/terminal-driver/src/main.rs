@@ -9,12 +9,12 @@ use autodj_protocol::{
     DELETE_CRATE_METHOD, DeleteCrateRequest, Event, IMPORT_LIBRARY_METHOD, ImportLibraryRequest,
     MOVE_QUEUE_ENTRY_METHOD, MixPlanFallbackReason, MixPlanResponse, MixPlanStart,
     MoveQueueEntryRequest, NEXT_METHOD, ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD,
-    PhraseFeatures, QUEUE_CRATE_METHOD, QueueCrateRequest, REANALYSE_TRACKS_METHOD,
-    REMOVE_FROM_CRATE_METHOD,
-    REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
-    RemoveQueueEntryRequest, RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
-    SetPlannedLengthRequest, TransportState,
+    PhraseFeatures, QUEUE_CRATE_METHOD, QueueCrateRequest, QueueEndBehavior,
+    REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD, REMOVE_QUEUE_ENTRY_METHOD,
+    RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest, RemoveQueueEntryRequest,
+    RenameCrateRequest, SESSION_SNAPSHOT_EVENT, SET_ORDER_MODE_METHOD, SET_PLANNED_LENGTH_METHOD,
+    SET_QUEUE_END_BEHAVIOR_METHOD, START_METHOD, STOP_METHOD, SessionSnapshot, SetOrderModeRequest,
+    SetPlannedLengthRequest, SetQueueEndBehaviorRequest, TransportState,
 };
 use autodj_terminal_driver::{AnalysisEvent, BrainClient, ClientError, EngineClient, EngineError};
 use serde_json::{Value, json};
@@ -940,6 +940,13 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
             .map_err(|error| format!("invalid set_planned_length params: {error}"))?;
             Ok(to_params(SET_PLANNED_LENGTH_METHOD, params))
         }
+        "set_queue_end_behavior" if args.len() == 2 => {
+            let queue_end_behavior: QueueEndBehavior = serde_json::from_value(json!(args[1]))
+                .map_err(|error| format!("invalid queue end behaviour {:?}: {error}", args[1]))?;
+            let params = serde_json::to_value(SetQueueEndBehaviorRequest { queue_end_behavior })
+                .map_err(|error| format!("invalid set_queue_end_behavior params: {error}"))?;
+            Ok(to_params(SET_QUEUE_END_BEHAVIOR_METHOD, params))
+        }
         "wait" if args.len() == 2 => {
             let millis: u64 = args[1]
                 .parse()
@@ -963,6 +970,7 @@ fn parse_brain_args(args: &[String]) -> Result<BrainCommand, String> {
         "remove_queue_entry" => Err(usage("remove_queue_entry <position>")),
         "set_order_mode" => Err(usage("set_order_mode <mode>")),
         "set_planned_length" => Err(usage("set_planned_length <seconds|none>")),
+        "set_queue_end_behavior" => Err(usage("set_queue_end_behavior <repeat|stop>")),
         "wait" => Err(usage("wait <milliseconds>")),
         other => Err(format!("unknown command: {other}")),
     }

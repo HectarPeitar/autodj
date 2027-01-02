@@ -1,0 +1,40 @@
+namespace autodj.brain
+
+test "queue end setting defaults to Repeat and persists Stop across reloads" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.with_prefix("autodj-settings")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.unset("APPDATA")
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+
+        let path = settings_file_path() ?? ""
+        assert path.contains("autodj")
+        assert path.contains("settings.json")
+        assert load_queue_end_behavior() == protocol.QueueEndBehavior.Repeat
+
+        assert save_queue_end_behavior(.Stop)
+        assert std.sys.Fs.exists(path)?
+        assert load_queue_end_behavior() == protocol.QueueEndBehavior.Stop
+
+        assert save_queue_end_behavior(.Repeat)
+        assert load_queue_end_behavior() == protocol.QueueEndBehavior.Repeat
+    }
+}
+
+test "unreadable queue end settings fall back to Repeat" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let temp = std.r#test.TempDir.with_prefix("autodj-settings-bad")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path()
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.unset("APPDATA")
+        std.sys.Env.Test.unset("LOCALAPPDATA")
+
+        assert save_queue_end_behavior(.Stop)
+        let path = settings_file_path() ?? ""
+        std.sys.write_text(path, "{not json")?
+        assert load_queue_end_behavior() == protocol.QueueEndBehavior.Repeat
+    }
+}

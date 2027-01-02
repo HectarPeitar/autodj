@@ -324,13 +324,17 @@ pub fn handle_transition_finished_event(
                     match session.current_track_id {
                         .Some(current_id) => {
                             let elapsed = session.elapsed_seconds(clock_seconds())
-                            if should_start_fresh_pass(elapsed, session.planned_length_seconds) {
+                            if should_start_fresh_pass(elapsed, session.planned_length_seconds, session.queue_end_behavior) {
                                 let _ = session.start_fresh_pass(.Some(current_id))
                                 log_ordering(mut logs, session, "fresh_pass")
                                 log_next_track(mut logs, session, "fresh_pass", .Some(elapsed))
                             } else {
                                 session.apply_planned_tail_stop()
-                                log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+                                let reason = match session.planned_length_seconds {
+                                    .Some(_) => "planned_end",
+                                    .None => "queue_end_stop",
+                                }
+                                log_next_track(mut logs, session, reason, .Some(elapsed))
                             }
                         },
                         .None => (),

@@ -13,11 +13,12 @@ use autodj_protocol::{
     GET_TRACK_WAVEFORM_METHOD, IMPORT_LIBRARY_METHOD, ImportLibraryRequest, LibrarySnapshot,
     LibraryTrack, MOVE_QUEUE_ENTRY_METHOD, MasterGainRequest, MoveQueueEntryRequest, NEXT_METHOD,
     ORDER_QUEUE_METHOD, OrderMode, PAUSE_METHOD, PreloadLock, QUEUE_CRATE_METHOD,
-    QueueCrateRequest, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
+    QueueCrateRequest, QueueEndBehavior, REANALYSE_TRACKS_METHOD, REMOVE_FROM_CRATE_METHOD,
     REMOVE_QUEUE_ENTRY_METHOD, RENAME_CRATE_METHOD, RESUME_METHOD, ReanalyseTracksRequest,
     RemoveQueueEntryRequest, RenameCrateRequest, RequestId, SET_MASTER_GAIN_METHOD,
-    SET_PLANNED_LENGTH_METHOD, START_METHOD, STOP_METHOD, SessionLiveEvent, SessionSnapshot,
-    SetPlannedLengthRequest, TrackArtRequest, TrackArtResponse, TrackFeatures,
+    SET_PLANNED_LENGTH_METHOD, SET_QUEUE_END_BEHAVIOR_METHOD, START_METHOD, STOP_METHOD,
+    SessionLiveEvent, SessionSnapshot, SetPlannedLengthRequest, SetQueueEndBehaviorRequest,
+    TrackArtRequest, TrackArtResponse, TrackFeatures,
     TrackWaveformRequest, TrackWaveformResponse, TransitionState, TransitionStatus,
     TransportState,
 };
@@ -163,6 +164,7 @@ pub(crate) struct LingeringCrossover {
 
 pub struct State {
     pub connection: ConnectionState,
+    pub brain_version: Option<String>,
     pub snapshot: SessionSnapshot,
     pub library: LibrarySnapshot,
     pub live: Option<SessionLiveEvent>,
@@ -182,6 +184,7 @@ pub struct State {
     pub(crate) ordering_dialog: Option<OrderingDialog>,
     pub(crate) stop_confirmation: bool,
     pub(crate) close_confirmation: bool,
+    pub(crate) settings_open: bool,
     pub(crate) planned_length_menu_open: bool,
     pub(crate) planned_length_dialog_open: bool,
     pub(crate) planned_length_input: TextEdit,
@@ -211,6 +214,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             connection: ConnectionState::Connecting,
+            brain_version: None,
             snapshot: empty_snapshot(),
             library: LibrarySnapshot::default(),
             live: None,
@@ -230,6 +234,7 @@ impl Default for State {
             ordering_dialog: None,
             stop_confirmation: false,
             close_confirmation: false,
+            settings_open: false,
             planned_length_menu_open: false,
             planned_length_dialog_open: false,
             planned_length_input: TextEdit::new(""),
@@ -946,6 +951,33 @@ impl State {
         self.set_planned_length(Some(seconds));
     }
 
+    pub fn open_settings(&mut self) {
+        self.settings_open = true;
+        self.planned_length_menu_open = false;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.settings_open = false;
+    }
+
+    pub fn set_queue_end_behavior(&mut self, behavior: QueueEndBehavior) {
+        let params = serde_json::to_value(SetQueueEndBehaviorRequest {
+            queue_end_behavior: behavior,
+        })
+        .expect("set_queue_end_behavior params serialize");
+        self.send_intent(SET_QUEUE_END_BEHAVIOR_METHOD, params);
+    }
+
+    pub fn open_log_folder(&mut self, tx: &mut Tx) {
+        let Some(directory) = self.snapshot.log_directory.as_deref() else {
+            return;
+        };
+        if let Err(error) = tx.open_path(directory) {
+            self.action_error = Some(format!("Could not open log folder: {error}"));
+            self.sync_notices();
+        }
+    }
+
     fn set_planned_length(&mut self, seconds: Option<f64>) {
         let params = serde_json::to_value(SetPlannedLengthRequest {
             planned_length_seconds: seconds,
@@ -1367,12 +1399,15 @@ impl State {
     /// Applies a Brain event; returns whether the view changed.
     pub fn apply_event(&mut self, event: BrainEvent) -> bool {
         match event {
-            BrainEvent::Connected => match self.connection {
-                ConnectionState::Connecting => {
-                    self.connection = ConnectionState::Connected;
-                    true
+            BrainEvent::Connected { version } => {
+                self.brain_version = Some(version);
+                match self.connection {
+                    ConnectionState::Connecting => {
+                        self.connection = ConnectionState::Connected;
+                        true
+                    }
+                    _ => false,
                 }
-                _ => false,
             },
             BrainEvent::Snapshot(snapshot) => {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
@@ -1537,6 +1572,7 @@ impl State {
                 self.start_request = None;
                 self.retry_start_after_snapshot = false;
                 self.ordering_dialog = None;
+                self.settings_open = false;
                 self.lingering_crossover = None;
                 self.deck_lanes = [None, None];
                 self.connection = ConnectionState::Failed { code, message };
@@ -1778,6 +1814,7 @@ pub fn empty_snapshot() -> SessionSnapshot {
         queue: Vec::new(),
         pins: Vec::new(),
         queue_ordered: false,
+        queue_end_behavior: QueueEndBehavior::Repeat,
         track_features: Vec::new(),
         current_track_id: None,
         next_track_id: None,
@@ -1797,6 +1834,7 @@ pub fn empty_snapshot() -> SessionSnapshot {
         warnings: Vec::new(),
         errors: Vec::new(),
         log_directory: None,
+        engine_version: None,
     }
 }
 
@@ -2012,7 +2050,9 @@ mod tests {
     #[test]
     fn stopped_snapshot_after_playback_keeps_the_ui_connected() {
         let mut state = State::default();
-        state.apply_event(BrainEvent::Connected);
+        state.apply_event(BrainEvent::Connected {
+            version: "0.1.0".into(),
+        });
         state.apply_event(BrainEvent::Snapshot(playing_snapshot()));
         assert!(state.apply_event(BrainEvent::Snapshot(stopped_snapshot())));
         assert!(matches!(state.connection, ConnectionState::Connected));

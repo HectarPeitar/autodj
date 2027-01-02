@@ -122,6 +122,7 @@ test "ui_brain fixtures decode to every typed intent" {
         let lines = fixture_lines("ui_brain.jsonl")?
         let methods: Vec<str> = []
         let planned_lengths: Vec<Option<f64>> = []
+        let queue_end_behaviors: Vec<QueueEndBehavior> = []
         for line in lines {
             let message = Message.from_json_line(line)?
             match message {
@@ -153,6 +154,9 @@ test "ui_brain fixtures decode to every typed intent" {
                     } else if method == SET_PLANNED_LENGTH_METHOD {
                         let request = params_of<SetPlannedLengthRequest>(params)?
                         planned_lengths.push(request.planned_length_seconds)
+                    } else if method == SET_QUEUE_END_BEHAVIOR_METHOD {
+                        let request = params_of<SetQueueEndBehaviorRequest>(params)?
+                        queue_end_behaviors.push(request.queue_end_behavior)
                     } else if method == CREATE_CRATE_METHOD {
                         let request = params_of<CreateCrateRequest>(params)?
                         assert request.name == "Warm-up"
@@ -221,6 +225,7 @@ test "ui_brain fixtures decode to every typed intent" {
             STOP_METHOD,
             SET_ORDER_MODE_METHOD,
             SET_PLANNED_LENGTH_METHOD,
+            SET_QUEUE_END_BEHAVIOR_METHOD,
             CREATE_CRATE_METHOD,
             RENAME_CRATE_METHOD,
             DELETE_CRATE_METHOD,
@@ -234,6 +239,9 @@ test "ui_brain fixtures decode to every typed intent" {
         assert planned_lengths.len() == 2u64
         assert planned_lengths[0u64] == .Some(5400.0)
         assert planned_lengths[1u64] is .None
+        assert queue_end_behaviors.len() == 2u64
+        assert queue_end_behaviors[0u64] == QueueEndBehavior.Stop
+        assert queue_end_behaviors[1u64] == QueueEndBehavior.Repeat
     }
 }
 
@@ -261,6 +269,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.playback_state == TransportState.Stopped
         assert idle.order_mode == OrderMode.SmoothFlow
         assert !idle.queue_ordered
+        assert idle.queue_end_behavior == QueueEndBehavior.Repeat
         assert idle.planned_length_seconds is .None
         assert idle.master_gain == 0.5
         assert idle.pass_number == 0u64
@@ -270,12 +279,14 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert idle.analysis_progress.len() == 0u64
         assert idle.warnings.len() == 0u64 && idle.errors.len() == 0u64
         assert idle.log_directory is .None
+        assert idle.engine_version == .Some("0.1.0")
 
         let active = snapshots[1u64].clone()
         assert active.pool == [1000000u64, 1000001u64]
         assert active.queue == [1000001u64]
         assert active.pins == [0u64]
         assert active.queue_ordered
+        assert active.queue_end_behavior == QueueEndBehavior.Repeat
         assert active.track_features.len() == 2u64
         assert active.track_features[0u64].track_id == 1000000u64
         assert active.track_features[0u64].artist == .Some("artist-a")
@@ -316,6 +327,7 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert active.errors[0u64].code == "not_found"
         assert active.errors[0u64].path == .Some("/music/missing.wav")
         assert active.log_directory == .Some("logs/session-1")
+        assert active.engine_version == .Some("0.1.0")
 
         let opener = snapshots[2u64].clone()
         assert opener.playback_state == TransportState.Stopped
@@ -323,6 +335,8 @@ test "ui_brain snapshot fixtures decode to the full Session state" {
         assert opener.queue == [1000000u64, 1000001u64]
         assert opener.pins == [0u64]
         assert !opener.queue_ordered
+        assert opener.queue_end_behavior == QueueEndBehavior.Stop
+        assert opener.engine_version == .Some("0.1.0")
 
         let live_seen = false
         for line in lines {

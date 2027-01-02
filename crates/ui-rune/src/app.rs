@@ -1323,6 +1323,42 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
+    fn settings_dialog_sends_queue_end_behavior_intents() {
+        let dir = temp_dir("queue-end-intents");
+        let intents = dir.join("intents.jsonl");
+        let startup = vec![
+            snapshot_line(&fixtures::active_snapshot()),
+            Message::event(
+                LIBRARY_SNAPSHOT_EVENT,
+                serde_json::to_value(fixtures::library_snapshot()).expect("library JSON"),
+            )
+            .to_json_line(),
+        ];
+        let brain = fake_start_brain(&dir, &startup, &[], &[], &[]);
+        let mut rt = connect_start_brain(brain, vec![1_000_001]);
+
+        click_element(&mut rt, "settings-button");
+        assert!(rt.find("settings-dialog").is_some());
+        click_element(&mut rt, "queue-end-stop");
+        let captured = wait_for_intent(&intents, "\"queue_end_behavior\":\"stop\"");
+        assert!(
+            captured.contains("\"method\":\"set_queue_end_behavior\""),
+            "captured: {captured}"
+        );
+        click_element(&mut rt, "queue-end-repeat");
+        let captured = wait_for_intent(&intents, "\"queue_end_behavior\":\"repeat\"");
+        assert!(
+            captured.contains("\"queue_end_behavior\":\"stop\"")
+                && captured.contains("\"queue_end_behavior\":\"repeat\""),
+            "captured: {captured}"
+        );
+        click_element(&mut rt, "settings-done");
+        assert!(rt.find("settings-dialog").is_none());
+        close_after_test(&mut rt);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn playing_queue_edits_send_intents_without_the_ordering_dialog_and_apply_reordered_next() {
         use std::os::unix::fs::PermissionsExt;
 

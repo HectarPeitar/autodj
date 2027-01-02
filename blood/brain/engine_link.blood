@@ -124,9 +124,9 @@ pub fn engine_handshake(
     mut logs: SessionLog,
     mut engine: std.sys.IoChild,
     mut buffer: std.bytes.Bytes,
-) -> bool needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+) -> Option<str> needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     if !send_engine(mut logs, mut engine, local_handshake_message()) {
-        return false
+        return .None
     }
     match next_engine_line(mut engine, mut buffer, HANDSHAKE_TIMEOUT_NS) {
         .Line(line) => {
@@ -134,7 +134,7 @@ pub fn engine_handshake(
                 protocol.ProtocolError { message } => {
                     log("malformed engine handshake: ${message}: offending line \"${line}\"")
                     logs.engine_malformed_message(message, line)
-                    return false
+                    return .None
                 },
             }
             accept_handshake(mut logs, parsed, line, "engine")
@@ -142,24 +142,24 @@ pub fn engine_handshake(
         .Invalid(line) => {
             log("malformed engine handshake: invalid UTF-8: offending line \"${line}\"")
             logs.engine_malformed_message("invalid UTF-8", line)
-            false
+            .None
         },
         .Timeout => {
             let reason = "timed out waiting for the engine handshake"
             log(reason)
             logs.engine_handshake(false, reason, .None)
-            false
+            .None
         },
         .Eof => {
             let reason = "engine link closed before handshake"
             log(reason)
             logs.engine_handshake(false, reason, .None)
-            false
+            .None
         },
         .Failed(reason) => {
             log("failed to read the engine handshake: $reason")
             logs.engine_handshake(false, reason, .None)
-            false
+            .None
         },
     }
 }
