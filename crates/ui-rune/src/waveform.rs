@@ -91,7 +91,7 @@ pub(crate) struct WaveformPhrase {
     pub color: Color,
 }
 
-/// Port of the mockup's `PHRASE_COLORS` palette; unknown kinds fall back to Trim.
+/// Phrase-kind palette; unknown kinds fall back to Trim.
 pub(crate) fn phrase_color(kind: &str) -> Color {
     let hex = match kind {
         "Intro" => 0x4e6e8e,
@@ -1110,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn phrase_palette_matches_the_mockup_and_falls_back_to_trim() {
+    fn phrase_palette_has_expected_colors_and_falls_back_to_trim() {
         for (kind, hex) in [
             ("Intro", 0x4e6e8e),
             ("Verse", 0x3f7f9e),
