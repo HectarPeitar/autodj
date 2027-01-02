@@ -294,7 +294,7 @@ autodj/
 
 ### Phase 4: Rune UI
 
-Settled design: `docs/phase-4-ui.md`, ADR-0004.
+Settled design: `docs/phase-4-ui.md`, ADR-0004. Status: all Phase 4 items are implemented except manual phrase-plan crossover adjustment and the optional diagnostics view. The three-process smoke flow and the remaining real-window checks are in Phase 4.1.
 
 - [x] Rune shell connects to Brain and renders Session state.
 - [x] Persistent Library import, status and re-analysis.
@@ -304,7 +304,7 @@ Settled design: `docs/phase-4-ui.md`, ADR-0004.
 - [x] Transport Pause/Resume/Next/Stop, planned set length (final track lands near the target without a hard cut), Stop/close confirmations, warnings/errors/fallback display and Reset rules.
 - [x] Live telemetry at ~10 Hz (`session_live`) with position, Queue runout, planned-set countdown and master levels; Engine `set_master_gain` / `master_levels`; top-bar MASTER gain slider with visible handle and stereo VU meter.
 - [x] Protocol fixtures mirrored in Rust and Blood; Engine, Brain, terminal-driver, Rune headless and windowed WSLg tests for the completed slices above.
-- [ ] Queue-end behaviour setting (Repeat/Stop) in the Settings dialog, persisted across launches, with Stop and Repeat ending verification and the full three-process smoke flow.
+- [x] Queue-end behaviour setting (Repeat/Stop) in the Settings dialog, persisted across launches, with Stop and Repeat ending verification.
 - [x] Engine waveform summary and cover-art storage/reads; protocol/UI waveform and art queries; album art, full-track overview strips, aligned crossover preview, deck mini waveforms, phrase bands/mix markers and overlap chip.
 - [x] Keylock on both decks, Tempo reset after transitions and rate reset on load.
 - [ ] Manual phrase-plan crossover adjustment: incoming mix window and manual-override flag/override/reset intents, Brain validation/bar snapping/clamps/re-arm/logs, UI drags with `Custom` chip and `Reset`.
@@ -314,7 +314,7 @@ Manual Default fade adjustment is deferred to Phase 5.5.
 
 ### Phase 4.1: Real-app verification checklist
 
-Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); the Keylock/Tempo reset checks for #33 are complete (windowed WSLg audible pass). The Queue-end/Settings checks for #34 are complete (windowed WSLg audible pass). Audible output and Windows-device checks remain for the party build.
+Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); the Keylock/Tempo reset checks for #33 are complete (windowed WSLg audible pass). The Queue-end/Settings checks for #34 are complete (windowed WSLg audible pass). Later UI polish (track drag onto the Queue, incoming deck playhead, fixed left/right deck lanes, aligned transport/empty-state labels and a temporary high-DPI zoom with maximized startup) is covered by headless tests only; windowed re-check remains. Audible output and Windows-device checks remain for the party build.
 
 #### Waveforms, visuals and transitions (#32, #33, #37, #38)
 
@@ -327,8 +327,8 @@ Run these checks in the windowed Rune UI with the sibling Brain and Engine binar
 
 - [x] Settings gear opens the dialog with Queue-end behaviour (Repeat/Stop), log folder access, audio/engine status and versions; the Library rail shows session warnings/errors count and log folder; the Queue-end setting persists across relaunch.
 - [x] With Stop, the Session ends when the Queue drains; with Repeat (default), it starts a fresh Pass over tracks already played in this Session with Pins cleared, reordered automatically, never pulling unplayed Crate tracks; planned set length lands the final track near the target and lets it finish without a hard cut, regardless of Queue-end behaviour.
-- [ ] Three-process smoke flow succeeds without setup: import into Library → create/edit Crates (Queue unchanged) → build Queue → order → start → manually adjust and Reset a phrase-plan crossover → Pause/Resume → Next → Stop → test Repeat and Stop endings.
-- [ ] Build and launch the three Windows binaries side by side, repeat the smoke flow on the Windows default audio device, confirm `logs/<session-id>/brain.jsonl` and `engine.jsonl` contain the decisions/events, no orphan processes remain after close or link loss, and headless renders cover idle, analysing, unordered, ordered, ordering dialog, playing with Preload lock, custom crossover override and link-loss error.
+- [ ] Three-process smoke flow succeeds without setup: import into Library → create/edit Crates (Queue unchanged) → build Queue → order → start → manually adjust and Reset a phrase-plan crossover → Pause/Resume → Next → Stop → test Repeat and Stop endings. (The manual crossover step is blocked on manual phrase-plan crossover adjustment landing.)
+- [ ] Build and launch the three Windows binaries side by side, repeat the smoke flow on the Windows default audio device, confirm `logs/<session-id>/brain.jsonl` and `engine.jsonl` contain the decisions/events, no orphan processes remain after close or link loss, and headless renders cover idle, analysing, unordered, ordered, ordering dialog, playing with Preload lock, custom crossover override and link-loss error. (Custom crossover render is blocked on manual phrase-plan crossover adjustment landing.)
 - [ ] Drag/reorder and full-width waveform interactions feel responsive at both 1280×800 and 1100×720; record any Rune API gaps or workarounds before the party build.
 
 ### Phase 5: party readiness

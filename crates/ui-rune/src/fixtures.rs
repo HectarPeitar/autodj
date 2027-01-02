@@ -99,6 +99,7 @@ pub const SCENES: &[(&str, fn(&mut State))] = &[
     ("playing", scene_playing),
     ("overview", scene_overview),
     ("phrase", scene_phrase),
+    ("showcase", scene_showcase),
     ("phrase-pending", scene_phrase_pending),
     ("fade", scene_fade),
     ("fallback", scene_fallback),
@@ -247,6 +248,53 @@ fn scene_phrase(state: &mut State) {
             warning: None,
         }),
     );
+}
+
+fn scene_showcase(state: &mut State) {
+    scene_phrase(state);
+    state.snapshot.errors.clear();
+    let extra = [
+        (1_000_005, "artist-b", 205.0, 124.0, "10A", 7),
+        (1_000_006, "artist-c", 192.0, 128.0, "11A", 8),
+        (1_000_007, "artist-d", 224.0, 122.0, "9B", 6),
+        (1_000_008, "artist-e", 198.0, 130.0, "12A", 9),
+    ];
+    let base_track = state
+        .library
+        .tracks
+        .iter()
+        .find(|track| track.track_id == 1_000_001)
+        .cloned()
+        .expect("analysed fixture track");
+    let base_feature = state
+        .snapshot
+        .track_features
+        .iter()
+        .find(|feature| feature.track_id == 1_000_001)
+        .cloned()
+        .expect("fixture feature");
+    for (id, artist, duration, bpm, key, energy) in extra {
+        let mut track = base_track.clone();
+        track.track_id = id;
+        track.title = format!("Title {id}");
+        track.artist = Some(artist.to_string());
+        track.duration = duration;
+        track.bpm = bpm;
+        track.key = key.to_string();
+        track.energy_rating = Some(energy);
+        state.library.tracks.push(track);
+        let mut feature = base_feature.clone();
+        feature.track_id = id;
+        feature.artist = Some(artist.to_string());
+        feature.duration = duration;
+        feature.bpm = bpm;
+        feature.key = key.to_string();
+        feature.energy_rating = Some(energy);
+        state.snapshot.track_features.push(feature);
+        state.snapshot.queue.push(id);
+        state.snapshot.pool.push(id);
+    }
+    state.snapshot.queue = vec![1_000_001, 1_000_005, 1_000_006, 1_000_007, 1_000_008];
 }
 
 fn scene_phrase_pending(state: &mut State) {
