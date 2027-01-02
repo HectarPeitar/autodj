@@ -1670,8 +1670,6 @@ pub fn plan_start_fresh_pass(
     let mixing = input.mixing
     let previous_track_id = input.previous_track_id
     let history = input.history.clone()
-    let pins = input.pins.clone()
-    let old_queue = input.old_queue.clone()
     let fresh = fresh_pass_order(features, input)
     let full = fresh.queue
     let count = full.len()
@@ -1701,8 +1699,8 @@ pub fn plan_start_fresh_pass(
         mixing,
         history,
         previous_track_id,
-        pins,
-        old_queue,
+        [],
+        [],
         ordered,
         false,
         fresh.notes,
@@ -1718,8 +1716,6 @@ pub fn plan_playback_fresh_pass(
     let mixing = input.mixing
     let previous_track_id = input.previous_track_id
     let history = input.history.clone()
-    let pins = input.pins.clone()
-    let old_queue = input.old_queue.clone()
     let fresh = fresh_pass_order(features, input)
     finish_queue(
         features,
@@ -1728,8 +1724,8 @@ pub fn plan_playback_fresh_pass(
         mixing,
         history,
         previous_track_id,
-        pins,
-        old_queue,
+        [],
+        [],
         fresh.queue,
         false,
         fresh.notes,

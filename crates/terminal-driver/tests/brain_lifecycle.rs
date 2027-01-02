@@ -2629,8 +2629,15 @@ while read line; do :; done"#,
             other => panic!("unexpected message after set_queue_end_behavior: {other:?}"),
         }
     }
-    let settings_path = root.join("config/autodj/settings.json");
-    let saved = fs::read_to_string(&settings_path).expect("settings file");
+    let settings_path = [
+        root.join("config/autodj/settings.json"),
+        root.join("home/.config/autodj/settings.json"),
+        root.join("home/Library/Application Support/autodj/settings.json"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+    .expect("settings file");
+    let saved = fs::read_to_string(&settings_path).expect("read settings file");
     assert!(
         saved.contains("\"queue_end_behavior\":\"stop\""),
         "settings: {saved}"
@@ -2650,6 +2657,157 @@ while read line; do :; done"#,
     }
     let (status, stderr) = relaunched.finish();
     assert!(status.success(), "stderr: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brain_queue_end_stop_ends_session_without_fresh_pass() {
+    let temp = TempDir::new("brain-queue-end-stop");
+    let root = temp.path();
+    let library = root.join("library.sqlite");
+    let fake = fake_engine(
+        root,
+        "engine-queue-end-stop",
+        r#"read handshake
+printf '%s\n' '{"type":"handshake","protocol_version":1,"sender":{"name":"autodj-engine-sidecar","version":"0.1.0"}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":100,"bpm":120.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+printf '%s\n' '{"type":"event","event":"analysis_finished","data":{"track_id":101,"bpm":121.0,"key":"8A","energy_rating":6,"energy_score":0.5,"energy_curve":[],"duration":180.0,"sound_start":0.0,"sound_end":180.0,"beat_grid":{"markers":[],"beats_per_bar":4.0},"phrases":[],"markers":[],"mix_in":0.0,"mix_points":[]}}'
+fired=0
+while read line; do
+  printf 'request %s\n' "$line" >&2
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"mix_plan"'*)
+      from=$(printf '%s' "$line" | sed -n 's/.*"from_track_id":\([0-9]*\).*/\1/p')
+      to=$(printf '%s' "$line" | sed -n 's/.*"to_track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"status":"planned","from_track_id":%s,"to_track_id":%s,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null}}}\n' "$id" "$from" "$to"
+      ;;
+    *'"method":"play"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"event","event":"playback_state","data":{"state":"playing","deck":0,"track_id":%s,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$tid"
+      printf '{"type":"response","id":%s,"ok":{"deck":0,"track_id":%s}}\n' "$id" "$tid"
+      ;;
+    *'"method":"arm"'*)
+      tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
+      printf '{"type":"response","id":%s,"ok":{"deck":1,"track_id":%s,"mode":"phrase_plan","mix_point":160.0,"mix_end":192.0,"in_point":0.0,"in_end":32.0,"plan":{"start":160.0,"end":192.0,"swap":null,"from":"outro","in_point":0.0,"from_phrase":null,"to_phrase":null},"warning":null}}\n' "$id" "$tid"
+      ;;
+    *'"method":"disarm"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"playing","deck":0,"track_id":100,"position":0.0,"duration":180.0,"preloaded_track_id":null}}\n' "$id"
+      if [ "$fired" -eq 0 ]; then
+        fired=1
+        printf '%s\n' '{"type":"event","event":"track_finished","data":{"deck":0,"track_id":100,"position":180.0,"duration":180.0}}'
+        printf '%s\n' '{"type":"event","event":"playback_state","data":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}'
+      fi
+      ;;
+    *'"method":"stop"'*)
+      printf '{"type":"response","id":%s,"ok":{"state":"stopped","deck":null,"track_id":null,"position":0.0,"duration":0.0,"preloaded_track_id":null}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+    );
+    let mut brain = BrainProcess::spawn(root, &library, Some(&fake));
+    handshake_and_snapshot(&mut brain);
+    loop {
+        let snapshot = read_snapshot(&mut brain);
+        if snapshot.track_features.len() == 2 {
+            break;
+        }
+    }
+    brain.send(&Message::request(
+        1,
+        SET_QUEUE_END_BEHAVIOR_METHOD,
+        serde_json::json!({"queue_end_behavior": "stop"}),
+    ));
+    let mut responded = false;
+    let mut updated = false;
+    while !(responded && updated) {
+        match brain.read_message() {
+            Message::Response(response) if response.id == 1 => {
+                assert!(response.error.is_none(), "set_queue_end_behavior: {response:?}");
+                responded = true;
+            }
+            Message::Event(event) if event.event == SESSION_SNAPSHOT_EVENT => {
+                let snapshot: SessionSnapshot =
+                    serde_json::from_value(event.data).expect("snapshot");
+                if snapshot.queue_end_behavior == QueueEndBehavior::Stop {
+                    updated = true;
+                }
+            }
+            Message::Event(_) => {}
+            other => panic!("unexpected message after set_queue_end_behavior: {other:?}"),
+        }
+    }
+    queue_tracks_for_test(&mut brain, &[100, 101]);
+    brain.send(&Message::request(2, START_METHOD, serde_json::json!({})));
+    let mut start_ok = false;
+    let mut armed = false;
+    while !(start_ok && armed) {
+        match brain.read_message() {
+            Message::Response(response) => {
+                if response.id == 2 {
+                    assert!(response.error.is_none(), "start error: {response:?}");
+                    start_ok = true;
+                }
+            }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                if snapshot.current_track_id == Some(100)
+                    && snapshot.next_track_id == Some(101)
+                    && snapshot
+                        .transition
+                        .as_ref()
+                        .is_some_and(|transition| transition.to_track_id == 101)
+                {
+                    armed = true;
+                }
+            }
+        }
+    }
+    brain.send(&Message::request(
+        3,
+        REMOVE_QUEUE_ENTRY_METHOD,
+        serde_json::json!({"position": 0}),
+    ));
+    let mut remove_ok = false;
+    let mut stopped = false;
+    while !(remove_ok && stopped) {
+        match brain.read_message() {
+            Message::Response(response) => {
+                if response.id == 3 {
+                    assert!(response.error.is_none(), "remove error: {response:?}");
+                    remove_ok = true;
+                }
+            }
+            Message::Event(event) if event.event == SESSION_LIVE_EVENT => {}
+            message => {
+                let snapshot = assert_snapshot_event(&message);
+                assert!(!snapshot.fresh_pass_active, "Stop must not start a fresh pass");
+                if snapshot.playback_state == TransportState::Stopped
+                    && snapshot.current_track_id.is_none()
+                    && snapshot.queue.is_empty()
+                {
+                    stopped = true;
+                }
+            }
+        }
+    }
+    let (status, stderr) = brain.finish();
+    assert!(status.success(), "stderr: {stderr}");
+    assert_eq!(
+        stderr.matches("\"method\":\"play\"").count(),
+        1,
+        "Stop must not start another play: {stderr}"
+    );
+    assert!(stderr.contains("\"method\":\"stop\""), "stderr: {stderr}");
+    let log_dir = only_session_log_dir(root);
+    let brain_log = read_jsonl(&log_dir.join("brain.jsonl"));
+    assert!(
+        brain_log.iter().any(|entry| entry["event"] == "next_track_decision"
+            && entry["data"]["reason"] == "queue_end_stop"),
+        "expected queue_end_stop log: {brain_log:?}"
+    );
 }
 
 #[cfg(unix)]

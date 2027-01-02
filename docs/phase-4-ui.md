@@ -274,7 +274,8 @@ internal to the Brain for tests).
 - `session_snapshot`: as today plus `queue_ordered`, `queue_end_behavior`,
   `master_gain`, Session `pool`, and transition status with incoming
   `in_point` / incoming overlap end and a manual-override (`custom`) flag.
-  `track_features` include title/artist.
+  `track_features` include title/artist and `engine_version` carries the
+  Engine handshake version for the Settings dialog.
 - `library_snapshot`: `LibraryTrack` records (track id, title, artist, album,
   duration, bpm, key, energy rating, analysis status) and `Crate` summaries
   (id, name, track ids); sent at startup and after imports, analysis changes,

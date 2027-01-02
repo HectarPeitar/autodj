@@ -387,8 +387,8 @@ priv fn fresh_pass_queue(
         history: session.artist_history(last_played),
         previous_track_id: last_played,
         pass_number: pass_number,
-        pins: session.pins.clone(),
-        old_queue: session.queue.clone(),
+        pins: [],
+        old_queue: [],
         mixing: ordering.Mixing.Harmonic,
     }
     ordering.fresh_pass_order(session.track_features, input).queue
@@ -2305,6 +2305,11 @@ test "queue end Repeat starts a fresh pass while Stop ends the Session and plann
     assert !should_start_fresh_pass(0.0, .None, stop.queue_end_behavior)
     stop.apply_planned_tail_stop()
     assert Session.snapshot(stop).next_track_id is .None
+    assert stop.planned_tail_final
+    stop.set_queue_end_behavior(protocol.QueueEndBehavior.Repeat)
+    assert !stop.planned_tail_final
+    stop.set_queue_end_behavior(protocol.QueueEndBehavior.Stop)
+    stop.apply_planned_tail_stop()
     assert stop.planned_tail_final
     stop.apply_stop()
     assert Session.snapshot(stop).playback_state == protocol.TransportState.Stopped

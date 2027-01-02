@@ -1346,12 +1346,26 @@ mod tests {
             "captured: {captured}"
         );
         click_element(&mut rt, "queue-end-repeat");
-        let captured = wait_for_intent(&intents, "\"queue_end_behavior\":\"repeat\"");
-        assert!(
-            captured.contains("\"queue_end_behavior\":\"stop\"")
-                && captured.contains("\"queue_end_behavior\":\"repeat\""),
-            "captured: {captured}"
-        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut captured = String::new();
+        while Instant::now() < deadline {
+            captured = fs::read_to_string(&intents).unwrap_or_default();
+            let count = captured
+                .lines()
+                .filter(|line| line.contains("\"method\":\"set_queue_end_behavior\""))
+                .count();
+            if count >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests: Vec<&str> = captured
+            .lines()
+            .filter(|line| line.contains("\"method\":\"set_queue_end_behavior\""))
+            .collect();
+        assert_eq!(requests.len(), 2, "captured: {captured}");
+        assert!(requests[0].contains("\"queue_end_behavior\":\"stop\""));
+        assert!(requests[1].contains("\"queue_end_behavior\":\"repeat\""));
         click_element(&mut rt, "settings-done");
         assert!(rt.find("settings-dialog").is_none());
         close_after_test(&mut rt);

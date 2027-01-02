@@ -54,7 +54,7 @@ target/debug/autodj-ui-rune
 target/debug/autodj-ui-rune --scene playing --snap target/ui-playing.png --size 1280x800
 ```
 
-Headless scenes are `idle`, `analysing`, `playing` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it. On Linux/WSLg the file pickers use the XDG FileChooser portal (`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gtk`); Windows uses the native dialog.
+Headless scenes include `idle`, `analysing`, `playing`, `settings` and `error` (`--list-scenes` prints them). The UI looks for `autodj-brain` next to its own executable, unless `AUTODJ_BRAIN_PATH` overrides it. On Linux/WSLg the file pickers use the XDG FileChooser portal (`xdg-desktop-portal` plus a backend such as `xdg-desktop-portal-gtk`); Windows uses the native dialog.
 
 ### Run the Phase 4 capability spike
 

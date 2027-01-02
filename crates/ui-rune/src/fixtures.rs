@@ -118,6 +118,7 @@ fn scene_idle(state: &mut State) {
 fn scene_analysing(state: &mut State) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
+    state.brain_version = Some("0.1.0".to_string());
     let mut snapshot = active_snapshot();
     snapshot.playback_state = TransportState::Stopped;
     snapshot.transition = None;
@@ -141,6 +142,7 @@ fn scene_analysing(state: &mut State) {
 fn stopped_queue_scene(state: &mut State, ordered: bool) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
+    state.brain_version = Some("0.1.0".to_string());
     let mut snapshot = active_snapshot();
     snapshot.playback_state = TransportState::Stopped;
     snapshot.transition = None;
@@ -213,6 +215,7 @@ fn scene_playing(state: &mut State) {
 fn visual_scene_state(state: &mut State, transition: Option<TransitionStatus>) {
     state.fixture = true;
     state.connection = ConnectionState::Connected;
+    state.brain_version = Some("0.1.0".to_string());
     let mut snapshot = active_snapshot();
     snapshot.playback_state = TransportState::Playing;
     snapshot.transition = transition;

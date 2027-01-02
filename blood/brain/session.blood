@@ -961,6 +961,16 @@ pub fn should_start_fresh_pass(
 
 pub fn Session.set_queue_end_behavior(mut s: Session, behavior: protocol.QueueEndBehavior) -> () {
     s.queue_end_behavior = behavior
+    if s.planned_length_seconds is .None {
+        s.planned_tail_final = false
+    }
+}
+
+pub fn Session.planned_stop_reason(s: Session) -> str {
+    match s.planned_length_seconds {
+        .Some(_) => "planned_end",
+        .None => "queue_end_stop",
+    }
 }
 
 pub fn Session.set_planned_length(

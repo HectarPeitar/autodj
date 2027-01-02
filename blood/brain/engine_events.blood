@@ -330,11 +330,7 @@ pub fn handle_transition_finished_event(
                                 log_next_track(mut logs, session, "fresh_pass", .Some(elapsed))
                             } else {
                                 session.apply_planned_tail_stop()
-                                let reason = match session.planned_length_seconds {
-                                    .Some(_) => "planned_end",
-                                    .None => "queue_end_stop",
-                                }
-                                log_next_track(mut logs, session, reason, .Some(elapsed))
+                                log_next_track(mut logs, session, session.planned_stop_reason(), .Some(elapsed))
                             }
                         },
                         .None => (),

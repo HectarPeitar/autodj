@@ -846,9 +846,8 @@ test "fresh_pass_order is pure over features history and pass rotation" {
         pins: [1u64],
         old_queue: [11u64, 12u64],
     })
-    assert fresh.queue.len() == 2u64
-    assert fresh.queue[1u64] == 12u64
-    assert fresh.pins == [1u64]
+    assert fresh.queue == [11u64, 12u64]
+    assert fresh.pins.len() == 0u64
 }
 
 test "key parsing and steps follow the Camelot rings" {

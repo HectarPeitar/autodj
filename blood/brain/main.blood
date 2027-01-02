@@ -804,7 +804,7 @@ fn apply_planned_tail_if_needed(
     if session.planned_tail_should_stop(now_seconds) {
         let elapsed = session.elapsed_seconds(now_seconds)
         session.apply_planned_tail_stop()
-        log_next_track(mut logs, session, "planned_end", .Some(elapsed))
+        log_next_track(mut logs, session, session.planned_stop_reason(), .Some(elapsed))
         true
     } else {
         false
@@ -825,10 +825,7 @@ fn decide_playback_continuation(
     let planned_stop = false
     if session.planned_tail_final {
         planned_stop = true
-        let reason = match session.planned_length_seconds {
-            .Some(_) => "planned_end",
-            .None => "queue_end_stop",
-        }
+        let reason = session.planned_stop_reason()
         log_next_track(mut logs, session, reason, .Some(elapsed))
     } else if session.current_track_id is .None {
         if session.queue.len() > 0u64 {
@@ -851,10 +848,7 @@ fn decide_playback_continuation(
             }
         } else {
             planned_stop = true
-            let reason = match session.planned_length_seconds {
-                .Some(_) => "planned_end",
-                .None => "queue_end_stop",
-            }
+            let reason = session.planned_stop_reason()
             log_next_track(mut logs, session, reason, .Some(elapsed))
         }
     }

@@ -6,6 +6,7 @@ test "queue end setting defaults to Repeat and persists Stop across reloads" {
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.path()
         std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.set("HOME", root)
         std.sys.Env.Test.unset("APPDATA")
         std.sys.Env.Test.unset("LOCALAPPDATA")
 
@@ -23,12 +24,13 @@ test "queue end setting defaults to Repeat and persists Stop across reloads" {
     }
 }
 
-test "unreadable queue end settings fall back to Repeat" {
+test "corrupt queue end settings fall back to Repeat" {
     provide { std.sys.SystemFs, std.sys.Env.Test } {
         let temp = std.r#test.TempDir.with_prefix("autodj-settings-bad")?
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.path()
         std.sys.Env.Test.set("XDG_CONFIG_HOME", root)
+        std.sys.Env.Test.set("HOME", root)
         std.sys.Env.Test.unset("APPDATA")
         std.sys.Env.Test.unset("LOCALAPPDATA")
 
