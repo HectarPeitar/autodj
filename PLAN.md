@@ -314,7 +314,7 @@ Manual Default fade adjustment is deferred to Phase 5.5.
 
 ### Phase 4.1: Real-app verification checklist
 
-Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); audible output and Windows-device checks remain for the party build.
+Run these checks in the windowed Rune UI with the sibling Brain and Engine binaries, a real audio output device, and a small set of local audio files (including a short track, a failed/unreadable import, and a track without phrase analysis). Verify the actual window and audio, not only headless renders. The Queue/ordering/playback checks for #28–#31 and #48–#53 and the deck-visual checks for #32 are complete (windowed WSLg pass with `OPENDJ_NO_AUDIO=1`, no physical audio device); the Keylock/Tempo reset Engine control tests for #33 are complete, with its audible/windowed check still pending. Audible output and Windows-device checks remain for the party build.
 
 #### Waveforms, visuals and transitions (#32, #33, #37, #38)
 
