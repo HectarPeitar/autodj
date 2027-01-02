@@ -86,7 +86,7 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   actual overlap when known; every other transition uses a default 15 s. Clamp
   at zero. Shown in the Queue panel header (`Ends in ~1:23:45 · N tracks`).
   It is separate from the middle transport timer: when a planned set length is
-  set, the transport shows the planned-set countdown (`Queue ends in 0:29:59`)
+  set, the transport shows the planned-set countdown (`Set ends in 0:29:59`)
   instead, updated from `session_live`. In Repeat mode the Queue runout counts
   until the current pass's Queue drains. When the planned set length is set,
   the Brain compares the current track's natural end with the candidate next
@@ -128,8 +128,8 @@ section titles. Built from a small `Kit` derived from that palette on top of
 │ [art] Title — Artist      3:12   124 BPM   8A   [waveform pending]    │
 │ [art] Title — Artist      3:45   128 BPM   9A   [waveform pending]    │
 ├ transport row ────────────────────────────────────────────────────────┤
-│        [Pause/Resume]  [Start Automix / Stop]  [Next]                │
-│        Planned set length: [Off ▾]    Queue ends in ~…               │
+│        [Pause/Resume]  [Start Automix / Stop Automix]  [Next]        │
+│        Planned set length: [Off ▾]    Set ends in ~…                 │
 ├ bottom: three columns ────────────────────────────────────────────────┤
 │ Library rail         │ song list (+ search)        │ Queue            │
 │ All tracks (N)       │ Title Artist Length BPM Key │ [Order queue]    │

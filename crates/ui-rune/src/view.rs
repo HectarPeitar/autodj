@@ -851,19 +851,19 @@ fn waveform_strip(
             .child(overlay)
             .child(wave)
     } else {
-        col()
+        el()
             .w_full()
             .h_full()
-            .justify_between()
-            .px(8.0)
-            .py(6.0)
-            .child(overlay)
+            .center()
             .child(
-                col().grow(1.0).center().child(
-                    text(format!("{tag} track waveform"))
-                        .font(k.small())
-                        .color(k.dim),
-                ),
+                el()
+                    .pin(Some(8.0), Some(6.0), Some(8.0), None)
+                    .child(overlay),
+            )
+            .child(
+                text(format!("{tag} track waveform"))
+                    .font(k.small())
+                    .color(k.dim),
             )
     };
     el().key(key)
@@ -1170,7 +1170,7 @@ fn deck_cards(k: &Kit, state: &State) -> El {
         .w_full()
         .px(14.0)
         .pt(4.0)
-        .pb(8.0)
+        .pb(4.0)
         .grid_columns(&[GridTrack::new(0.0, 1.0), GridTrack::new(0.0, 1.0)])
         .gaps(0.0, 8.0);
     for (slot_index, track_id) in state.deck_slots().into_iter().enumerate() {
@@ -1307,15 +1307,22 @@ fn deck_card(
             None => waveform_pending(k, format!("{key}-pending"), 34.0),
         }
     } else {
-        el().h(34.0).w_full().center().child(
-            text(if is_current {
-                "Playback visuals appear when the Session starts"
-            } else {
-                "Queue tracks or open a Crate to start"
-            })
-            .font(TextStyle::new(10.0, 400.0))
-            .color(k.dim),
-        )
+        el()
+            .key(format!("{key}-empty-wave"))
+            .h(34.0)
+            .w_full()
+            .radius(2.0)
+            .fill(k.strip)
+            .center()
+            .child(
+                text(if is_current {
+                    "Playback visuals appear when the Session starts"
+                } else {
+                    "Queue tracks or open a Crate to start"
+                })
+                .font(TextStyle::new(10.0, 400.0))
+                .color(k.dim),
+            )
     };
 
     let body = col()
@@ -1373,7 +1380,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
     if active {
         pause = pause.on_press(|state: &mut State| state.toggle_pause_resume());
     }
-    let start_stop_label = if active { "Stop" } else { "Start Automix" };
+    let start_stop_label = if active { "Stop Automix" } else { "Start Automix" };
     let gate_warning = state.start_gating_warning();
     let start_enabled = active || gate_warning.is_none();
     let mut start_stop = button_placeholder(
@@ -1383,7 +1390,8 @@ fn transport_row(k: &Kit, state: &State) -> El {
         !active,
         active,
         start_enabled,
-    );
+    )
+    .min_w(124.0);
     if let Some(warning) = &gate_warning {
         start_stop = start_stop.description(warning.clone());
     }
@@ -1417,6 +1425,8 @@ fn transport_row(k: &Kit, state: &State) -> El {
                 .label("Planned set length")
                 .h(28.0)
                 .px(9.0)
+                .pt(2.0)
+                .mb(2.0)
                 .items_center()
                 .radius(3.0)
                 .fill(k.panel_deep)
@@ -1435,18 +1445,24 @@ fn transport_row(k: &Kit, state: &State) -> El {
                 .key("transport-runout")
                 .items_center()
                 .gap(7.0)
-                .child(section(k, "Queue ends in"))
-                .child(
-                    text(format_planned_remaining(
+                .child(section(k, "Set ends in"))
+                .child({
+                    let runout = format_planned_remaining(
                         state
                             .live
                             .as_ref()
                             .and_then(|live| live.planned_remaining_seconds),
-                    ))
-                    .key("transport-runout-value")
-                    .font(k.numeric())
-                    .color(k.text),
-                ),
+                    );
+                    let value = text(runout.clone())
+                        .key("transport-runout-value")
+                        .font(k.numeric())
+                        .color(k.text);
+                    if runout == "—" {
+                        value.mb(6.0)
+                    } else {
+                        value
+                    }
+                }),
         );
 
     let main = el()
@@ -1469,8 +1485,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .label("Transport")
         .w_full()
         .px(14.0)
-        .pt(2.0)
-        .pb(6.0)
+        .py(4.0)
         .child(main)
 }
 
@@ -1481,6 +1496,7 @@ fn bottom_columns(k: &Kit, state: &State) -> El {
         .grow(1.0)
         .min_h(0.0)
         .px(14.0)
+        .pt(4.0)
         .pb(12.0)
         .grid_columns(&[
             GridTrack::fixed(RAIL_WIDTH),
@@ -5164,7 +5180,7 @@ mod tests {
         let texts = all_text(&rt);
         assert!(texts.contains("3:00 · 1 track"), "texts: {texts}");
         assert!(!texts.contains("Ends in"), "texts: {texts}");
-        assert!(texts.contains("Queue ends in"), "texts: {texts}");
+        assert!(texts.contains("Set ends in"), "texts: {texts}");
         assert!(texts.contains("—"), "texts: {texts}");
         let current_time = rt
             .elements()
@@ -5198,7 +5214,7 @@ mod tests {
         state.live = None;
         let rt = render(state);
         assert!(has_key(&rt, "transport-runout"));
-        assert!(all_text(&rt).contains("Queue ends in"));
+        assert!(all_text(&rt).contains("Set ends in"));
     }
 
     #[test]
@@ -5925,7 +5941,10 @@ mod tests {
         let playing = render(scene_state("playing"));
         let playing_text = all_text(&playing);
         assert!(playing_text.contains("Pause"), "texts: {playing_text}");
-        assert!(playing_text.contains("Stop"), "texts: {playing_text}");
+        assert!(
+            playing_text.contains("Stop Automix"),
+            "texts: {playing_text}"
+        );
         assert!(playing_text.contains("Next"), "texts: {playing_text}");
         let enabled = |rt: &rune::Runtime<State>, key: &str| {
             !rt.elements()
@@ -5944,7 +5963,10 @@ mod tests {
         let paused = render(paused_state);
         let paused_text = all_text(&paused);
         assert!(paused_text.contains("Resume"), "texts: {paused_text}");
-        assert!(paused_text.contains("Stop"), "texts: {paused_text}");
+        assert!(
+            paused_text.contains("Stop Automix"),
+            "texts: {paused_text}"
+        );
         assert!(enabled(&paused, "transport-pause"));
         assert!(enabled(&paused, "transport-start-stop"));
         assert!(!enabled(&paused, "transport-next"));
@@ -5958,6 +5980,41 @@ mod tests {
         assert!(!enabled(&stopped, "transport-pause"));
         assert!(enabled(&stopped, "transport-start-stop"));
         assert!(!enabled(&stopped, "transport-next"));
+
+        let playing_button = element_by_key(&playing, "transport-start-stop").rect;
+        let stopped_button = element_by_key(&stopped, "transport-start-stop").rect;
+        assert!(
+            (playing_button[2] - stopped_button[2]).abs() < 0.5
+                && (playing_button[3] - stopped_button[3]).abs() < 0.5,
+            "start/stop button should keep the same size in both states: {playing_button:?} vs {stopped_button:?}"
+        );
+
+        let row = element_by_key(&stopped, "transport-row").rect;
+        let top_pad = stopped_button[1] - row[1];
+        let bottom_pad = row[1] + row[3] - (stopped_button[1] + stopped_button[3]);
+        assert!(
+            (top_pad - bottom_pad).abs() < 0.5,
+            "automix button padding should be symmetric: {top_pad} above vs {bottom_pad} below"
+        );
+        let deck_bottom = element_by_key(&stopped, "deck-current").rect;
+        let panel_top = element_by_key(&stopped, "library-rail").rect;
+        let gap_above = stopped_button[1] - (deck_bottom[1] + deck_bottom[3]);
+        let gap_below = panel_top[1] - (stopped_button[1] + stopped_button[3]);
+        assert!(
+            (gap_above - gap_below).abs() < 0.5,
+            "automix button should sit midway between decks and panels: {gap_above} above vs {gap_below} below"
+        );
+        let center_y = |key: &str| {
+            let rect = element_by_key(&stopped, key).rect;
+            rect[1] + rect[3] / 2.0
+        };
+        let controls_y = center_y("transport-controls");
+        for key in ["transport-planned", "transport-right"] {
+            assert!(
+                (center_y(key) - controls_y).abs() < 0.5,
+                "{key} should be vertically centered with the transport buttons"
+            );
+        }
     }
 
     #[test]
@@ -6163,6 +6220,37 @@ mod tests {
         assert_eq!(log_link.role, "button");
         assert_eq!(log_link.label.as_deref(), Some("Open session log folder"));
         assert!(all_text(&rt).contains("1 warning · 1 error"));
+    }
+
+    #[test]
+    fn empty_state_messages_are_vertically_centered() {
+        let rt = render(scene_state("idle"));
+        let center_y = |rect: [f32; 4]| rect[1] + rect[3] / 2.0;
+        for (strip_key, message) in [
+            ("waveform-current", "Current track waveform"),
+            ("waveform-next", "Next track waveform"),
+            (
+                "deck-current-empty-wave",
+                "Playback visuals appear when the Session starts",
+            ),
+            (
+                "deck-next-empty-wave",
+                "Queue tracks or open a Crate to start",
+            ),
+        ] {
+            let text = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.text.as_deref() == Some(message))
+                .unwrap_or_else(|| panic!("missing message {message}"));
+            let container = element_by_key(&rt, strip_key).rect;
+            let center = center_y(text.rect);
+            let expected = center_y(container);
+            assert!(
+                (center - expected).abs() < 0.5,
+                "{strip_key}: {message:?} centered at {center} vs {expected}"
+            );
+        }
     }
 
     #[test]

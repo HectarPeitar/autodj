@@ -1573,13 +1573,13 @@ function transportHtml(st) {
       <div class="transport-center">
         <button class="btn" ${isPlaying ? '' : 'disabled'}>${ICON.pause}Pause</button>
         ${isPlaying
-          ? `<button class="btn danger" data-act="open-stop">${ICON.stop}Stop</button>`
+          ? `<button class="btn danger" data-act="open-stop">${ICON.stop}Stop Automix</button>`
           : `<button class="btn primary" data-act="start" ${canStart ? '' : 'disabled'}>${ICON.play}Start Automix</button>`}
         <button class="btn" ${isPlaying ? '' : 'disabled'}>${ICON.next}Next</button>
       </div>
       <div class="transport-right">
         ${planned != null && runout != null
-          ? `<span class="lbl">Queue ends in</span><span class="runout"><span class="num">${fmtRunout(runout)}</span></span>`
+          ? `<span class="lbl">Set ends in</span><span class="runout"><span class="num">${fmtRunout(runout)}</span></span>`
           : ''}
       </div>
     </div>
