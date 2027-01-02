@@ -412,7 +412,8 @@ fn next_without_a_fitting_boundary_falls_back_to_default_fade_with_warning() {
     };
     let _ = plan;
     let duration = a_features.duration;
-    let position = duration - 0.5;
+    // Leave enough runway for loading the pair before playback reaches the end.
+    let position = duration - 5.0;
 
     let _: PlayResponse = ok_payload(engine.play(4, a));
     engine.wait_for_state(Duration::from_secs(5), |state| {
