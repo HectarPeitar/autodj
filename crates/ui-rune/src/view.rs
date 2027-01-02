@@ -392,6 +392,8 @@ fn crossover_preview_context(state: &State) -> Option<CrossoverPreview<'_>> {
     let geometry = CrossoverGeometry::from_transition(
         outgoing.bpm,
         outgoing.beat_grid.beats_per_bar,
+        incoming.bpm,
+        transition.mode,
         transition.mix_point,
         transition.mix_end,
         transition.in_point,
@@ -511,6 +513,7 @@ fn crossover_preview(
             &outgoing_phrases,
             preview.outgoing.duration,
             0.0,
+            1.0,
             geometry,
             out_label_y,
         ) {
@@ -521,6 +524,7 @@ fn crossover_preview(
             &incoming_phrases,
             preview.incoming.duration,
             geometry.shift,
+            geometry.incoming_scale,
             geometry,
             in_label_y,
         ) {
@@ -594,14 +598,14 @@ fn crossover_preview(
         ),
         (
             "waveform-incoming-mix-in",
-            transition.in_point + geometry.shift,
+            geometry.incoming_u(transition.in_point),
             in_top,
             in_height,
             first_marker,
         ),
         (
             "waveform-incoming-overlap-end",
-            transition.in_end + geometry.shift,
+            geometry.mix_end,
             in_top,
             in_height,
             second_marker,
@@ -992,6 +996,7 @@ fn crossover_phrase_labels(
     phrases: &[WaveformPhrase],
     duration: f64,
     shift: f64,
+    scale: f64,
     geometry: CrossoverGeometry,
     top: f32,
 ) -> Vec<El> {
@@ -1002,8 +1007,8 @@ fn crossover_phrase_labels(
         .iter()
         .enumerate()
         .filter_map(|(index, phrase)| {
-            let start = (phrase.start + shift).max(geometry.u0);
-            let end = (phrase.end + shift).min(geometry.u1);
+            let start = (scale * phrase.start + shift).max(geometry.u0);
+            let end = (scale * phrase.end + shift).min(geometry.u1);
             if end <= start {
                 return None;
             }

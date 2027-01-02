@@ -1423,7 +1423,7 @@ impl State {
             && self.snapshot.current_track_id == Some(linger.incoming_id)
             && live.position.is_finite()
         {
-            let u = live.position + linger.geometry.shift;
+            let u = linger.geometry.incoming_u(live.position);
             if u.is_finite() {
                 linger.playhead_u = u;
             }
@@ -1804,6 +1804,8 @@ fn lingering_from_transition(
     let geometry = CrossoverGeometry::from_transition(
         outgoing.bpm,
         outgoing.beat_grid.beats_per_bar,
+        incoming.bpm,
+        transition.mode,
         transition.mix_point,
         transition.mix_end,
         transition.in_point,
@@ -2415,9 +2417,9 @@ mod tests {
         assert!(linger.blend_started.is_none());
 
         state.apply_event(BrainEvent::Live(live_at(20.0)));
-        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 32.0);
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 32.6);
         state.apply_event(BrainEvent::Live(live_at(32.0)));
-        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 44.0);
+        assert_eq!(state.lingering_crossover.as_ref().unwrap().playhead_u, 45.2);
 
         state.apply_event(BrainEvent::Snapshot(stopped_snapshot()));
         assert!(state.lingering_crossover.is_none());

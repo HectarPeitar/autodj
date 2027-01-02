@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use autodj_protocol::{BeatGridFeatures, PhraseFeatures, TrackWaveformResponse};
+use autodj_protocol::{ArmMode, BeatGridFeatures, PhraseFeatures, TrackWaveformResponse};
 use rune::{Color, Shape};
 
 const WAVE_PITCH: f32 = 2.0;
@@ -13,6 +13,7 @@ const WAVEFORM_BARS_PER_BEAT: usize = 4;
 const CROSSOVER_LEAD_BARS: f64 = 8.0;
 const CROSSOVER_DEFAULT_BEATS_PER_BAR: f64 = 4.0;
 const CROSSOVER_DEFAULT_BPM: f64 = 120.0;
+const MAX_BEAT_MATCH_TEMPO_DIFF: f64 = 0.08;
 const CROSSOVER_OUTGOING_GHOST: f32 = 0.24;
 const CROSSOVER_INCOMING_GHOST: f32 = 0.26;
 const CROSSOVER_FADE: f64 = 0.72;
@@ -498,8 +499,10 @@ impl WaveformGrid {
     }
 }
 
-/// Shared zoomed timeline around a transition: outgoing at `u = seconds`, incoming
-/// at `u = seconds + shift`, so outgoing Mix point lines up with incoming Mix in.
+/// Shared zoomed timeline around a transition: outgoing at `u = seconds`,
+/// incoming at `u = incoming_scale * seconds + shift`, so outgoing Mix point
+/// lines up with incoming Mix in. `incoming_scale` is the incoming track's
+/// beatsync ratio in display time when the pair is beat-matched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CrossoverGeometry {
     pub u0: f64,
@@ -507,6 +510,21 @@ pub(crate) struct CrossoverGeometry {
     pub mix_point: f64,
     pub mix_end: f64,
     pub shift: f64,
+    pub incoming_scale: f64,
+}
+
+pub(crate) fn beat_match_scale(outgoing_bpm: f64, incoming_bpm: f64, mode: ArmMode) -> f64 {
+    if mode == ArmMode::PhrasePlan
+        && outgoing_bpm.is_finite()
+        && incoming_bpm.is_finite()
+        && outgoing_bpm > 0.0
+        && incoming_bpm > 0.0
+        && (outgoing_bpm / incoming_bpm - 1.0).abs() <= MAX_BEAT_MATCH_TEMPO_DIFF
+    {
+        incoming_bpm / outgoing_bpm
+    } else {
+        1.0
+    }
 }
 
 pub(crate) fn bar_seconds(bpm: f64, beats_per_bar: f64) -> f64 {
@@ -527,6 +545,8 @@ impl CrossoverGeometry {
     pub(crate) fn from_transition(
         outgoing_bpm: f64,
         outgoing_beats_per_bar: f64,
+        incoming_bpm: f64,
+        mode: ArmMode,
         mix_point: f64,
         mix_end: f64,
         in_point: f64,
@@ -540,13 +560,19 @@ impl CrossoverGeometry {
             mix_point + bar
         };
         let in_point = if in_point.is_finite() { in_point } else { 0.0 };
+        let incoming_scale = beat_match_scale(outgoing_bpm, incoming_bpm, mode);
         Self {
             u0: mix_point - lead,
             u1: mix_end + lead,
             mix_point,
             mix_end,
-            shift: mix_point - in_point,
+            shift: mix_point - in_point * incoming_scale,
+            incoming_scale,
         }
+    }
+
+    pub(crate) fn incoming_u(&self, seconds: f64) -> f64 {
+        self.incoming_scale * seconds + self.shift
     }
 
     pub(crate) fn span(&self) -> f64 {
@@ -648,6 +674,7 @@ pub(crate) fn crossover_version(
         geometry.mix_point.to_bits(),
         geometry.mix_end.to_bits(),
         geometry.shift.to_bits(),
+        geometry.incoming_scale.to_bits(),
         u64::from(outgoing_on_top),
     ] {
         version = version.rotate_left(11) ^ word;
@@ -684,13 +711,14 @@ pub(crate) fn crossover_shape(
         columns * 6 + outgoing_phrases.len() + incoming_phrases.len() + 2,
     );
     let push = |shape: Shape, outgoing: bool, top: bool| {
-        let (bins, phrases, grid, duration, shift) = if outgoing {
+        let (bins, phrases, grid, duration, shift, time_scale) = if outgoing {
             (
                 outgoing_bins,
                 outgoing_phrases,
                 outgoing_grid,
                 outgoing_duration,
                 0.0,
+                1.0,
             )
         } else {
             (
@@ -699,6 +727,7 @@ pub(crate) fn crossover_shape(
                 incoming_grid,
                 incoming_duration,
                 geometry.shift,
+                geometry.incoming_scale,
             )
         };
         let (center_y, phrase_top) = if top {
@@ -713,6 +742,7 @@ pub(crate) fn crossover_shape(
             grid,
             duration,
             shift,
+            time_scale,
             geometry,
             !outgoing,
             w,
@@ -735,6 +765,7 @@ fn push_crossover_lane(
     grid: Option<&BeatGridFeatures>,
     duration: f64,
     shift: f64,
+    time_scale: f64,
     geometry: CrossoverGeometry,
     incoming: bool,
     width: f32,
@@ -746,6 +777,11 @@ fn push_crossover_lane(
     if !(duration.is_finite() && duration > 0.0) {
         return shape;
     }
+    let time_scale = if time_scale.is_finite() && time_scale > 0.0 {
+        time_scale
+    } else {
+        1.0
+    };
     let opacity = |u: f64| {
         if incoming {
             geometry.incoming_opacity(u)
@@ -756,8 +792,8 @@ fn push_crossover_lane(
     let strip_h = CROSSOVER_PHRASE_HEIGHT * scale;
     let band_y = phrase_top * scale;
     for phrase in phrases {
-        let start = (phrase.start + shift).max(geometry.u0);
-        let end = (phrase.end + shift).min(geometry.u1);
+        let start = (time_scale * phrase.start + shift).max(geometry.u0);
+        let end = (time_scale * phrase.end + shift).min(geometry.u1);
         if end <= start {
             continue;
         }
@@ -789,11 +825,11 @@ fn push_crossover_lane(
     }
     let pitch = width / columns as f32;
     let bar_w = (pitch - (pitch * 0.22).clamp(0.12, 0.5)).max(0.32);
-    let step = geometry.span() / columns as f64;
+    let step = geometry.span() / columns as f64 / time_scale;
     for i in 0..columns {
         let frac = (i as f32 + 0.5) / columns as f32;
         let u = geometry.u0 + f64::from(frac) * geometry.span();
-        let seconds = u - shift;
+        let seconds = (u - shift) / time_scale;
         if seconds < 0.0 || seconds > duration {
             continue;
         }
@@ -811,9 +847,9 @@ fn push_crossover_lane(
     if let Some(model) = grid.and_then(WaveformGrid::from_features) {
         let lane_top = (center_y - 17.0) * scale;
         let height = 34.0 * scale;
-        let pixels_per_second = f64::from(width) / geometry.span();
+        let pixels_per_second = f64::from(width) / geometry.span() * time_scale;
         for (seconds, is_bar) in model.beat_lines(duration, pixels_per_second) {
-            let u = seconds + shift;
+            let u = time_scale * seconds + shift;
             if u < geometry.u0 || u > geometry.u1 {
                 continue;
             }
@@ -1279,8 +1315,24 @@ mod tests {
 
     fn transition_geometries() -> (CrossoverGeometry, CrossoverGeometry) {
         (
-            CrossoverGeometry::from_transition(120.0, 4.0, 20.0, 28.0, 8.0),
-            CrossoverGeometry::from_transition(126.0, 0.0, 30.0, 32.0, 0.0),
+            CrossoverGeometry::from_transition(
+                120.0,
+                4.0,
+                120.0,
+                ArmMode::PhrasePlan,
+                20.0,
+                28.0,
+                8.0,
+            ),
+            CrossoverGeometry::from_transition(
+                126.0,
+                0.0,
+                126.0,
+                ArmMode::PhrasePlan,
+                30.0,
+                32.0,
+                0.0,
+            ),
         )
     }
 
@@ -1306,6 +1358,107 @@ mod tests {
         assert!((fallback_bar.x_frac(31.0) - 0.5).abs() < 1e-6);
         assert_eq!(phrase.overlap_bars(120.0, 4.0), 4);
         assert_eq!(fallback_bar.overlap_bars(126.0, 0.0), 1);
+    }
+
+    #[test]
+    fn crossover_geometry_scales_incoming_to_outgoing_tempo_when_matched() {
+        let matched = CrossoverGeometry::from_transition(
+            120.0,
+            4.0,
+            126.0,
+            ArmMode::PhrasePlan,
+            20.0,
+            28.0,
+            8.0,
+        );
+        assert!((matched.incoming_scale - 1.05).abs() < 1e-9);
+        assert!((matched.incoming_u(8.0) - 20.0).abs() < 1e-9);
+        let incoming_bar = 4.0 * 60.0 / 126.0;
+        let outgoing_bar = 4.0 * 60.0 / 120.0;
+        assert!(
+            (matched.incoming_u(8.0 + incoming_bar) - (20.0 + outgoing_bar)).abs() < 1e-9,
+            "incoming and outgoing bars must land on the same interval"
+        );
+        let incoming_end = 8.0 + (matched.mix_end - matched.mix_point) / matched.incoming_scale;
+        assert!((matched.incoming_u(incoming_end) - 28.0).abs() < 1e-9);
+
+        let too_far = CrossoverGeometry::from_transition(
+            120.0,
+            4.0,
+            150.0,
+            ArmMode::PhrasePlan,
+            20.0,
+            28.0,
+            8.0,
+        );
+        assert_eq!(too_far.incoming_scale, 1.0);
+        let fade = CrossoverGeometry::from_transition(
+            120.0,
+            4.0,
+            126.0,
+            ArmMode::DefaultFade,
+            20.0,
+            28.0,
+            8.0,
+        );
+        assert_eq!(fade.incoming_scale, 1.0);
+    }
+
+    #[test]
+    fn crossover_shape_aligns_beat_matched_incoming_bars_with_outgoing_bars() {
+        let geometry = CrossoverGeometry::from_transition(
+            120.0,
+            4.0,
+            126.0,
+            ArmMode::PhrasePlan,
+            20.0,
+            28.0,
+            8.0,
+        );
+        let bins = summary_bins(&[[200, 160, 120, 200, 150, 110, 80, 150]; 32]);
+        let empty_phrases = Vec::new();
+        let incoming_grid = BeatGridFeatures {
+            markers: vec![autodj_protocol::BeatMarker {
+                seconds: 8.0,
+                bpm: 126.0,
+            }],
+            beats_per_bar: 4.0,
+            start: None,
+        };
+        let shape = crossover_shape(
+            &bins,
+            &empty_phrases,
+            Some(&grid()),
+            40.0,
+            &bins,
+            &empty_phrases,
+            Some(&incoming_grid),
+            180.0,
+            true,
+            geometry,
+            [800.0, 134.0],
+        );
+        let bars: Vec<[f32; 4]> = shape
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                rune::shape::Op::Rect { rect, color, .. } if *color == BAR_LINE => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let expected_x = geometry.x_frac(38.0) * 800.0;
+        let has_bar_at = |top: bool| {
+            bars.iter().any(|rect| {
+                let center_x = rect[0] + rect[2] * 0.5;
+                let center_y = rect[1] + rect[3] * 0.5;
+                (center_x - expected_x).abs() < 0.5 && ((center_y < 67.0) == top)
+            })
+        };
+        assert!(has_bar_at(true), "outgoing bar line at u=38");
+        assert!(
+            has_bar_at(false),
+            "incoming beat-matched bar line must align with outgoing at u=38"
+        );
     }
 
     #[test]
@@ -1449,7 +1602,15 @@ mod tests {
         let out_phrases = phrases();
         let in_phrases = Vec::new();
         let grid = grid();
-        let shifted = CrossoverGeometry::from_transition(120.0, 4.0, 22.0, 28.0, 8.0);
+        let shifted = CrossoverGeometry::from_transition(
+            120.0,
+            4.0,
+            120.0,
+            ArmMode::PhrasePlan,
+            22.0,
+            28.0,
+            8.0,
+        );
         let version = crossover_version(
             Some(&out_summary),
             &out_phrases,
