@@ -1,0 +1,71 @@
+name: Windows
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install LLVM
+        shell: pwsh
+        run: |
+          $llvm = 'C:\Program Files\LLVM\bin'
+          if (Test-Path "$llvm\clang.exe") {
+            Add-Content -Path $env:GITHUB_PATH -Value $llvm
+            "LIBCLANG_PATH=$llvm" | Add-Content -Path $env:GITHUB_ENV
+          }
+      - name: Install Blood 0.0.30
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'blood-install.ps1'
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.ps1 -OutFile $installer
+          & $installer -Version 0.0.30 -NoPathUpdate
+          $bin = Join-Path $env:LOCALAPPDATA 'Programs\Blood\bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & (Join-Path $bin 'blood.exe') --version
+      - name: ASIO SDK
+        shell: pwsh
+        run: scripts/asio-sdk.ps1
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache: false
+          build-warnings: ""
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - name: Build Rust binaries
+        run: cargo build --release --locked -j1 -p autodj-ui-rune -p autodj-engine-sidecar -p autodj-terminal-driver
+      - name: Build Brain
+        working-directory: blood/brain
+        run: blood build --release -o ../../target/release/autodj-brain.exe
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          ./scripts/bundle-windows.ps1 -Version $v
+      - uses: actions/upload-artifact@v7
+        with:
+          name: autodj-windows-x64
+          path: dist/autodj-*-windows-x64.zip
+          retention-days: 7
+      - name: Attach to release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Get-ChildItem dist/autodj-*-windows-x64.zip | Select-Object -First 1
+          if (-not $zip) { throw 'no Windows zip to attach' }
+          gh release upload "${{ github.event.release.tag_name }}" $zip.FullName --clobber
