@@ -306,7 +306,7 @@ Settled design: `docs/phase-4-ui.md`, ADR-0004.
 - [x] Protocol fixtures mirrored in Rust and Blood; Engine, Brain, terminal-driver, Rune headless and windowed WSLg tests for the completed slices above.
 - [ ] Queue-end behaviour setting (Repeat/Stop) in the Settings dialog, persisted across launches, with Stop and Repeat ending verification and the full three-process smoke flow.
 - [x] Engine waveform summary and cover-art storage/reads; protocol/UI waveform and art queries; album art, full-track overview strips, aligned crossover preview, deck mini waveforms, phrase bands/mix markers and overlap chip.
-- [ ] Keylock on both decks, Tempo reset after transitions and rate reset on load.
+- [x] Keylock on both decks, Tempo reset after transitions and rate reset on load.
 - [ ] Manual phrase-plan crossover adjustment: incoming mix window and manual-override flag/override/reset intents, Brain validation/bar snapping/clamps/re-arm/logs, UI drags with `Custom` chip and `Reset`.
 - [ ] Optional diagnostic view for BPM/key/energy/phrases and transition logs.
 

@@ -90,6 +90,9 @@ struct Deck {
     volume: ControlHandle,
     eject: ControlHandle,
     beatsync: ControlHandle,
+    keylock: ControlHandle,
+    rate: ControlHandle,
+    rate_reset: ControlHandle,
     eq_low: ControlHandle,
 }
 
@@ -110,6 +113,9 @@ impl Deck {
             volume: get(&group, "volume")?,
             eject: get(&group, "eject")?,
             beatsync: get(&group, "beatsync")?,
+            keylock: get(&group, "keylock")?,
+            rate: get(&group, "rate")?,
+            rate_reset: get(&group, "rate_reset")?,
             eq_low: get(&eq, "parameter1")?,
         })
     }
@@ -256,6 +262,10 @@ impl Playback {
             .ok_or_else(|| "missing engine control [Master],VuMeterR".to_string())?;
         let loaded = engine.loaded_tracks();
         let decks = [Deck::new(&registry, 0)?, Deck::new(&registry, 1)?];
+        // Keylock stays on for both decks, so tempo changes never shift the key.
+        for deck in &decks {
+            deck.keylock.set_bool(true);
+        }
         let playback = Self {
             engine,
             loaded,
@@ -777,6 +787,10 @@ impl Playback {
         self.last_level_emit = self.clock - MASTER_LEVEL_EVENT_INTERVAL_SECONDS;
         self.decks[deck].volume.set(1.0);
         self.decks[deck].playposition.set(0.0);
+        // A new track starts at its own tempo with no leftover tempo reset.
+        self.decks[deck].rate_reset.set_bool(false);
+        self.decks[deck].rate.set(0.0);
+        self.decks[deck].beatsync.set_bool(false);
         match op.purpose {
             LoadPurpose::Play => {
                 self.decks[deck].play.set_bool(true);
@@ -952,9 +966,11 @@ impl Playback {
         };
         self.decks[to.deck].volume.set(1.0);
         self.decks[to.deck].playposition.set(cue);
+        self.decks[to.deck].rate_reset.set_bool(false);
         self.decks[to.deck].play.set_bool(true);
+        self.decks[to.deck].beatsync.set_bool(false);
         if beat_match {
-            self.decks[to.deck].beatsync.set(1.0);
+            self.decks[to.deck].beatsync.set_bool(true);
         }
         let from_x = self.crossfader.get();
         let to_x = crossfader_side(to.deck);
@@ -1060,6 +1076,8 @@ impl Playback {
         self.crossfader.force(transition.to_x);
         self.restore_eq_low(transition.saved_low);
         self.decks[transition.from.deck].play.set_bool(false);
+        self.decks[transition.to.deck].beatsync.set_bool(false);
+        self.decks[transition.to.deck].rate_reset.set_bool(true);
         let from_track_id = transition
             .driver
             .outgoing_track_id()
@@ -1292,6 +1310,191 @@ mod tests {
             warning: None,
             fallback_reason: None,
         }
+    }
+
+    fn load_op(purpose: LoadPurpose, deck: usize, track_id: usize) -> LoadOp {
+        LoadOp {
+            purpose,
+            deck,
+            track_id,
+            track: None,
+            phase: LoadPhase::Loading { requested: true },
+            last_alert: None,
+        }
+    }
+
+    fn completed_transition(to_deck: usize, beat_match: bool) -> ActiveTransition {
+        let from_deck = 1 - to_deck;
+        ActiveTransition {
+            driver: TransitionDriver::new(
+                Some(1),
+                2,
+                TransitionPlan {
+                    mode: ArmMode::PhrasePlan,
+                    start: 2.0,
+                    end: 6.0,
+                    swap: None,
+                    in_point: 0.0,
+                    beat_match,
+                },
+            ),
+            from: ActiveTrack {
+                deck: from_deck,
+                track_id: 1,
+                duration: 10.0,
+            },
+            to: PreloadedTrack {
+                deck: to_deck,
+                track_id: 2,
+                duration: 10.0,
+            },
+            from_x: crossfader_side(from_deck),
+            to_x: crossfader_side(to_deck),
+            saved_low: [1.0, 1.0],
+            swap_progress: None,
+        }
+    }
+
+    #[test]
+    fn keylock_is_on_both_decks_at_startup_and_through_load_and_transition() {
+        with_headless_playback(|playback| {
+            assert!(playback.decks[0].keylock.get_bool());
+            assert!(playback.decks[1].keylock.get_bool());
+            playback.finish_load(load_op(LoadPurpose::Play, 0, 1), 10.0);
+            playback.finish_transition(completed_transition(1, true));
+            assert!(playback.decks[0].keylock.get_bool());
+            assert!(playback.decks[1].keylock.get_bool());
+        });
+    }
+
+    #[test]
+    fn transition_completion_starts_tempo_reset_on_the_incoming_deck() {
+        with_headless_playback(|playback| {
+            playback.decks[0].rate.set(0.2);
+            playback.decks[0].rate_reset.set_bool(false);
+            playback.decks[1].rate.set(0.05);
+            playback.decks[1].rate_reset.set_bool(false);
+            playback.finish_transition(completed_transition(1, true));
+            assert!(!playback.decks[0].rate_reset.get_bool());
+            assert_eq!(playback.decks[0].rate.get(), 0.2);
+            assert!(playback.decks[1].rate_reset.get_bool());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while playback.decks[1].rate.get() != 0.0 || playback.decks[1].rate_reset.get_bool() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "tempo reset did not return to 0%: rate={}",
+                    playback.decks[1].rate.get()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!playback.decks[1].rate_reset.get_bool());
+        });
+    }
+
+    #[test]
+    fn loading_a_track_resets_the_decks_rate_to_zero() {
+        with_headless_playback(|playback| {
+            let purposes = [
+                LoadPurpose::Play,
+                LoadPurpose::Preload,
+                LoadPurpose::Arm(Box::new(phrase_plan(2.0, 6.0, None))),
+            ];
+            for (index, purpose) in purposes.into_iter().enumerate() {
+                let deck = index % 2;
+                playback.decks[deck].rate.set(0.5);
+                playback.decks[deck].rate_reset.set_bool(true);
+                playback.decks[deck].beatsync.set_bool(true);
+                playback.finish_load(load_op(purpose, deck, 1 + index), 10.0);
+                assert_eq!(playback.decks[deck].rate.get(), 0.0);
+                assert!(!playback.decks[deck].rate_reset.get_bool());
+                assert!(!playback.decks[deck].beatsync.get_bool());
+            }
+        });
+    }
+
+    #[test]
+    fn beat_match_clears_tempo_reset_and_releases_beatsync_afterwards() {
+        with_headless_playback(|playback| {
+            playback.decks[1].rate.set(0.05);
+            playback.decks[1].rate_reset.set_bool(true);
+            playback.decks[1].beatsync.set_bool(true);
+            let plan = ResolvedArm {
+                plan: TransitionPlan {
+                    mode: ArmMode::PhrasePlan,
+                    start: 2.0,
+                    end: 6.0,
+                    swap: None,
+                    in_point: 0.0,
+                    beat_match: true,
+                },
+                mix_plan: None,
+                warning: None,
+                fallback_reason: None,
+            };
+            let mut driver = TransitionDriver::new(Some(1), 2, plan.plan);
+            let tick = driver.update(2.0, true, 0.0);
+            playback.begin_mix(
+                driver,
+                ActiveTrack {
+                    deck: 0,
+                    track_id: 1,
+                    duration: 10.0,
+                },
+                PreloadedTrack {
+                    deck: 1,
+                    track_id: 2,
+                    duration: 10.0,
+                },
+                tick,
+            );
+            assert!(!playback.decks[1].rate_reset.get_bool());
+            assert!(playback.decks[1].beatsync.get_bool());
+            let transition = playback.transition.take().expect("transition running");
+            playback.finish_transition(transition);
+            assert!(!playback.decks[1].beatsync.get_bool());
+            assert!(playback.decks[1].rate_reset.get_bool());
+        });
+    }
+
+    #[test]
+    fn non_beat_matched_pair_never_inherits_a_previous_rate() {
+        with_headless_playback(|playback| {
+            playback.decks[1].rate.set(0.5);
+            playback.decks[1].rate_reset.set_bool(true);
+            playback.finish_load(load_op(LoadPurpose::Preload, 1, 2), 10.0);
+            let plan = ResolvedArm {
+                plan: TransitionPlan {
+                    mode: ArmMode::DefaultFade,
+                    start: 2.0,
+                    end: 4.0,
+                    swap: None,
+                    in_point: 0.0,
+                    beat_match: false,
+                },
+                mix_plan: None,
+                warning: None,
+                fallback_reason: None,
+            };
+            let mut driver = TransitionDriver::new(Some(1), 2, plan.plan);
+            let tick = driver.update(2.0, true, 0.0);
+            playback.begin_mix(
+                driver,
+                ActiveTrack {
+                    deck: 0,
+                    track_id: 1,
+                    duration: 10.0,
+                },
+                PreloadedTrack {
+                    deck: 1,
+                    track_id: 2,
+                    duration: 10.0,
+                },
+                tick,
+            );
+            assert_eq!(playback.decks[1].rate.get(), 0.0);
+            assert!(!playback.decks[1].rate_reset.get_bool());
+            assert!(!playback.decks[1].beatsync.get_bool());
+        });
     }
 
     #[test]
