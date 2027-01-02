@@ -10,11 +10,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{
-    Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Live, PayloadHover,
+    Align, Color, Cursor, Cx, Drag, DragPayload, El, FontWidth, GridTrack, Icon, Live, PayloadHover,
     PayloadHoverPhase, Phase, Pixels, PointerEvent, ScrollPos, ScrollSpec, Spring, SurfaceFit,
-    TextCase, TextStyle, Tx, canvas_with, col, el, memo, row, text, text_input,
+    TextCase, TextStyle, Tx, canvas_with, col, el, icon, memo, row, text, text_input,
 };
 
+use crate::icons;
 use crate::model::{
     ConnectionState, CrateDrag, CrateDialog, LibraryDrag, LibrarySortColumn, LibraryView,
     LingeringCrossover, NoticeKey, QueueDrag, State, planned_length_minutes_to_seconds,
@@ -91,8 +92,8 @@ fn top_bar(k: &Kit, state: &State) -> El {
     let k = *k;
     let wordmark = row()
         .items_center()
-        .gap(7.0)
-        .child(el().size(8.0, 8.0).radius(2.0).fill(k.accent))
+        .gap(6.0)
+        .child(icon(&icons::MARK, 17.0).color(k.accent))
         .child(
             text("autodj")
                 .font(TextStyle::new(15.0, 700.0))
@@ -108,13 +109,7 @@ fn top_bar(k: &Kit, state: &State) -> El {
         .border(1.0, k.border_soft)
         .center()
         .on_press(|state: &mut State| state.open_settings())
-        .child(
-            el().size(13.0, 13.0)
-                .radius(7.0)
-                .border(2.0, k.muted)
-                .center()
-                .child(el().size(4.0, 4.0).radius(2.0).fill(k.muted)),
-        );
+        .child(icon(&icons::SETTINGS, 14.0).color(k.muted));
 
     let gain = state.snapshot.master_gain.clamp(0.0, 1.0);
     let gain_fill = el()
@@ -1257,7 +1252,7 @@ fn deck_card(
             .key(format!("{key}-art-placeholder"))
             .size(84.0, 84.0)
             .center()
-            .child(note_placeholder(k)),
+            .child(art_placeholder(k)),
     };
     let art = el()
         .key(format!("{key}-art"))
@@ -1392,18 +1387,8 @@ fn deck_card(
         .child(body)
 }
 
-fn note_placeholder(k: Kit) -> El {
-    col()
-        .items_center()
-        .gap(3.0)
-        .child(
-            el().size(18.0, 18.0)
-                .radius(9.0)
-                .border(2.0, k.dim)
-                .center()
-                .child(el().size(4.0, 4.0).radius(2.0).fill(k.dim)),
-        )
-        .child(el().w(12.0).h(2.0).radius(1.0).fill(k.dim))
+fn art_placeholder(k: Kit) -> El {
+    icon(&icons::ALBUM, 28.0).color(k.dim)
 }
 
 fn transport_row(k: &Kit, state: &State) -> El {
@@ -1414,17 +1399,32 @@ fn transport_row(k: &Kit, state: &State) -> El {
     let active = is_playing || is_paused;
 
     let pause_label = if is_paused { "Resume" } else { "Pause" };
-    let mut pause = button_placeholder(k, "transport-pause", pause_label, false, false, active);
+    let pause_glyph = if is_paused {
+        &icons::PLAY
+    } else {
+        &icons::PAUSE
+    };
+    let mut pause = icon_button(
+        k,
+        "transport-pause",
+        pause_label,
+        pause_glyph,
+        false,
+        false,
+        active,
+    );
     if active {
         pause = pause.on_press(|state: &mut State| state.toggle_pause_resume());
     }
     let start_stop_label = if active { "Stop Automix" } else { "Start Automix" };
     let gate_warning = state.start_gating_warning();
     let start_enabled = active || gate_warning.is_none();
-    let mut start_stop = button_placeholder(
+    let start_stop_glyph = if active { &icons::STOP } else { &icons::PLAY };
+    let mut start_stop = icon_button(
         k,
         "transport-start-stop",
         start_stop_label,
+        start_stop_glyph,
         !active,
         active,
         start_enabled,
@@ -1438,7 +1438,15 @@ fn transport_row(k: &Kit, state: &State) -> El {
     } else if start_enabled {
         start_stop = start_stop.on_press(|state: &mut State| state.start_automix());
     }
-    let mut next = button_placeholder(k, "transport-next", "Next", false, false, is_playing);
+    let mut next = icon_button(
+        k,
+        "transport-next",
+        "Next",
+        &icons::NEXT,
+        false,
+        false,
+        is_playing,
+    );
     if is_playing {
         next = next.on_press(|state: &mut State| state.next_track());
     }
@@ -1650,7 +1658,9 @@ fn library_rail(k: &Kit, state: &State) -> El {
         })
         .border(1.0, if all_active { k.accent_line } else { k.border })
         .on_press(|state: &mut State| state.set_library_view(LibraryView::All))
-        .child(library_mark(if all_active { k.accent } else { k.muted }))
+        .child(
+            icon(&icons::LIBRARY, 12.0).color(if all_active { k.accent } else { k.muted }),
+        )
         .child(
             text("All tracks")
                 .font(k.body())
@@ -1773,7 +1783,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
         .gap(5.0)
         .items_center()
         .on_press(|state: &mut State, tx: &mut Tx| state.open_log_folder(tx))
-        .child(folder_mark(k))
+        .child(folder_icon(k))
         .child(text(log_text).font(k.mono()).color(k.muted).truncate());
 
     let footer = col()
@@ -1853,7 +1863,7 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
                 }
             },
         )
-        .child(folder_mark(k))
+        .child(folder_icon(k))
         .child(
             text(name.clone())
                 .font(k.small())
@@ -1880,7 +1890,7 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
                 .on_press(move |state: &mut State| {
                     state.open_rename_crate_dialog(crate_id);
                 })
-                .child(text("✎").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+                .child(icon(&icons::PENCIL, 11.0).color(k.muted)),
         )
         .child(
             el().key(format!("crate-delete-{crate_id}"))
@@ -1892,7 +1902,7 @@ fn crate_row(k: &Kit, state: &State, crate_record: &Crate) -> El {
                 .on_press(move |state: &mut State| {
                     state.open_delete_crate_dialog(crate_id);
                 })
-                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+                .child(icon(&icons::CLOSE, 10.0).color(k.muted)),
         )
 }
 
@@ -2048,7 +2058,7 @@ fn song_list(k: &Kit, state: &State) -> El {
                 .center()
                 .radius(3.0)
                 .on_press(|state: &mut State| state.clear_search())
-                .child(text("×").font(TextStyle::new(12.0, 500.0)).color(k.muted)),
+                .child(icon(&icons::CLOSE, 10.0).color(k.muted)),
         );
     }
     let mut header = row()
@@ -2857,7 +2867,7 @@ fn track_row(
             .on_press(move |state: &mut State| {
                 state.remove_track_from_current_crate(track_id);
             })
-            .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.muted)),
+            .child(icon(&icons::CLOSE, 10.0).color(k.muted)),
         None => el().size(20.0, 20.0),
     };
     let queue_reason = state.queue_disabled_reason(track_id);
@@ -3128,13 +3138,7 @@ fn queue_panel(k: &Kit, state: &State) -> El {
             .center()
             .px(24.0)
             .gap(6.0)
-            .child(
-                el().size(26.0, 26.0)
-                    .radius(6.0)
-                    .border(1.0, k.border)
-                    .center()
-                    .child(el().size(6.0, 6.0).radius(2.0).fill(k.dim)),
-            )
+            .child(icon(&icons::QUEUE, 22.0).color(k.dim))
             .child(
                 text("Queue is empty")
                     .font(TextStyle::new(12.0, 600.0))
@@ -3499,7 +3503,7 @@ fn queue_row(
                 .radius(3.0)
                 .center()
                 .on_press(move |state: &mut State| state.remove_queue_entry(index))
-                .child(text("✕").font(TextStyle::new(10.0, 500.0)).color(k.dim)),
+                .child(icon(&icons::CLOSE, 10.0).color(k.dim)),
         )
 }
 
@@ -3722,11 +3726,7 @@ fn error_screen(k: &Kit, code: &str, message: &str, log_directory: Option<&str>)
                         .fill(k.red_surface)
                         .border(1.0, k.red.alpha(0.35))
                         .center()
-                        .child(
-                            text("!")
-                                .font(TextStyle::new(20.0, 700.0))
-                                .color(k.red),
-                        ),
+                        .child(icon(&icons::ALERT, 22.0).color(k.red)),
                 )
                 .child(
                     text("Music stopped")
@@ -3819,6 +3819,30 @@ fn button_placeholder(
     danger: bool,
     enabled: bool,
 ) -> El {
+    button(k, key, label, None, primary, danger, enabled)
+}
+
+fn icon_button(
+    k: Kit,
+    key: &str,
+    label: &str,
+    glyph: &'static Icon,
+    primary: bool,
+    danger: bool,
+    enabled: bool,
+) -> El {
+    button(k, key, label, Some(glyph), primary, danger, enabled)
+}
+
+fn button(
+    k: Kit,
+    key: &str,
+    label: &str,
+    glyph: Option<&'static Icon>,
+    primary: bool,
+    danger: bool,
+    enabled: bool,
+) -> El {
     let (bg, border, fg) = if !enabled {
         (k.panel_deep, k.border_soft, k.muted)
     } else if primary {
@@ -3828,7 +3852,7 @@ fn button_placeholder(
     } else {
         (k.button, k.button_border, k.text)
     };
-    row()
+    let mut button = row()
         .key(key)
         .role("button")
         .label(label)
@@ -3839,20 +3863,15 @@ fn button_placeholder(
         .justify_center()
         .radius(3.0)
         .fill(bg)
-        .border(1.0, border)
-        .child(text(label).font(TextStyle::new(11.5, 600.0)).color(fg))
+        .border(1.0, border);
+    if let Some(glyph) = glyph {
+        button = button.gap(6.0).child(icon(glyph, 12.0).color(fg));
+    }
+    button.child(text(label).font(TextStyle::new(11.5, 600.0)).color(fg))
 }
 
-fn library_mark(color: Color) -> El {
-    col().w(12.0).gap(2.0).center().children([
-        el().w(11.0).h(1.5).radius(0.75).fill(color),
-        el().w(11.0).h(1.5).radius(0.75).fill(color),
-        el().w(7.0).h(1.5).radius(0.75).fill(color),
-    ])
-}
-
-fn folder_mark(k: Kit) -> El {
-    el().size(10.0, 8.0).radius(1.5).border(1.5, k.muted)
+fn folder_icon(k: Kit) -> El {
+    icon(&icons::FOLDER, 11.0).color(k.muted)
 }
 
 fn track_facts(k: Kit, key: &str, features: &TrackFeatures) -> El {
