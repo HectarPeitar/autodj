@@ -5947,7 +5947,7 @@ while read line; do
       tid=$(printf '%s' "$line" | sed -n 's/.*"track_id":\([0-9]*\).*/\1/p')
       case "$tid" in
         100)
-          printf '{"type":"response","id":%s,"ok":{"track_id":100,"slices":[[200,190,80,64],[201,192,82,62]]}}\n' "$id"
+          printf '{"type":"response","id":%s,"ok":{"track_id":100,"slices":[[200,160,120,200,150,110,80,150],[201,162,118,202,148,108,78,149]]}}\n' "$id"
           ;;
         101)
           printf '{"type":"response","id":%s,"error":{"code":"waveform_unavailable","message":"waveform summary for track 101 is unavailable"}}\n' "$id"
@@ -5990,7 +5990,13 @@ done"#,
     let waveform: TrackWaveformResponse =
         serde_json::from_value(response.ok.expect("waveform ok payload")).expect("waveform payload");
     assert_eq!(waveform.track_id, 100);
-    assert_eq!(waveform.slices, vec![[200, 190, 80, 64], [201, 192, 82, 62]]);
+    assert_eq!(
+        waveform.slices,
+        vec![
+            [200, 160, 120, 200, 150, 110, 80, 150],
+            [201, 162, 118, 202, 148, 108, 78, 149],
+        ]
+    );
 
     brain.send(&Message::request(
         2,

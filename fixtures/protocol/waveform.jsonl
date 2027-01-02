@@ -1,6 +1,6 @@
 {"type":"request","id":50,"method":"track_waveform","params":{"track_id":1000000}}
-{"type":"response","id":50,"ok":{"track_id":1000000,"slices":[[200,190,80,64],[201,192,82,62]]}}
+{"type":"response","id":50,"ok":{"track_id":1000000,"slices":[[200,160,120,200,150,110,80,150],[201,162,118,202,148,108,78,149]]}}
 {"type":"request","id":51,"method":"track_waveform","params":{"track_id":1000002}}
 {"type":"response","id":51,"error":{"code":"not_analysed","message":"track 1000002 has not been analysed"}}
 {"type":"request","id":52,"method":"get_track_waveform","params":{"track_id":1000000}}
-{"type":"response","id":52,"ok":{"track_id":1000000,"slices":[[200,190,80,64],[201,192,82,62]]}}
+{"type":"response","id":52,"ok":{"track_id":1000000,"slices":[[200,160,120,200,150,110,80,150],[201,162,118,202,148,108,78,149]]}}

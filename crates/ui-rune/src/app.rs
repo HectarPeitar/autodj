@@ -2179,7 +2179,7 @@ mod tests {
                    tid=$(printf '%s' \"$line\" | sed -n 's/.*\"track_id\":\\([0-9]*\\).*/\\1/p')\n\
                    case \"$line\" in\n\
                      *get_track_waveform*)\n\
-                       printf '{{\"type\":\"response\",\"id\":%s,\"ok\":{{\"track_id\":%s,\"slices\":[[200,190,80,64],[120,100,60,40]]}}}}\\n' \"$id\" \"$tid\"\n\
+                       printf '{{\"type\":\"response\",\"id\":%s,\"ok\":{{\"track_id\":%s,\"slices\":[[200,160,120,200,150,110,80,150],[120,100,80,120,90,70,50,90]]}}}}\\n' \"$id\" \"$tid\"\n\
                        ;;\n\
                    esac\n\
                  done",

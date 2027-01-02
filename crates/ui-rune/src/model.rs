@@ -162,11 +162,51 @@ pub(crate) struct LingeringCrossover {
     pub(crate) blend_progress: f32,
 }
 
+/// Tracks the current analysis batch across Library snapshots so the rail
+/// shows cumulative progress instead of resetting on every track.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct AnalysisBatch {
+    total: usize,
+    done: usize,
+    active: usize,
+}
+
+impl AnalysisBatch {
+    pub(crate) fn observe(&mut self, active: usize) {
+        if active == 0 {
+            *self = Self::default();
+        } else if self.active == 0 {
+            self.total = active;
+            self.done = 0;
+            self.active = active;
+        } else if active < self.active {
+            self.done += self.active - active;
+            self.active = active;
+        } else if active > self.active {
+            self.total += active - self.active;
+            self.active = active;
+        }
+    }
+
+    pub(crate) fn fraction(&self, active_progress_sum: f64, active_count: usize) -> f64 {
+        if active_count == 0 {
+            return 0.0;
+        }
+        let fraction = if self.total == 0 {
+            active_progress_sum / active_count as f64
+        } else {
+            (self.done as f64 + active_progress_sum) / self.total as f64
+        };
+        fraction.clamp(0.0, 1.0)
+    }
+}
+
 pub struct State {
     pub connection: ConnectionState,
     pub brain_version: Option<String>,
     pub snapshot: SessionSnapshot,
     pub library: LibrarySnapshot,
+    pub(crate) analysis_batch: AnalysisBatch,
     pub live: Option<SessionLiveEvent>,
     pub(crate) art: BTreeMap<usize, Option<Pixels>>,
     pub(crate) pending_art: BTreeMap<RequestId, usize>,
@@ -217,6 +257,7 @@ impl Default for State {
             brain_version: None,
             snapshot: empty_snapshot(),
             library: LibrarySnapshot::default(),
+            analysis_batch: AnalysisBatch::default(),
             live: None,
             art: BTreeMap::new(),
             pending_art: BTreeMap::new(),
@@ -1484,6 +1525,14 @@ impl State {
                 if matches!(self.connection, ConnectionState::Failed { .. }) {
                     return false;
                 }
+                let analysing = library
+                    .tracks
+                    .iter()
+                    .filter(|track| {
+                        matches!(track.analysis_status, AnalysisStatus::Analysing { .. })
+                    })
+                    .count();
+                self.analysis_batch.observe(analysing);
                 for track in &library.tracks {
                     if !matches!(track.analysis_status, AnalysisStatus::Analysed) {
                         self.invalidate_lazy(track.track_id);
@@ -2187,7 +2236,9 @@ mod tests {
     }
 
     fn cached_waveform() -> Option<WaveformSummary> {
-        Some(WaveformSummary::from_slices(&[[200, 190, 80, 64]]))
+        Some(WaveformSummary::from_slices(&[
+            [200, 160, 120, 200, 150, 110, 80, 150],
+        ]))
     }
 
     fn library_track(track_id: usize, title: &str, analysis_status: AnalysisStatus) -> LibraryTrack {
@@ -2248,7 +2299,7 @@ mod tests {
         assert!(!state.apply_event(response_error(21, "not_analysed", "missing features")));
         let payload = serde_json::to_value(TrackWaveformResponse {
             track_id: 1_000_000,
-            slices: vec![[200, 190, 80, 64]],
+            slices: vec![[200, 160, 120, 200, 150, 110, 80, 150]],
         })
         .expect("encode waveform response");
         assert!(!state.apply_event(BrainEvent::Response {
@@ -2502,7 +2553,10 @@ mod tests {
         state.pending_waveforms.insert(7, 10);
         let payload = serde_json::to_value(TrackWaveformResponse {
             track_id: 10,
-            slices: vec![[200, 190, 80, 64], [0, 0, 85, 85]],
+            slices: vec![
+                [200, 160, 120, 200, 150, 110, 80, 150],
+                [0, 0, 0, 0, 0, 0, 0, 0],
+            ],
         })
         .expect("encode waveform response");
         assert!(state.apply_event(BrainEvent::Response {
@@ -2513,7 +2567,7 @@ mod tests {
         let cached = state
             .waveform(10)
             .expect("cached waveform");
-        assert_eq!(cached.bands.len(), 2);
+        assert_eq!(cached.bins.len(), 2);
         assert!(state.response_errors.is_empty());
 
         state.pending_waveforms.insert(8, 11);

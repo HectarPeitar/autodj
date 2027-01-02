@@ -3,11 +3,12 @@
 
 use std::sync::Arc;
 
-use autodj_protocol::{PhraseFeatures, TrackWaveformResponse};
+use autodj_protocol::{BeatGridFeatures, PhraseFeatures, TrackWaveformResponse};
 use rune::{Color, Shape};
 
-const WAVE_PITCH: f32 = 4.0;
+const WAVE_PITCH: f32 = 2.0;
 const PHRASE_STRIP: f32 = 4.0;
+const WAVEFORM_BARS_PER_BEAT: usize = 4;
 
 const CROSSOVER_LEAD_BARS: f64 = 8.0;
 const CROSSOVER_DEFAULT_BEATS_PER_BAR: f64 = 4.0;
@@ -23,39 +24,52 @@ const CROSSOVER_PHRASE_HEIGHT: f32 = 7.0;
 const CROSSOVER_OUTGOING_PHRASE_TOP: f32 = 51.0;
 const CROSSOVER_INCOMING_PHRASE_TOP: f32 = 121.0;
 
-const BAND_LOW: Color = Color {
-    r: 0.16,
-    g: 0.61,
-    b: 0.57,
-    a: 1.0,
+/// openDJ's 3-Band palette (`BAND_PALETTES[0]`): low, mid, high.
+fn band_low() -> Color {
+    Color::srgb(0x0050e0)
+}
+
+fn band_mid() -> Color {
+    Color::srgb(0xf8a000)
+}
+
+fn band_high() -> Color {
+    Color::srgb(0xf0e8d0)
+}
+
+/// openDJ's 3-Band shader weights (`waveform.wgsl`).
+const BAND_LIFT: [f32; 3] = [1.0, 1.4, 2.0];
+const HIGH_SHELF: f32 = 0.12;
+const EDGE_SHADE: f32 = 0.62;
+
+const BEAT_LINE: Color = Color {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 0.12,
 };
-const BAND_MID: Color = Color {
-    r: 0.85,
-    g: 0.65,
-    b: 0.29,
-    a: 1.0,
-};
-const BAND_HIGH: Color = Color {
-    r: 0.93,
-    g: 0.48,
-    b: 0.26,
-    a: 1.0,
+const BAR_LINE: Color = Color {
+    r: 0.91,
+    g: 0.70,
+    b: 0.23,
+    a: 0.30,
 };
 
 /// Which colour scheme a full-track waveform uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaveformStyle {
-    /// Overview strips: openDJ 3-band colours.
+    /// Overview strips: openDJ 3-Band stacking.
     ThreeBand,
     /// Deck mini-waveforms: phrase-kind colours with a Trim fallback.
     Phrase,
 }
 
 /// One phrase interval already mapped to its palette colour.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WaveformPhrase {
     pub start: f64,
     pub end: f64,
+    pub kind: String,
     pub color: Color,
 }
 
@@ -93,21 +107,122 @@ pub(crate) fn phrases_from_features(features: &[PhraseFeatures]) -> Vec<Waveform
         .map(|phrase| WaveformPhrase {
             start: phrase.start,
             end: phrase.end,
+            kind: phrase.kind.clone(),
             color: phrase_color(&phrase.kind),
         })
         .collect()
 }
 
 impl WaveformPhrase {
-    fn covers(self, seconds: f64) -> bool {
+    fn covers(&self, seconds: f64) -> bool {
         seconds >= self.start && seconds < self.end
     }
+}
+
+/// One stored summary slice, already converted to openDJ's `0..1` square-root levels:
+/// peaks and RMS for low, mid, high and all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct WaveformBin {
+    pub(crate) peaks: [f32; 4],
+    pub(crate) rms: [f32; 4],
+}
+
+const _: () = assert!(WAVEFORM_BARS_PER_BEAT > 0);
+
+impl WaveformBin {
+    fn from_bytes(bytes: [u8; 8]) -> Self {
+        let scale = |byte: u8| f32::from(byte) / 255.0;
+        Self {
+            peaks: [
+                scale(bytes[0]),
+                scale(bytes[1]),
+                scale(bytes[2]),
+                scale(bytes[3]),
+            ],
+            rms: [
+                scale(bytes[4]),
+                scale(bytes[5]),
+                scale(bytes[6]),
+                scale(bytes[7]),
+            ],
+        }
+    }
+
+    fn band_peaks(self) -> [f32; 3] {
+        [
+            self.peaks[0] / BAND_LIFT[0],
+            self.peaks[1] / BAND_LIFT[1],
+            self.peaks[2] / BAND_LIFT[2],
+        ]
+    }
+
+    /// openDJ's overview silhouette (`overview_peak`), 0..=1.
+    fn overview_peak(self) -> f32 {
+        let band = self.band_peaks();
+        let sum = band[0] + band[1] + band[2];
+        let shelf = if sum > 1e-5 {
+            (band[0] + band[1] + HIGH_SHELF * band[2]) / sum
+        } else {
+            1.0
+        };
+        (self.peaks[3] * shelf * 0.95).clamp(0.0, 1.0)
+    }
+
+    /// Half-height fractions `[low, mid, high]` of the overview silhouette in
+    /// openDJ's 3-Band stacking: low from the centre, then mid, highs outside.
+    fn band_layers(self) -> [f32; 3] {
+        let high = self.overview_peak();
+        if high <= 1e-6 {
+            return [0.0; 3];
+        }
+        let band = self.band_peaks();
+        let low = band[0].max(0.0).sqrt();
+        let mid = band[1].max(0.0).sqrt();
+        let top = band[2].max(0.0).sqrt();
+        let sum = (low + mid + top).max(1e-5);
+        [high * low / sum, high * (low + mid) / sum, high]
+    }
+}
+
+fn summary_bins(slices: &[[u8; 8]]) -> Vec<WaveformBin> {
+    slices
+        .iter()
+        .map(|slice| WaveformBin::from_bytes(*slice))
+        .collect()
+}
+
+/// Aggregates the summary slices covering `from..to` fractions of the track:
+/// peak by maximum, RMS by mean power (the same merge openDJ's levels use).
+fn aggregate_range(bins: &[WaveformBin], from: f64, to: f64) -> WaveformBin {
+    let Some(last) = bins.len().checked_sub(1) else {
+        return WaveformBin::default();
+    };
+    let count = bins.len() as f64;
+    let from = from.clamp(0.0, 1.0);
+    let to = to.clamp(0.0, 1.0);
+    let start = ((from * count).floor() as usize).min(last);
+    let end = (((to * count).ceil() as usize).max(start + 1)).min(bins.len());
+    let part = &bins[start..end];
+    let mut out = WaveformBin::default();
+    let mut power = [0.0f32; 4];
+    for bin in part {
+        for k in 0..4 {
+            out.peaks[k] = out.peaks[k].max(bin.peaks[k]);
+            let level = bin.rms[k];
+            power[k] += level * level * level * level;
+        }
+    }
+    let scale = 1.0 / part.len() as f32;
+    for k in 0..4 {
+        out.rms[k] = (power[k] * scale).sqrt().sqrt();
+    }
+    out
 }
 
 /// One cached track summary ready for `memo`-keyed rendering.
 #[derive(Clone)]
 pub(crate) struct WaveformSummary {
-    pub(crate) bands: Arc<Vec<[f32; 3]>>,
+    pub(crate) bins: Arc<Vec<WaveformBin>>,
     pub(crate) version: u64,
 }
 
@@ -116,7 +231,7 @@ impl WaveformSummary {
         Self::from_slices(&response.slices)
     }
 
-    pub(crate) fn from_slices(slices: &[[u8; 4]]) -> Self {
+    pub(crate) fn from_slices(slices: &[[u8; 8]]) -> Self {
         let mut version: u64 = 0xcbf2_9ce4_8422_2325;
         for byte in slices.iter().flatten() {
             version ^= u64::from(*byte);
@@ -124,19 +239,23 @@ impl WaveformSummary {
         }
         version ^= slices.len() as u64;
         Self {
-            bands: Arc::new(summary_bands(slices)),
+            bins: Arc::new(summary_bins(slices)),
             version,
         }
     }
 
-    /// Memo key covering the summary, phrase bands, mapping duration and colour scheme.
+    /// Memo key covering the summary, phrase bands, beat grid, duration and colour scheme.
     pub(crate) fn version_for(
         &self,
         phrases: &[WaveformPhrase],
+        grid: Option<&BeatGridFeatures>,
         duration: f64,
         style: WaveformStyle,
     ) -> u64 {
-        let mut version = self.version ^ phrases_version(phrases) ^ duration.to_bits();
+        let mut version = self.version
+            ^ phrases_version(phrases)
+            ^ beat_grid_version(grid)
+            ^ duration.to_bits();
         version = version.rotate_left(13);
         version ^= match style {
             WaveformStyle::ThreeBand => 0x33,
@@ -159,30 +278,224 @@ fn phrases_version(phrases: &[WaveformPhrase]) -> u64 {
             version ^= word;
             version = version.wrapping_mul(0x0000_0100_0000_01b3);
         }
+        for byte in phrase.kind.as_bytes() {
+            version ^= u64::from(*byte);
+            version = version.wrapping_mul(0x0000_0100_0000_01b3);
+        }
     }
     version ^= phrases.len() as u64;
     version
 }
 
-/// Converts openDJ overview slices `[peak, rms, mid_share, high_share]` into per-band
-/// amplitudes `[low, mid, high]` in `0..=1` whose sum is the slice's RMS level.
-pub(crate) fn summary_bands(slices: &[[u8; 4]]) -> Vec<[f32; 3]> {
-    slices
-        .iter()
-        .map(|[_, rms, mid, high]| {
-            let low_share = 255u16.saturating_sub(u16::from(*mid) + u16::from(*high));
-            let total = low_share + u16::from(*mid) + u16::from(*high);
-            if total == 0 {
-                return [0.0, 0.0, 0.0];
+fn beat_grid_version(grid: Option<&BeatGridFeatures>) -> u64 {
+    let Some(grid) = grid else {
+        return 0;
+    };
+    let mut version: u64 = 0xcbf2_9ce4_8422_2325;
+    version ^= grid.beats_per_bar.to_bits();
+    version = version.wrapping_mul(0x0000_0100_0000_01b3);
+    if let Some(start) = grid.start {
+        version ^= start.to_bits();
+        version = version.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for marker in &grid.markers {
+        version ^= marker.seconds.to_bits();
+        version = version.wrapping_mul(0x0000_0100_0000_01b3);
+        version ^= marker.bpm.to_bits();
+        version = version.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    version ^= grid.markers.len() as u64;
+    version
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GridSection {
+    start: f64,
+    end: f64,
+    bpm: f64,
+    beat_index: i64,
+}
+
+/// The beat-grid view used to place waveform bars, beat lines and bar lines.
+struct WaveformGrid {
+    sections: Vec<GridSection>,
+    beats_per_bar: i64,
+    pickup: Option<f64>,
+}
+
+impl WaveformGrid {
+    fn from_features(grid: &BeatGridFeatures) -> Option<Self> {
+        let mut markers: Vec<(f64, f64)> = grid
+            .markers
+            .iter()
+            .filter(|marker| {
+                marker.seconds.is_finite() && marker.bpm.is_finite() && marker.bpm > 1.0
+            })
+            .map(|marker| (marker.seconds, marker.bpm))
+            .collect();
+        markers.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if markers.is_empty() {
+            return None;
+        }
+        let beats_per_bar = if grid.beats_per_bar.is_finite()
+            && (1.0..=16.0).contains(&grid.beats_per_bar)
+            && grid.beats_per_bar.fract().abs() < 1e-6
+        {
+            grid.beats_per_bar.round() as i64
+        } else {
+            CROSSOVER_DEFAULT_BEATS_PER_BAR as i64
+        };
+        let mut sections = Vec::with_capacity(markers.len());
+        let mut beat_index = 0i64;
+        for (index, &(start, bpm)) in markers.iter().enumerate() {
+            if index > 0 {
+                let (previous_start, previous_bpm) = markers[index - 1];
+                beat_index += ((start - previous_start) * previous_bpm / 60.0)
+                    .round()
+                    .max(0.0) as i64;
             }
-            let scale = f32::from(*rms) / 255.0 / total as f32;
-            [
-                low_share as f32 * scale,
-                f32::from(*mid) * scale,
-                f32::from(*high) * scale,
-            ]
+            let end = markers
+                .get(index + 1)
+                .map_or(f64::INFINITY, |next| next.0);
+            sections.push(GridSection {
+                start,
+                end,
+                bpm,
+                beat_index,
+            });
+        }
+        Some(Self {
+            sections,
+            beats_per_bar,
+            pickup: grid.start.filter(|start| start.is_finite()),
         })
-        .collect()
+    }
+
+    fn section_bounds(&self, index: usize, duration: f64) -> (f64, f64) {
+        let section = self.sections[index];
+        let from = if index == 0 {
+            0.0
+        } else {
+            section.start
+        };
+        let to = if index + 1 == self.sections.len() {
+            duration
+        } else {
+            section.end.min(duration)
+        };
+        (from.max(0.0), to.min(duration))
+    }
+
+    /// Every waveform bar as `(start, end)` seconds, a fixed count per beat.
+    fn bars(&self, duration: f64) -> Vec<(f64, f64)> {
+        let mut bars = Vec::new();
+        if !(duration.is_finite() && duration > 0.0) {
+            return bars;
+        }
+        for index in 0..self.sections.len() {
+            let (from, to) = self.section_bounds(index, duration);
+            if to <= from {
+                continue;
+            }
+            let section = self.sections[index];
+            let beat = 60.0 / section.bpm;
+            let mut beat_number = ((from - section.start) / beat).floor() as i64;
+            loop {
+                let beat_start = section.start + beat_number as f64 * beat;
+                if beat_start >= to - 1e-9 {
+                    break;
+                }
+                let beat_end = beat_start + beat;
+                if beat_end > from + 1e-9 {
+                    for bar in 0..WAVEFORM_BARS_PER_BEAT {
+                        let steps = WAVEFORM_BARS_PER_BEAT as f64;
+                        let start = (beat_start + beat * bar as f64 / steps).max(from);
+                        let end = (beat_start + beat * (bar + 1) as f64 / steps).min(to);
+                        if end > start + 1e-9 {
+                            bars.push((start, end));
+                        }
+                    }
+                }
+                beat_number += 1;
+                if bars.len() > 500_000 {
+                    break;
+                }
+            }
+        }
+        bars
+    }
+
+    /// Beat and bar lines visible at `pixels_per_second`, as `(seconds, is_bar)`.
+    fn beat_lines(&self, duration: f64, pixels_per_second: f64) -> Vec<(f64, bool)> {
+        let mut lines = Vec::new();
+        if !(duration.is_finite() && duration > 0.0) || pixels_per_second <= 0.0 {
+            return lines;
+        }
+        for index in 0..self.sections.len() {
+            let (from, to) = self.section_bounds(index, duration);
+            if to <= from {
+                continue;
+            }
+            let section = self.sections[index];
+            let beat = 60.0 / section.bpm;
+            let beat_pixels = beat * pixels_per_second;
+            let bar_pixels = beat_pixels * self.beats_per_bar as f64;
+            let draw_beats = beat_pixels >= 2.5;
+            let draw_bars = bar_pixels >= 2.0;
+            if !draw_beats && !draw_bars {
+                continue;
+            }
+            let mut beat_number = ((from - section.start) / beat).floor() as i64;
+            loop {
+                let seconds = section.start + beat_number as f64 * beat;
+                if seconds >= to - 1e-9 {
+                    break;
+                }
+                let visible = seconds >= -1e-9
+                    && seconds <= duration + 1e-9
+                    && !self
+                        .pickup
+                        .is_some_and(|pickup| seconds < pickup - 1e-6);
+                if visible {
+                    let beat_index = section.beat_index + beat_number;
+                    let is_bar = beat_index.rem_euclid(self.beats_per_bar) == 0;
+                    if (is_bar && draw_bars) || (!is_bar && draw_beats) {
+                        lines.push((seconds, is_bar));
+                    }
+                }
+                beat_number += 1;
+            }
+        }
+        lines
+    }
+
+    fn push_lines(
+        &self,
+        mut shape: Shape,
+        duration: f64,
+        width: f32,
+        top: f32,
+        bottom: f32,
+    ) -> Shape {
+        if !(duration.is_finite() && duration > 0.0) || width <= 0.0 || bottom <= top {
+            return shape;
+        }
+        let height = bottom - top;
+        for (seconds, is_bar) in self.beat_lines(duration, f64::from(width) / duration) {
+            let x = ((seconds / duration).clamp(0.0, 1.0) * f64::from(width)) as f32;
+            let line_width = if is_bar { 0.9 } else { 0.6 };
+            shape = shape.rect(
+                [
+                    (x - line_width * 0.5).clamp(0.0, width - line_width),
+                    top,
+                    line_width,
+                    height,
+                ],
+                if is_bar { BAR_LINE } else { BEAT_LINE },
+            );
+        }
+        shape
+    }
 }
 
 /// Shared zoomed timeline around a transition: outgoing at `u = seconds`, incoming
@@ -292,13 +605,29 @@ fn tint(color: Color, opacity: f32) -> Color {
     }
 }
 
+fn shade_color(color: Color, shade: f32) -> Color {
+    Color {
+        r: color.r * shade,
+        g: color.g * shade,
+        b: color.b * shade,
+        a: color.a,
+    }
+}
+
+fn edge_shade(t: f32) -> f32 {
+    let curve = 0.5 + 0.5 * (std::f32::consts::PI * t.clamp(0.0, 1.0)).cos();
+    EDGE_SHADE + (1.0 - EDGE_SHADE) * curve
+}
+
 /// Memo key covering both summaries, phrase bands, durations and shared timeline.
 pub(crate) fn crossover_version(
     outgoing_summary: Option<&WaveformSummary>,
     outgoing_phrases: &[WaveformPhrase],
+    outgoing_grid: Option<&BeatGridFeatures>,
     outgoing_duration: f64,
     incoming_summary: Option<&WaveformSummary>,
     incoming_phrases: &[WaveformPhrase],
+    incoming_grid: Option<&BeatGridFeatures>,
     incoming_duration: f64,
     outgoing_on_top: bool,
     geometry: CrossoverGeometry,
@@ -309,6 +638,8 @@ pub(crate) fn crossover_version(
             .rotate_left(17)
         ^ phrases_version(outgoing_phrases)
         ^ phrases_version(incoming_phrases).rotate_left(29)
+        ^ beat_grid_version(outgoing_grid)
+        ^ beat_grid_version(incoming_grid).rotate_left(23)
         ^ outgoing_duration.to_bits()
         ^ incoming_duration.to_bits().rotate_left(7);
     for word in [
@@ -325,12 +656,15 @@ pub(crate) fn crossover_version(
 }
 
 /// Builds the aligned two-lane crossover preview at the laid-out size.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn crossover_shape(
-    outgoing_bands: &[[f32; 3]],
+    outgoing_bins: &[WaveformBin],
     outgoing_phrases: &[WaveformPhrase],
+    outgoing_grid: Option<&BeatGridFeatures>,
     outgoing_duration: f64,
-    incoming_bands: &[[f32; 3]],
+    incoming_bins: &[WaveformBin],
     incoming_phrases: &[WaveformPhrase],
+    incoming_grid: Option<&BeatGridFeatures>,
     incoming_duration: f64,
     outgoing_on_top: bool,
     geometry: CrossoverGeometry,
@@ -340,18 +674,32 @@ pub(crate) fn crossover_shape(
     if !(w.is_finite() && h.is_finite())
         || w <= 2.0
         || h <= 6.0
-        || (outgoing_bands.is_empty() && incoming_bands.is_empty())
+        || (outgoing_bins.is_empty() && incoming_bins.is_empty())
     {
         return Shape::new();
     }
     let scale = h / CROSSOVER_PANEL_HEIGHT;
-    let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 2048);
-    let mut shape = Shape::with_capacity(columns * 6 + outgoing_phrases.len() + incoming_phrases.len() + 2);
+    let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 4096);
+    let mut shape = Shape::with_capacity(
+        columns * 6 + outgoing_phrases.len() + incoming_phrases.len() + 2,
+    );
     let push = |shape: Shape, outgoing: bool, top: bool| {
-        let (bands, phrases, duration, shift) = if outgoing {
-            (outgoing_bands, outgoing_phrases, outgoing_duration, 0.0)
+        let (bins, phrases, grid, duration, shift) = if outgoing {
+            (
+                outgoing_bins,
+                outgoing_phrases,
+                outgoing_grid,
+                outgoing_duration,
+                0.0,
+            )
         } else {
-            (incoming_bands, incoming_phrases, incoming_duration, geometry.shift)
+            (
+                incoming_bins,
+                incoming_phrases,
+                incoming_grid,
+                incoming_duration,
+                geometry.shift,
+            )
         };
         let (center_y, phrase_top) = if top {
             (CROSSOVER_OUTGOING_CENTER, CROSSOVER_OUTGOING_PHRASE_TOP)
@@ -360,8 +708,9 @@ pub(crate) fn crossover_shape(
         };
         push_crossover_lane(
             shape,
-            bands,
+            bins,
             phrases,
+            grid,
             duration,
             shift,
             geometry,
@@ -381,8 +730,9 @@ pub(crate) fn crossover_shape(
 #[allow(clippy::too_many_arguments)]
 fn push_crossover_lane(
     mut shape: Shape,
-    bands: &[[f32; 3]],
+    bins: &[WaveformBin],
     phrases: &[WaveformPhrase],
+    grid: Option<&BeatGridFeatures>,
     duration: f64,
     shift: f64,
     geometry: CrossoverGeometry,
@@ -432,14 +782,14 @@ fn push_crossover_lane(
             shape = shape.rect([x1, band_y, (x2 - x1).max(0.5), strip_h], color);
         }
     }
-    if bands.is_empty() {
-        return shape;
-    }
     let max_half = CROSSOVER_BAR_HALF * scale;
     let cy = center_y * scale;
+    if bins.is_empty() {
+        return shape;
+    }
     let pitch = width / columns as f32;
-    let bar_w = (pitch - 0.55).max(0.55);
-    let last = (bands.len() - 1) as f32;
+    let bar_w = (pitch - (pitch * 0.22).clamp(0.12, 0.5)).max(0.32);
+    let step = geometry.span() / columns as f64;
     for i in 0..columns {
         let frac = (i as f32 + 0.5) / columns as f32;
         let u = geometry.u0 + f64::from(frac) * geometry.span();
@@ -447,64 +797,191 @@ fn push_crossover_lane(
         if seconds < 0.0 || seconds > duration {
             continue;
         }
-        let idx = (((seconds / duration) as f32).clamp(0.0, 1.0) * last).round() as usize;
-        let [low, mid_band, high] = bands[idx];
-        let sum = low + mid_band + high;
-        if sum <= 0.0001 {
+        let from = (seconds - step * 0.5) / duration;
+        let to = (seconds + step * 0.5) / duration;
+        let bin = aggregate_range(bins, from, to);
+        let layers = bin.band_layers();
+        if layers[2] <= 1e-6 {
             continue;
         }
-        let total = sum.clamp(0.04, 1.0);
-        let bar_h = (total * 2.0 * max_half).max(0.55);
-        let y0 = cy - bar_h * 0.5;
         let alpha = opacity(u);
         let x = i as f32 * pitch;
-        shape = push_three_band_bar(
-            shape,
-            x,
-            y0,
-            bar_w,
-            bar_h,
-            [low, mid_band, high],
-            alpha,
+        shape = push_three_band_bar(shape, x, bar_w, cy, max_half, layers, alpha);
+    }
+    if let Some(model) = grid.and_then(WaveformGrid::from_features) {
+        let lane_top = (center_y - 17.0) * scale;
+        let height = 34.0 * scale;
+        let pixels_per_second = f64::from(width) / geometry.span();
+        for (seconds, is_bar) in model.beat_lines(duration, pixels_per_second) {
+            let u = seconds + shift;
+            if u < geometry.u0 || u > geometry.u1 {
+                continue;
+            }
+            let x = geometry.x_frac(u) * width;
+            let line_width = if is_bar { 0.9 } else { 0.6 };
+            shape = shape.rect(
+                [
+                    (x - line_width * 0.5).clamp(0.0, width - line_width),
+                    lane_top,
+                    line_width,
+                    height,
+                ],
+                if is_bar { BAR_LINE } else { BEAT_LINE },
+            );
+        }
+    }
+    shape
+}
+
+/// Draws one openDJ-style symmetric 3-band bar: low at the centre, mid around it,
+/// high on the outside, shaded from the centre line towards the silhouette edge.
+fn push_three_band_bar(
+    mut shape: Shape,
+    x: f32,
+    width: f32,
+    cy: f32,
+    half_span: f32,
+    [low, mid, high]: [f32; 3],
+    opacity: f32,
+) -> Shape {
+    if !(high > 1e-6) || !(half_span > 0.0) {
+        return shape;
+    }
+    let high_half = (high * half_span).max(0.4).min(half_span);
+    let scale = high_half / high;
+    let mid_half = (mid * scale).clamp(0.0, high_half);
+    let low_half = (low * scale).clamp(0.0, mid_half);
+    let high_shade = edge_shade((mid + high) * 0.5 / high);
+    shape = shape.rect(
+        [x, cy - high_half, width, (high_half * 2.0).max(0.6)],
+        tint(shade_color(band_high(), high_shade), opacity),
+    );
+    if mid_half > 0.01 {
+        let mid_shade = edge_shade((low + mid) * 0.5 / high);
+        let height = (mid_half * 2.0).max(0.5).min(high_half * 2.0);
+        shape = shape.rect(
+            [x, cy - height * 0.5, width, height],
+            tint(shade_color(band_mid(), mid_shade), opacity),
+        );
+    }
+    if low_half > 0.01 {
+        let low_shade = edge_shade(low * 0.5 / high);
+        let height = (low_half * 2.0).max(0.5).min(high_half * 2.0);
+        shape = shape.rect(
+            [x, cy - height * 0.5, width, height],
+            tint(shade_color(band_low(), low_shade), opacity),
         );
     }
     shape
 }
 
-fn push_three_band_bar(
-    shape: Shape,
-    x: f32,
-    y0: f32,
-    width: f32,
-    height: f32,
-    [low, mid_band, high]: [f32; 3],
-    opacity: f32,
-) -> Shape {
-    let sum = low + mid_band + high;
-    let high_h = (height * high / sum).max(0.55);
-    let mid_h = (height * mid_band / sum).max(0.55);
-    let low_h = (height * low / sum).max(0.55);
-    shape
-        .rect([x, y0, width, high_h], tint(BAND_HIGH, opacity))
-        .rect([x, y0 + high_h, width, mid_h], tint(BAND_MID, opacity))
-        .rect([x, y0 + high_h + mid_h, width, low_h], tint(BAND_LOW, opacity))
-}
-
 /// Builds one full-track waveform at the laid-out size.
 pub(crate) fn waveform_shape(
-    bands: &[[f32; 3]],
+    bins: &[WaveformBin],
     phrases: &[WaveformPhrase],
+    grid: Option<&BeatGridFeatures>,
     duration: f64,
     size: [f32; 2],
     style: WaveformStyle,
 ) -> Shape {
     let [w, h] = size;
-    if !(w.is_finite() && h.is_finite()) || w <= 2.0 || h <= 6.0 || bands.is_empty() {
+    if !(w.is_finite() && h.is_finite()) || w <= 2.0 || h <= 6.0 || bins.is_empty() {
         return Shape::new();
     }
-    let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 2048);
-    let mut shape = Shape::with_capacity(columns * 3 + phrases.len() + 2);
     let strip_h = if h > 18.0 { PHRASE_STRIP } else { 0.0 };
+    let top = 3.0;
+    let bottom = (h - strip_h - 3.0).max(top + 1.0);
+    let mid = (top + bottom) * 0.5;
+    let span = (bottom - top).max(1.0);
+    let wave_half = (span * 0.5).max(0.5);
+    let mut shape = Shape::with_capacity(4096 * 3);
+
+    let grid_model = grid.and_then(WaveformGrid::from_features);
+    if style == WaveformStyle::ThreeBand
+        && duration.is_finite()
+        && duration > 0.0
+        && let Some(model) = grid_model.as_ref()
+    {
+        for (start, end) in model.bars(duration) {
+            let x0 = (start / duration) * f64::from(w);
+            let x1 = (end / duration) * f64::from(w);
+            let pitch = (x1 - x0) as f32;
+            if pitch <= 0.05 {
+                continue;
+            }
+            let gap = (pitch * 0.22).clamp(0.12, 0.5);
+            let bar_w = (pitch - gap).max(0.32);
+            let bin = aggregate_range(bins, start / duration, end / duration);
+            let layers = bin.band_layers();
+            if layers[2] <= 1e-6 {
+                continue;
+            }
+            shape = push_three_band_bar(
+                shape,
+                x0 as f32 + gap * 0.5,
+                bar_w,
+                mid,
+                wave_half - 1.0,
+                layers,
+                1.0,
+            );
+        }
+    } else {
+        let columns = ((w / WAVE_PITCH).ceil() as usize).clamp(8, 4096);
+        let pitch = w / columns as f32;
+        let gap = (pitch * 0.22).clamp(0.12, 0.5);
+        let bar_w = (pitch - gap).max(0.32);
+        let fallback = phrase_color("Trim");
+        for i in 0..columns {
+            let frac = (i as f32 + 0.5) / columns as f32;
+            let from = i as f64 / columns as f64;
+            let to = (i + 1) as f64 / columns as f64;
+            let x = i as f32 * pitch + gap * 0.5;
+            match style {
+                WaveformStyle::ThreeBand => {
+                    let bin = aggregate_range(bins, from, to);
+                    let layers = bin.band_layers();
+                    if layers[2] <= 1e-6 {
+                        continue;
+                    }
+                    shape = push_three_band_bar(
+                        shape,
+                        x,
+                        bar_w,
+                        mid,
+                        wave_half - 1.0,
+                        layers,
+                        1.0,
+                    );
+                }
+                WaveformStyle::Phrase => {
+                    let bin = aggregate_range(bins, from, to);
+                    if bin.rms[3] <= 0.0001 {
+                        continue;
+                    }
+                    let total = bin.rms[3].clamp(0.04, 1.0);
+                    let bar_h = total * span;
+                    let y0 = mid - bar_h * 0.5;
+                    let seconds = if duration.is_finite() && duration > 0.0 {
+                        f64::from(frac) * duration
+                    } else {
+                        0.0
+                    };
+                    let color = phrases
+                        .iter()
+                        .find(|phrase| phrase.covers(seconds))
+                        .map_or(fallback, |phrase| phrase.color);
+                    shape = shape.rect([x, y0, bar_w, bar_h.max(0.55)], color);
+                }
+            }
+        }
+    }
+
+    if style == WaveformStyle::ThreeBand
+        && let Some(model) = grid_model.as_ref()
+    {
+        shape = model.push_lines(shape, duration, w, top, bottom);
+    }
 
     if duration.is_finite() && duration > 0.0 && strip_h > 0.0 {
         for phrase in phrases {
@@ -515,53 +992,6 @@ pub(crate) fn waveform_shape(
                     [x1, h - strip_h, (x2 - x1).max(0.5), strip_h],
                     phrase.color.alpha(0.85),
                 );
-            }
-        }
-    }
-
-    let top = 3.0;
-    let bottom = (h - strip_h - 3.0).max(top + 1.0);
-    let mid = (top + bottom) * 0.5;
-    let span = (bottom - top).max(1.0);
-    let pitch = w / columns as f32;
-    let bar_w = (pitch - 0.55).max(0.55);
-    let last = (bands.len() - 1) as f32;
-    let fallback = phrase_color("Trim");
-    for i in 0..columns {
-        let frac = (i as f32 + 0.5) / columns as f32;
-        let idx = (frac.clamp(0.0, 1.0) * last).round() as usize;
-        let [low, mid_band, high] = bands[idx];
-        let sum = low + mid_band + high;
-        if sum <= 0.0001 {
-            continue;
-        }
-        let total = sum.clamp(0.04, 1.0);
-        let bar_h = total * span;
-        let y0 = mid - bar_h * 0.5;
-        let x = i as f32 * pitch;
-        match style {
-            WaveformStyle::ThreeBand => {
-                shape = push_three_band_bar(
-                    shape,
-                    x,
-                    y0,
-                    bar_w,
-                    bar_h,
-                    [low, mid_band, high],
-                    1.0,
-                );
-            }
-            WaveformStyle::Phrase => {
-                let seconds = if duration.is_finite() && duration > 0.0 {
-                    f64::from(frac) * duration
-                } else {
-                    0.0
-                };
-                let color = phrases
-                    .iter()
-                    .find(|phrase| phrase.covers(seconds))
-                    .map_or(fallback, |phrase| phrase.color);
-                shape = shape.rect([x, y0, bar_w, bar_h.max(0.55)], color);
             }
         }
     }
@@ -589,21 +1019,74 @@ mod tests {
         ])
     }
 
-    #[test]
-    fn overview_slices_become_low_mid_high_band_amplitudes() {
-        let bands = summary_bands(&[[200, 190, 80, 64], [0, 0, 85, 85]]);
-        let expected_scale = 190.0 / 255.0 / 255.0;
-        assert!((bands[0][0] - 111.0 * expected_scale).abs() < 1e-5);
-        assert!((bands[0][1] - 80.0 * expected_scale).abs() < 1e-5);
-        assert!((bands[0][2] - 64.0 * expected_scale).abs() < 1e-5);
-        let sum: f32 = bands[0].iter().sum();
-        assert!((sum - 190.0 / 255.0).abs() < 1e-5);
-        assert_eq!(bands[1], [0.0, 0.0, 0.0]);
+    fn grid() -> BeatGridFeatures {
+        BeatGridFeatures {
+            markers: vec![autodj_protocol::BeatMarker {
+                seconds: 0.0,
+                bpm: 120.0,
+            }],
+            beats_per_bar: 4.0,
+            start: None,
+        }
+    }
 
-        let clamped = summary_bands(&[[255, 255, 200, 100]]);
-        assert_eq!(clamped[0][0], 0.0);
-        assert!((clamped[0][1] - 200.0 / 300.0).abs() < 1e-5);
-        assert!((clamped[0][2] - 100.0 / 300.0).abs() < 1e-5);
+    fn has_shade_of(color: Color, base: Color) -> bool {
+        let ratios = [
+            (color.r, base.r),
+            (color.g, base.g),
+            (color.b, base.b),
+        ];
+        let mut ratio: Option<f32> = None;
+        for (channel, base_channel) in ratios {
+            if base_channel > 1e-4 {
+                let current = channel / base_channel;
+                if let Some(previous) = ratio {
+                    if (current - previous).abs() > 1e-3 {
+                        return false;
+                    }
+                } else {
+                    ratio = Some(current);
+                }
+            }
+        }
+        ratio.is_some_and(|ratio| (0.25..=1.05).contains(&ratio))
+    }
+
+    #[test]
+    fn band_palette_matches_opendj_three_band() {
+        assert_eq!(band_low(), Color::srgb(0x0050e0));
+        assert_eq!(band_mid(), Color::srgb(0xf8a000));
+        assert_eq!(band_high(), Color::srgb(0xf0e8d0));
+    }
+
+    #[test]
+    fn summary_bins_keep_band_levels_and_merge_by_time() {
+        let bins = summary_bins(&[
+            [200, 160, 120, 200, 150, 110, 80, 150],
+            [0, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+        assert_eq!(bins.len(), 2);
+        assert!((bins[0].peaks[0] - 200.0 / 255.0).abs() < 1e-6);
+        assert!((bins[0].rms[3] - 150.0 / 255.0).abs() < 1e-6);
+        assert_eq!(bins[1], WaveformBin::default());
+
+        let merged = aggregate_range(&bins, 0.0, 0.5);
+        assert_eq!(merged, bins[0]);
+        let whole = aggregate_range(&bins, 0.0, 1.0);
+        assert_eq!(whole.peaks, bins[0].peaks);
+        assert!((whole.rms[0] - 150.0 / 255.0 * (0.5f32).powf(0.25)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn band_stacking_puts_low_inside_mid_inside_high() {
+        let bin = WaveformBin::from_bytes([200, 160, 120, 200, 150, 110, 80, 150]);
+        let [low, mid, high] = bin.band_layers();
+        assert!(low > 0.0);
+        assert!(low < mid, "low layer inside mid");
+        assert!(mid < high, "mid layer inside high silhouette");
+        assert!(bin.overview_peak() > 0.0);
+        let silent = WaveformBin::default();
+        assert!(silent.band_layers()[2] <= 1e-6);
     }
 
     #[test]
@@ -631,17 +1114,19 @@ mod tests {
     }
 
     #[test]
-    fn overview_shape_draws_three_band_bars_and_phrase_bands() {
-        let bands = summary_bands(&[[200, 190, 80, 64]; 8]);
+    fn overview_shape_draws_bands_beat_grid_and_phrase_bands() {
+        let bins = summary_bins(&[[200, 160, 120, 200, 150, 110, 80, 150]; 32]);
         let phrases = phrases();
+        let grid = grid();
         let shape = waveform_shape(
-            &bands,
+            &bins,
             &phrases,
+            Some(&grid),
             100.0,
             [600.0, 32.0],
             WaveformStyle::ThreeBand,
         );
-        assert!(!shape.ops.is_empty(), "audible slices should draw bars");
+        assert!(!shape.ops.is_empty(), "audible bins should draw bars");
         let colors: Vec<Color> = shape
             .ops
             .iter()
@@ -650,15 +1135,19 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(colors.contains(&BAND_LOW));
-        assert!(colors.contains(&BAND_MID));
-        assert!(colors.contains(&BAND_HIGH));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_low())));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_mid())));
+        assert!(colors.iter().any(|color| has_shade_of(*color, band_high())));
+        assert!(colors.contains(&BEAT_LINE), "beat grid beats draw");
+        assert!(colors.contains(&BAR_LINE), "beat grid bars draw");
         assert!(colors.iter().any(|color| *color == phrase_color("Intro").alpha(0.85)));
         assert!(colors.iter().any(|color| *color == phrase_color("Drop").alpha(0.85)));
+
         assert!(
             waveform_shape(
-                &[[0.0, 0.0, 0.0]; 4],
+                &summary_bins(&[[0; 8]; 4]),
                 &[],
+                None,
                 100.0,
                 [600.0, 34.0],
                 WaveformStyle::ThreeBand
@@ -668,18 +1157,48 @@ mod tests {
             "silence draws no bars"
         );
         assert!(
-            waveform_shape(&bands, &phrases, 100.0, [2.0, 2.0], WaveformStyle::ThreeBand)
-                .ops
-                .is_empty()
+            waveform_shape(
+                &bins,
+                &phrases,
+                Some(&grid),
+                100.0,
+                [2.0, 2.0],
+                WaveformStyle::ThreeBand
+            )
+            .ops
+            .is_empty()
         );
     }
 
     #[test]
+    fn waveform_bars_follow_the_beat_grid() {
+        let grid = BeatGridFeatures {
+            markers: vec![autodj_protocol::BeatMarker {
+                seconds: 0.0,
+                bpm: 120.0,
+            }],
+            beats_per_bar: 4.0,
+            start: None,
+        };
+        let model = WaveformGrid::from_features(&grid).expect("grid model");
+        let bars = model.bars(8.0);
+        // 8 s at 120 BPM = 16 beats; 4 waveform bars per beat.
+        assert_eq!(bars.len(), 16 * WAVEFORM_BARS_PER_BEAT);
+        assert!((bars[0].0 - 0.0).abs() < 1e-9);
+        assert!((bars[0].1 - 0.125).abs() < 1e-9);
+        assert!((bars.last().unwrap().1 - 8.0).abs() < 1e-9);
+        for pair in bars.windows(2) {
+            assert!((pair[0].1 - pair[1].0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn mini_shape_uses_phrase_colours_with_trim_fallback() {
-        let bands = summary_bands(&[[200, 190, 80, 64]; 8]);
+        let bins = summary_bins(&[[200, 160, 120, 200, 150, 110, 80, 150]; 32]);
         let shape = waveform_shape(
-            &bands,
+            &bins,
             &phrases(),
+            None,
             100.0,
             [600.0, 34.0],
             WaveformStyle::Phrase,
@@ -694,11 +1213,12 @@ mod tests {
             .collect();
         assert!(colors.contains(&phrase_color("Intro")));
         assert!(colors.contains(&phrase_color("Drop")));
-        assert!(!colors.contains(&BAND_LOW));
+        assert!(!colors.iter().any(|color| has_shade_of(*color, band_low())));
 
         let trim = waveform_shape(
-            &bands,
+            &bins,
             &[],
+            None,
             100.0,
             [600.0, 34.0],
             WaveformStyle::Phrase,
@@ -715,20 +1235,27 @@ mod tests {
     }
 
     #[test]
-    fn summary_version_changes_with_slice_and_phrase_content() {
-        let first = WaveformSummary::from_slices(&[[200, 190, 80, 64]]);
-        let same = WaveformSummary::from_slices(&[[200, 190, 80, 64]]);
-        let changed = WaveformSummary::from_slices(&[[200, 191, 80, 64]]);
+    fn summary_version_changes_with_slice_phrase_grid_and_style() {
+        let first = WaveformSummary::from_slices(&[[200, 160, 120, 200, 150, 110, 80, 150]]);
+        let same = WaveformSummary::from_slices(&[[200, 160, 120, 200, 150, 110, 80, 150]]);
+        let changed = WaveformSummary::from_slices(&[[200, 161, 120, 200, 150, 110, 80, 150]]);
         assert_eq!(first.version, same.version);
         assert_ne!(first.version, changed.version);
 
         let phrases = phrases();
-        let v1 = first.version_for(&phrases, 100.0, WaveformStyle::Phrase);
-        let v2 = first.version_for(&phrases, 100.0, WaveformStyle::ThreeBand);
+        let grid = grid();
+        let v1 = first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::Phrase);
+        let v2 = first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::ThreeBand);
         assert_ne!(v1, v2);
         assert_ne!(
             v1,
-            first.version_for(&phrases, 120.0, WaveformStyle::Phrase)
+            first.version_for(&phrases, Some(&grid), 120.0, WaveformStyle::Phrase)
+        );
+        let mut moved_grid = grid.clone();
+        moved_grid.markers[0].seconds = 0.5;
+        assert_ne!(
+            v1,
+            first.version_for(&phrases, Some(&moved_grid), 100.0, WaveformStyle::Phrase)
         );
         let other = phrases_from_features(&[
             PhraseFeatures {
@@ -745,8 +1272,8 @@ mod tests {
             },
         ]);
         assert_ne!(
-            first.version_for(&phrases, 100.0, WaveformStyle::Phrase),
-            first.version_for(&other, 100.0, WaveformStyle::Phrase)
+            first.version_for(&phrases, Some(&grid), 100.0, WaveformStyle::Phrase),
+            first.version_for(&other, Some(&grid), 100.0, WaveformStyle::Phrase)
         );
     }
 
@@ -800,8 +1327,8 @@ mod tests {
     #[test]
     fn crossover_shape_draws_ghosted_bars_and_crossfaded_phrase_bands() {
         let (geometry, _) = transition_geometries();
-        let outgoing_bands = summary_bands(&[[200, 190, 80, 64]; 8]);
-        let incoming_bands = summary_bands(&[[200, 190, 80, 64]; 8]);
+        let outgoing_bins = summary_bins(&[[200, 160, 120, 200, 150, 110, 80, 150]; 32]);
+        let incoming_bins = outgoing_bins.clone();
         let outgoing_phrases = phrases_from_features(&[
             PhraseFeatures {
                 start: 0.0,
@@ -822,12 +1349,15 @@ mod tests {
             kind: "Intro".into(),
             energy: 3,
         }]);
+        let grid = grid();
         let shape = crossover_shape(
-            &outgoing_bands,
+            &outgoing_bins,
             &outgoing_phrases,
+            Some(&grid),
             40.0,
-            &incoming_bands,
+            &incoming_bins,
             &incoming_phrases,
+            Some(&grid),
             180.0,
             true,
             geometry,
@@ -841,6 +1371,14 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let has_band = |base: Color, alpha: f32| {
+            rects.iter().any(|(_, color)| {
+                (color.a - alpha).abs() < 1e-3 && has_shade_of(*color, base)
+            })
+        };
+        assert!(has_band(band_low(), 1.0), "outgoing pre-mix bars full opacity");
+        assert!(has_band(band_low(), 0.24), "outgoing faded-out bars ghosted");
+        assert!(has_band(band_low(), 0.26), "incoming pre-load bars ghosted");
         let has_color = |target: Color, alpha: f32| {
             rects.iter().any(|(_, color)| {
                 (color.r - target.r).abs() < 1e-4
@@ -849,9 +1387,6 @@ mod tests {
                     && (color.a - alpha).abs() < 1e-3
             })
         };
-        assert!(has_color(BAND_LOW, 1.0), "outgoing pre-mix bars full opacity");
-        assert!(has_color(BAND_LOW, 0.24), "outgoing faded-out bars ghosted");
-        assert!(has_color(BAND_LOW, 0.26), "incoming pre-load bars ghosted");
         assert!(has_color(phrase_color("Drop"), 0.85 * 0.64));
         assert!(has_color(phrase_color("Drop"), 0.85 * 0.24));
         assert!(has_color(phrase_color("Intro"), 0.85 * 0.26));
@@ -860,9 +1395,11 @@ mod tests {
         let empty = crossover_shape(
             &[],
             &[],
+            Some(&grid),
             40.0,
             &[],
             &[],
+            Some(&grid),
             180.0,
             true,
             geometry,
@@ -871,11 +1408,13 @@ mod tests {
         assert!(empty.ops.is_empty(), "empty summaries draw no geometry");
 
         let swapped = crossover_shape(
-            &outgoing_bands,
+            &outgoing_bins,
             &outgoing_phrases,
+            Some(&grid),
             40.0,
-            &incoming_bands,
+            &incoming_bins,
             &incoming_phrases,
+            Some(&grid),
             180.0,
             false,
             geometry,
@@ -883,14 +1422,18 @@ mod tests {
         );
         let incoming_top = swapped.ops.iter().any(|op| match op {
             rune::shape::Op::Rect { rect, color, .. } => {
-                (color.a - 0.26).abs() < 1e-3 && rect[1] + rect[3] * 0.5 < 67.0
+                (color.a - 0.26).abs() < 1e-3
+                    && has_shade_of(*color, band_low())
+                    && rect[1] + rect[3] * 0.5 < 67.0
             }
             _ => false,
         });
         assert!(incoming_top, "incoming ghost bars should draw in the top lane");
         let outgoing_bottom = swapped.ops.iter().any(|op| match op {
             rune::shape::Op::Rect { rect, color, .. } => {
-                color.a > 0.99 && rect[1] + rect[3] * 0.5 > 67.0
+                color.a > 0.99
+                    && has_shade_of(*color, band_low())
+                    && rect[1] + rect[3] * 0.5 > 67.0
             }
             _ => false,
         });
@@ -900,17 +1443,21 @@ mod tests {
     #[test]
     fn crossover_version_changes_with_transition_geometry_and_summaries() {
         let (geometry, _) = transition_geometries();
-        let out_summary = WaveformSummary::from_slices(&[[200, 190, 80, 64]]);
-        let in_summary = WaveformSummary::from_slices(&[[180, 170, 90, 50]]);
+        let out_summary =
+            WaveformSummary::from_slices(&[[200, 160, 120, 200, 150, 110, 80, 150]]);
+        let in_summary = WaveformSummary::from_slices(&[[180, 150, 110, 180, 140, 100, 70, 140]]);
         let out_phrases = phrases();
         let in_phrases = Vec::new();
+        let grid = grid();
         let shifted = CrossoverGeometry::from_transition(120.0, 4.0, 22.0, 28.0, 8.0);
         let version = crossover_version(
             Some(&out_summary),
             &out_phrases,
+            Some(&grid),
             40.0,
             Some(&in_summary),
             &in_phrases,
+            Some(&grid),
             180.0,
             true,
             geometry,
@@ -920,9 +1467,11 @@ mod tests {
             crossover_version(
                 Some(&out_summary),
                 &out_phrases,
+                Some(&grid),
                 40.0,
                 Some(&in_summary),
                 &in_phrases,
+                Some(&grid),
                 180.0,
                 false,
                 geometry,
@@ -933,9 +1482,11 @@ mod tests {
             crossover_version(
                 Some(&out_summary),
                 &out_phrases,
+                Some(&grid),
                 40.0,
                 Some(&in_summary),
                 &in_phrases,
+                Some(&grid),
                 180.0,
                 true,
                 shifted,
@@ -946,9 +1497,28 @@ mod tests {
             crossover_version(
                 None,
                 &out_phrases,
+                Some(&grid),
                 40.0,
                 Some(&in_summary),
                 &in_phrases,
+                Some(&grid),
+                180.0,
+                true,
+                geometry,
+            )
+        );
+        let mut moved_grid = grid.clone();
+        moved_grid.markers[0].seconds = 0.5;
+        assert_ne!(
+            version,
+            crossover_version(
+                Some(&out_summary),
+                &out_phrases,
+                Some(&moved_grid),
+                40.0,
+                Some(&in_summary),
+                &in_phrases,
+                Some(&grid),
                 180.0,
                 true,
                 geometry,
@@ -959,9 +1529,11 @@ mod tests {
             crossover_version(
                 Some(&out_summary),
                 &out_phrases,
+                Some(&grid),
                 40.0,
                 Some(&in_summary),
                 &in_phrases,
+                Some(&grid),
                 180.0,
                 true,
                 geometry,

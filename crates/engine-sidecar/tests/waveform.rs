@@ -18,16 +18,27 @@ fn waveform(engine: &mut EngineProcess, id: u64, track_id: usize) -> TrackWavefo
     ok_payload(response)
 }
 
-fn assert_overview_shape(slices: &[[u8; 4]]) {
-    assert_eq!(slices.len(), 256);
+fn summary_slices(seconds: f64) -> usize {
+    (seconds * autodj_engine_sidecar::pipeline::WAVEFORM_SUMMARY_RATE)
+        .ceil()
+        .max(1.0) as usize
+}
+
+fn assert_overview_shape(slices: &[[u8; 8]], seconds: f64) {
+    assert_eq!(slices.len(), summary_slices(seconds));
     assert!(
         slices.iter().all(
-            |[peak, rms, mid, high]| *rms <= *peak && u16::from(*mid) + u16::from(*high) <= 255
+            |[low_peak, mid_peak, high_peak, all_peak, low_rms, mid_rms, high_rms, all_rms]| {
+                *low_rms <= *low_peak
+                    && *mid_rms <= *mid_peak
+                    && *high_rms <= *high_peak
+                    && *all_rms <= *all_peak
+            }
         ),
-        "overview slices must keep rms <= peak and shares within 255"
+        "summary slices must keep each band's rms <= peak"
     );
     assert!(
-        slices.iter().any(|slice| slice[0] > 0),
+        slices.iter().any(|slice| slice[3] > 0),
         "fixture audio should produce audible peaks"
     );
 }
@@ -35,7 +46,7 @@ fn assert_overview_shape(slices: &[[u8; 4]]) {
 fn stored_summary_len(root: &std::path::Path, track_id: usize) -> Option<usize> {
     let db = rusqlite::Connection::open(root.join("library.sqlite")).expect("open library");
     db.query_row(
-        "SELECT length(slices) FROM autodj_track_waveforms WHERE track_id = ?1",
+        "SELECT length(slices) FROM autodj_track_waveform_bins WHERE track_id = ?1",
         [track_id as i64],
         |row| row.get::<_, i64>(0),
     )
@@ -48,7 +59,7 @@ fn waveform_summary_persists_across_restart_and_reuses_stored_analysis() {
     let temp = TempDir::new("waveform-persist");
     let root = temp.path();
     let wav = root.join("fixture.wav");
-    write_fixture_wav(&wav, 8);
+    let duration = write_fixture_wav(&wav, 8);
 
     let mut engine = EngineProcess::spawn(root);
     let imported = engine.import_ok(1, &[&wav]);
@@ -58,13 +69,13 @@ fn waveform_summary_persists_across_restart_and_reuses_stored_analysis() {
     let _ = engine.wait_for_analysis(&[track_id]);
     assert_eq!(
         stored_summary_len(root, track_id),
-        Some(256 * 4),
+        Some(summary_slices(duration) * 8),
         "analysis should persist the waveform summary before any lazy read"
     );
     fs::remove_dir_all(root.join("cache")).expect("remove openDJ overview cache");
     let first = waveform(&mut engine, 3, track_id);
     assert_eq!(first.track_id, track_id);
-    assert_overview_shape(&first.slices);
+    assert_overview_shape(&first.slices, duration);
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 
@@ -101,7 +112,7 @@ fn analysed_track_without_stored_summary_falls_back_to_cached_overview_without_r
     let temp = TempDir::new("waveform-fallback");
     let root = temp.path();
     let wav = root.join("fixture.wav");
-    write_fixture_wav(&wav, 8);
+    let duration = write_fixture_wav(&wav, 8);
 
     let mut engine = EngineProcess::spawn(root);
     let imported = engine.import_ok(1, &[&wav]);
@@ -116,7 +127,7 @@ fn analysed_track_without_stored_summary_falls_back_to_cached_overview_without_r
     let db = rusqlite::Connection::open(root.join("library.sqlite")).expect("open library");
     let deleted = db
         .execute(
-            "DELETE FROM autodj_track_waveforms WHERE track_id = ?1",
+            "DELETE FROM autodj_track_waveform_bins WHERE track_id = ?1",
             [track_id as i64],
         )
         .expect("delete stored waveform summary");
@@ -124,14 +135,14 @@ fn analysed_track_without_stored_summary_falls_back_to_cached_overview_without_r
 
     let mut restarted = EngineProcess::spawn(root);
     let fallback = waveform(&mut restarted, 1, track_id);
-    assert_eq!(fallback, original, "openDJ cache overview matches analysis");
+    assert_eq!(fallback, original, "openDJ cache summary matches analysis");
     assert!(
         restarted.next_event(Duration::from_millis(150)).is_none(),
         "lazy waveform fallback must not run analysis"
     );
     assert_eq!(
         stored_summary_len(root, track_id),
-        Some(256 * 4),
+        Some(summary_slices(duration) * 8),
         "fallback summary must be persisted"
     );
     let output = restarted.finish_clean();
@@ -143,7 +154,7 @@ fn waveform_reports_unknown_unanalysed_and_unavailable_and_reanalysis_restores_i
     let temp = TempDir::new("waveform-errors");
     let root = temp.path();
     let wav = root.join("unanalysed.wav");
-    write_fixture_wav(&wav, 2);
+    let duration = write_fixture_wav(&wav, 2);
 
     let mut engine = EngineProcess::spawn(root);
     let imported = engine.import_ok(1, &[&wav]);
@@ -163,14 +174,14 @@ fn waveform_reports_unknown_unanalysed_and_unavailable_and_reanalysis_restores_i
     let accepted = engine.analyse_request(4, &[track_id]);
     assert_eq!(accepted.queued, [track_id]);
     let _ = engine.wait_for_analysis(&[track_id]);
-    assert_overview_shape(&waveform(&mut engine, 5, track_id).slices);
+    assert_overview_shape(&waveform(&mut engine, 5, track_id).slices, duration);
     let output = engine.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 
     // Remove both the stored summary and openDJ's cache fallback.
     let db = rusqlite::Connection::open(root.join("library.sqlite")).expect("open library");
     db.execute(
-        "DELETE FROM autodj_track_waveforms WHERE track_id = ?1",
+        "DELETE FROM autodj_track_waveform_bins WHERE track_id = ?1",
         [track_id as i64],
     )
     .expect("delete stored waveform summary");
@@ -188,8 +199,11 @@ fn waveform_reports_unknown_unanalysed_and_unavailable_and_reanalysis_restores_i
     assert_eq!(accepted.queued, [track_id]);
     let _ = restarted.wait_for_analysis(&[track_id]);
     let rebuilt = waveform(&mut restarted, 3, track_id);
-    assert_overview_shape(&rebuilt.slices);
-    assert_eq!(stored_summary_len(root, track_id), Some(256 * 4));
+    assert_overview_shape(&rebuilt.slices, duration);
+    assert_eq!(
+        stored_summary_len(root, track_id),
+        Some(summary_slices(duration) * 8)
+    );
     let output = restarted.finish_clean();
     assert!(output.status.success(), "stderr: {}", output.stderr);
 }

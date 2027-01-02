@@ -36,7 +36,7 @@ pub enum WorkerEvent {
         phrase_markers: Vec<Marker>,
         features: Box<TrackFeatures>,
         art: Option<Cover>,
-        waveform: Vec<[u8; 4]>,
+        waveform: Vec<[u8; 8]>,
     },
     Failed {
         track_id: usize,

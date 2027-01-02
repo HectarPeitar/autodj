@@ -282,25 +282,39 @@ fn seed_waveforms(state: &mut State) {
         let Some(track_id) = track_id else {
             continue;
         };
-        let slices: Vec<[u8; 4]> = (0..256)
+        let slices: Vec<[u8; 8]> = (0..512)
             .map(|index| {
-                let phase = index as f32 / 256.0;
+                let phase = index as f32 / 512.0;
                 let envelope = (0.35
                     + 0.55
                         * (phase * 19.0 + seed).sin().abs()
                         * (0.65 + 0.35 * (phase * 7.0 + seed).sin().abs()))
                 .clamp(0.0, 1.0);
-                let peak = (envelope * 255.0).round() as u8;
-                let rms = (envelope * 220.0).round() as u8;
-                let mid = (70.0 + 50.0 * (phase * 11.0 + seed).sin().abs()) as u8;
-                let high = (45.0 + 35.0 * (phase * 13.0 + seed).cos().abs()) as u8;
-                [peak, rms, mid, high]
+                let low = (envelope * 200.0).round() as u8;
+                let mid = (envelope * (150.0 + 60.0 * (phase * 11.0 + seed).sin().abs())) as u8;
+                let high =
+                    (envelope * (90.0 + 50.0 * (phase * 13.0 + seed).cos().abs())) as u8;
+                let all = lower_peak(low, mid, high);
+                [
+                    low,
+                    mid,
+                    high,
+                    all,
+                    (u16::from(low) * 4 / 5) as u8,
+                    (u16::from(mid) * 4 / 5) as u8,
+                    (u16::from(high) * 4 / 5) as u8,
+                    (u16::from(all) * 4 / 5) as u8,
+                ]
             })
             .collect();
         state
             .waveforms
             .insert(track_id, Some(WaveformSummary::from_slices(&slices)));
     }
+}
+
+fn lower_peak(low: u8, mid: u8, high: u8) -> u8 {
+    low.max(mid).max(high)
 }
 
 fn scene_fallback(state: &mut State) {

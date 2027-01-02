@@ -18,11 +18,13 @@ use opendj_engine::track::{Marker, MarkerKind, Source, Track, Waveform};
 /// Waveform peak threshold openDJ uses to find where a track's sound starts and ends.
 pub const SILENCE: u8 = 8;
 
+pub use crate::library::WAVEFORM_SUMMARY_RATE;
+
 pub struct AnalysedTrack {
     pub track: Track,
     pub phrase_markers: Vec<Marker>,
     pub features: TrackFeatures,
-    pub waveform: Vec<[u8; 4]>,
+    pub waveform: Vec<[u8; 8]>,
 }
 
 struct Progress<F> {
@@ -122,7 +124,7 @@ pub fn analyse_track(
             .collect()
     };
     let features = features_from(&updated, &analysis);
-    let waveform = analysis.waveform.overview(cache::OVERVIEW_SLICES);
+    let waveform = crate::library::waveform_summary(&analysis.waveform, updated.duration);
     updated.waveform = Arc::default();
     progress.set(1.0);
     Ok(AnalysedTrack {

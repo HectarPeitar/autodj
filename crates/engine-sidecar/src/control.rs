@@ -363,7 +363,7 @@ impl<W: Write> Server<W> {
         phrase_markers: &[Marker],
         features: &TrackFeatures,
         art: Option<Cover>,
-        waveform: &[[u8; 4]],
+        waveform: &[[u8; 8]],
     ) -> Result<(), String> {
         self.library
             .save_analysis(track.id, track)
@@ -697,7 +697,7 @@ impl<W: Write> Server<W> {
             return Ok(TrackWaveformResponse { track_id, slices });
         }
         let track = find_track_for_lookup(&self.library, track_id)?;
-        match crate::library::overview_for(&track) {
+        match crate::library::waveform_for(&track) {
             Some(slices) => {
                 self.features
                     .save_waveform(track_id, &slices)

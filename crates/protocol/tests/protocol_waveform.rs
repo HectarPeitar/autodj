@@ -36,7 +36,10 @@ fn waveform_fixtures_decode_engine_and_ui_requests_and_responses() {
 
     let expected = TrackWaveformResponse {
         track_id: 1_000_000,
-        slices: vec![[200, 190, 80, 64], [201, 192, 82, 62]],
+        slices: vec![
+            [200, 160, 120, 200, 150, 110, 80, 150],
+            [201, 162, 118, 202, 148, 108, 78, 149],
+        ],
     };
     let Message::Response(engine_response) = &messages[1] else {
         panic!("expected engine response");
@@ -85,15 +88,15 @@ fn waveform_fixtures_decode_engine_and_ui_requests_and_responses() {
 }
 
 #[test]
-fn waveform_response_encodes_slices_as_four_byte_arrays() {
+fn waveform_response_encodes_slices_as_eight_byte_arrays() {
     let response = TrackWaveformResponse {
         track_id: 7,
-        slices: vec![[1, 2, 3, 4]],
+        slices: vec![[1, 2, 3, 4, 5, 6, 7, 8]],
     };
     let value = serde_json::to_value(&response).expect("encode waveform response");
     assert_eq!(
         value,
-        serde_json::json!({"track_id": 7, "slices": [[1, 2, 3, 4]]})
+        serde_json::json!({"track_id": 7, "slices": [[1, 2, 3, 4, 5, 6, 7, 8]]})
     );
     assert_eq!(
         serde_json::from_value::<TrackWaveformResponse>(value).expect("decode waveform response"),

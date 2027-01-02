@@ -1,7 +1,7 @@
 //! The dark openDJ-style shell rendered from the latest Session snapshot.
 
 use autodj_protocol::{
-    AnalysisStatus, ArmMode, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
+    AnalysisStatus, ArmMode, BeatGridFeatures, Crate, Diagnostic, LibrarySnapshot, LibraryTrack,
     MixPlanFallbackReason, PreloadLock, PROTOCOL_VERSION, QueueEndBehavior, SessionLiveEvent,
     SessionSnapshot, TrackFeatures, TransitionState, TransitionStatus, TransportState,
 };
@@ -430,12 +430,16 @@ fn crossover_preview(
     let incoming_phrases = Arc::new(phrases_from_features(&preview.incoming.phrases));
     let outgoing_summary = state.waveform(preview.outgoing_id);
     let incoming_summary = state.waveform(preview.incoming_id);
+    let outgoing_grid = preview.outgoing.beat_grid.clone();
+    let incoming_grid = preview.incoming.beat_grid.clone();
     let version = crossover_version(
         outgoing_summary,
         &outgoing_phrases,
+        Some(&outgoing_grid),
         preview.outgoing.duration,
         incoming_summary,
         &incoming_phrases,
+        Some(&incoming_grid),
         preview.incoming.duration,
         outgoing_on_top,
         geometry,
@@ -451,32 +455,38 @@ fn crossover_preview(
         .border(1.0, k.strip_border);
 
     if outgoing_summary.is_some() || incoming_summary.is_some() {
-        let out_bands = outgoing_summary
-            .map(|summary| summary.bands.clone())
+        let out_bins = outgoing_summary
+            .map(|summary| summary.bins.clone())
             .unwrap_or_default();
-        let in_bands = incoming_summary
-            .map(|summary| summary.bands.clone())
+        let in_bins = incoming_summary
+            .map(|summary| summary.bins.clone())
             .unwrap_or_default();
         let out_phrases = Arc::clone(&outgoing_phrases);
         let in_phrases = Arc::clone(&incoming_phrases);
         let out_duration = preview.outgoing.duration;
         let in_duration = preview.incoming.duration;
+        let out_grid = outgoing_grid.clone();
+        let in_grid = incoming_grid.clone();
         let canvas = memo(key("waveform-crossover-waveform"), version, move || {
-            let out_bands = out_bands;
-            let in_bands = in_bands;
-            let out_phrases = out_phrases;
-            let in_phrases = in_phrases;
+            let out_bins = out_bins.clone();
+            let in_bins = in_bins.clone();
+            let out_phrases = out_phrases.clone();
+            let in_phrases = in_phrases.clone();
+            let out_grid = out_grid.clone();
+            let in_grid = in_grid.clone();
             el().w_full()
                 .h_full()
                 .label("Crossover waveform summary")
                 .child(
                     canvas_with(move |size, _scale| {
                         crossover_shape(
-                            &out_bands,
+                            &out_bins,
                             &out_phrases,
+                            Some(&out_grid),
                             out_duration,
-                            &in_bands,
+                            &in_bins,
                             &in_phrases,
+                            Some(&in_grid),
                             in_duration,
                             outgoing_on_top,
                             geometry,
@@ -488,6 +498,34 @@ fn crossover_preview(
                 )
         });
         panel = panel.child(canvas);
+    }
+
+    if outgoing_summary.is_some() || incoming_summary.is_some() {
+        let (out_label_y, in_label_y) = if outgoing_on_top {
+            (16.0, 89.0)
+        } else {
+            (89.0, 16.0)
+        };
+        for label in crossover_phrase_labels(
+            &key("waveform-outgoing-phrase"),
+            &outgoing_phrases,
+            preview.outgoing.duration,
+            0.0,
+            geometry,
+            out_label_y,
+        ) {
+            panel = panel.child(label);
+        }
+        for label in crossover_phrase_labels(
+            &key("waveform-incoming-phrase"),
+            &incoming_phrases,
+            preview.incoming.duration,
+            geometry.shift,
+            geometry,
+            in_label_y,
+        ) {
+            panel = panel.child(label);
+        }
     }
 
     if outgoing_summary.is_none() {
@@ -949,29 +987,133 @@ fn wave_overlays(
     overlays
 }
 
+fn crossover_phrase_labels(
+    key_prefix: &str,
+    phrases: &[WaveformPhrase],
+    duration: f64,
+    shift: f64,
+    geometry: CrossoverGeometry,
+    top: f32,
+) -> Vec<El> {
+    if !(duration.is_finite() && duration > 0.0) {
+        return Vec::new();
+    }
+    phrases
+        .iter()
+        .enumerate()
+        .filter_map(|(index, phrase)| {
+            let start = (phrase.start + shift).max(geometry.u0);
+            let end = (phrase.end + shift).min(geometry.u1);
+            if end <= start {
+                return None;
+            }
+            let width = ((end - start) / geometry.span()) as f32;
+            if width < 0.025 || phrase.kind.is_empty() {
+                return None;
+            }
+            let luminance = 0.2126 * phrase.color.r
+                + 0.7152 * phrase.color.g
+                + 0.0722 * phrase.color.b;
+            let ink = if luminance > 0.35 {
+                Color::srgb(0x14121c)
+            } else {
+                Color::srgb(0xf4f2ff)
+            };
+            Some(
+                row()
+                    .key(format!("{key_prefix}-{index}"))
+                    .absolute_frac(geometry.x_frac(start), top / CROSSOVER_PANEL_HEIGHT)
+                    .max_w_frac(width)
+                    .h(12.0)
+                    .px(3.0)
+                    .items_center()
+                    .radius(2.0)
+                    .clip_x()
+                    .fill(phrase.color.alpha(0.90))
+                    .child(
+                        text(phrase.kind.clone())
+                            .font(TextStyle::new(8.5, 600.0))
+                            .color(ink)
+                            .truncate(),
+                    ),
+            )
+        })
+        .collect()
+}
+
 fn waveform_layer_canvas(
     key: String,
     summary: &WaveformSummary,
     phrases: Arc<Vec<WaveformPhrase>>,
+    grid: BeatGridFeatures,
     duration: f64,
     style: WaveformStyle,
 ) -> El {
-    let bands = summary.bands.clone();
-    let version = summary.version_for(&phrases, duration, style);
+    let bins = summary.bins.clone();
+    let version = summary.version_for(&phrases, Some(&grid), duration, style);
     memo(key, version, move || {
-        let bands = bands;
+        let bins = bins;
         let phrases = phrases;
+        let grid = grid;
         el().w_full()
             .h_full()
             .label("Waveform summary")
             .child(
                 canvas_with(move |size, _scale| {
-                    waveform_shape(&bands, &phrases, duration, size, style)
+                    waveform_shape(&bins, &phrases, Some(&grid), duration, size, style)
                 })
                 .w_full()
                 .h_full(),
             )
     })
+}
+
+fn phrase_label_overlays(
+    key_prefix: &str,
+    phrases: &[WaveformPhrase],
+    duration: f64,
+) -> Vec<El> {
+    if !(duration.is_finite() && duration > 0.0) {
+        return Vec::new();
+    }
+    phrases
+        .iter()
+        .enumerate()
+        .filter_map(|(index, phrase)| {
+            let start = (phrase.start / duration).clamp(0.0, 1.0) as f32;
+            let end = (phrase.end / duration).clamp(0.0, 1.0) as f32;
+            let width = end - start;
+            if width < 0.02 || phrase.kind.is_empty() {
+                return None;
+            }
+            let luminance = 0.2126 * phrase.color.r
+                + 0.7152 * phrase.color.g
+                + 0.0722 * phrase.color.b;
+            let ink = if luminance > 0.35 {
+                Color::srgb(0x14121c)
+            } else {
+                Color::srgb(0xf4f2ff)
+            };
+            Some(
+                row()
+                    .key(format!("{key_prefix}-phrase-{index}"))
+                    .absolute_frac(start, 0.0)
+                    .max_w_frac(width)
+                    .h(12.0)
+                    .px(3.0)
+                    .items_center()
+                    .radius(2.0)
+                    .clip_x()
+                    .fill(phrase.color.alpha(0.90))
+                    .child(
+                        text(phrase.kind.clone())
+                            .font(TextStyle::new(8.5, 600.0))
+                            .color(ink)
+                            .truncate(),
+                    ),
+            )
+        })
+        .collect()
 }
 
 fn waveform_panel(
@@ -996,10 +1138,16 @@ fn waveform_panel(
         .child(waveform_layer_canvas(
             format!("{key_prefix}-waveform"),
             summary,
-            phrases,
+            Arc::clone(&phrases),
+            features.beat_grid.clone(),
             duration,
             style,
         ));
+    if style == WaveformStyle::ThreeBand {
+        for label in phrase_label_overlays(key_prefix, &phrases, duration) {
+            panel = panel.child(label);
+        }
+    }
     let playhead = if is_current {
         live.map(|live| live.position)
     } else {
@@ -1548,7 +1696,7 @@ fn library_rail(k: &Kit, state: &State) -> El {
     ]);
 
     let mut rail_children: Vec<El> = vec![all_tracks, imports];
-    for progress in progress_entries(snapshot, &state.library) {
+    for progress in progress_entries(snapshot, &state.library, state.analysis_batch) {
         rail_children.push(analysis_card(k, progress));
     }
     rail_children.push(
@@ -1777,7 +1925,11 @@ struct ProgressEntry {
     fraction: f32,
 }
 
-fn progress_entries(snapshot: &SessionSnapshot, library: &LibrarySnapshot) -> Vec<ProgressEntry> {
+fn progress_entries(
+    snapshot: &SessionSnapshot,
+    library: &LibrarySnapshot,
+    batch: crate::model::AnalysisBatch,
+) -> Vec<ProgressEntry> {
     let mut entries = Vec::new();
     if let Some(progress) = &snapshot.import_progress
         && progress.completed_paths < progress.total_paths
@@ -1806,14 +1958,14 @@ fn progress_entries(snapshot: &SessionSnapshot, library: &LibrarySnapshot) -> Ve
         .collect();
     if !analysing.is_empty() {
         let count = analysing.len();
-        let average = analysing.iter().sum::<f64>() / count as f64;
+        let fraction = batch.fraction(analysing.iter().sum::<f64>(), count);
         entries.push(ProgressEntry {
             key: "analysis-tracks",
             label: format!(
                 "Analysing {count} track{}",
                 if count == 1 { "" } else { "s" }
             ),
-            fraction: average as f32,
+            fraction: fraction as f32,
         });
     } else if !snapshot.analysis_progress.is_empty() {
         let count = snapshot.analysis_progress.len();
@@ -4513,6 +4665,8 @@ mod tests {
             "deck-next-waveform",
             "waveform-current-playhead",
             "deck-current-playhead",
+            "waveform-current-phrase-0",
+            "waveform-next-phrase-0",
         ] {
             assert!(has_key(&rt, key), "missing {key}");
         }
@@ -4551,6 +4705,17 @@ mod tests {
         assert!(
             (mini - expected).abs() < 0.03,
             "mini playhead at {mini}, expected {expected}"
+        );
+        let wave = element_by_key(&rt, "waveform-current-wave").rect;
+        let label = element_by_key(&rt, "waveform-current-phrase-0").rect;
+        let phrase_px = wave[2] * (16.0 / 40.0);
+        assert!(
+            label[2] > 8.0 && label[2] < phrase_px,
+            "phrase label should shrink to its text inside the phrase: {label:?} in {phrase_px}"
+        );
+        assert!(
+            label[0] >= wave[0] - 0.5 && label[0] < wave[0] + wave[2] * 0.1,
+            "phrase label should start with its phrase: {label:?} / {wave:?}"
         );
     }
 
@@ -4607,6 +4772,8 @@ mod tests {
             "waveform-overlap-chip",
             "waveform-overlap-column",
             "waveform-crossover-playhead",
+            "waveform-outgoing-phrase-0",
+            "waveform-incoming-phrase-0",
         ] {
             assert!(has_key(&rt, key), "missing {key}");
         }
@@ -5149,6 +5316,97 @@ mod tests {
         assert!(texts.contains("Analysing 1 track"));
         assert!(texts.contains("75%"));
         assert!(texts.contains("Stopped"));
+    }
+
+    #[test]
+    fn analysis_tracker_accumulates_across_tracks_in_a_batch() {
+        let make = |statuses: Vec<AnalysisStatus>| LibrarySnapshot {
+            tracks: statuses
+                .into_iter()
+                .enumerate()
+                .map(|(index, analysis_status)| LibraryTrack {
+                    track_id: 10_000 + index,
+                    title: format!("Song {index}"),
+                    artist: Some("artist".into()),
+                    album: None,
+                    duration: 180.0,
+                    bpm: 120.0,
+                    key: "8A".into(),
+                    energy_rating: Some(5),
+                    analysis_status,
+                })
+                .collect(),
+            crates: Vec::new(),
+        };
+        let analysing = |progress: f64| AnalysisStatus::Analysing { progress };
+        let mut state = scene_state("analysing");
+        state.snapshot.import_progress = None;
+        state.snapshot.analysis_progress.clear();
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![analysing(0.0); 4])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].label, "Analysing 4 tracks");
+        assert_eq!(entries[0].fraction, 0.0);
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            analysing(0.5),
+            analysing(0.0),
+            analysing(0.0),
+            analysing(0.0),
+        ])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].fraction, 0.125);
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            AnalysisStatus::Analysed,
+            analysing(0.0),
+            analysing(0.0),
+            analysing(0.0),
+        ])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].label, "Analysing 3 tracks");
+        assert_eq!(entries[0].fraction, 0.25);
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            AnalysisStatus::Analysed,
+            analysing(0.5),
+            analysing(0.0),
+            analysing(0.0),
+        ])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].fraction, 0.375);
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            AnalysisStatus::Analysed,
+            AnalysisStatus::Failed {
+                message: "bad file".into(),
+            },
+            analysing(0.0),
+            analysing(0.5),
+        ])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].label, "Analysing 2 tracks");
+        assert_eq!(entries[0].fraction, 0.625);
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            AnalysisStatus::Analysed,
+            AnalysisStatus::Failed {
+                message: "bad file".into(),
+            },
+            AnalysisStatus::Analysed,
+            AnalysisStatus::Analysed,
+        ])));
+        assert!(
+            progress_entries(&state.snapshot, &state.library, state.analysis_batch).is_empty()
+        );
+
+        state.apply_event(BrainEvent::LibrarySnapshot(make(vec![
+            analysing(0.25),
+            analysing(0.0),
+        ])));
+        let entries = progress_entries(&state.snapshot, &state.library, state.analysis_batch);
+        assert_eq!(entries[0].label, "Analysing 2 tracks");
+        assert_eq!(entries[0].fraction, 0.125);
     }
 
     #[test]

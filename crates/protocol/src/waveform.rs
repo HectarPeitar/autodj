@@ -11,14 +11,15 @@ pub struct TrackWaveformRequest {
     pub track_id: usize,
 }
 
-/// One downsampled slice matching openDJ's `OverviewSlice`: `[peak, rms, mid_share, high_share]`,
-/// each `0..=255`; the low share is `255 - mid_share - high_share`.
-pub type WaveformSlice = [u8; 4];
+/// One downsampled openDJ `WaveformBin`: `[low_peak, mid_peak, high_peak, all_peak,
+/// low_rms, mid_rms, high_rms, all_rms]`, each `0..=255` as the square root of the
+/// band's level relative to the track's loudest peak.
+pub type WaveformSlice = [u8; 8];
 
 /// Payload of a successful [`TRACK_WAVEFORM_METHOD`] response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackWaveformResponse {
     pub track_id: usize,
-    /// 256 slices in practice (`opendj_engine::cache::OVERVIEW_SLICES`).
+    /// Uniform over the track: 32 slices per second in practice.
     pub slices: Vec<WaveformSlice>,
 }
