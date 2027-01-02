@@ -2097,8 +2097,8 @@ fn terminal_brain_client_starts_pauses_resumes_and_stops_with_snapshot_fields() 
     let library = root.join("library.sqlite");
     let track_a = root.join("a.wav");
     let track_b = root.join("b.wav");
-    write_fixture_wav(&track_a, 2);
-    write_fixture_wav(&track_b, 2);
+    write_fixture_wav(&track_a, 20);
+    write_fixture_wav(&track_b, 20);
     let imported = run_brain_client(
         root,
         &library,
