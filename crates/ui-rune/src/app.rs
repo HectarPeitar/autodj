@@ -1,19 +1,48 @@
 //! Builds the Rune application and wires the Brain link lifecycle.
 
-use rune::{App, AppSpec};
+use rune::{App, AppSpec, Tx, WindowPlacement};
 
 use crate::fixtures;
 use crate::model::State;
 use crate::view;
 
+const MIN_LAYOUT_SIZE: (f32, f32) = (1100.0, 720.0);
+/// shortcut: temporary high-DPI boost until the full auto/manual UI scale lands.
+const HIGH_DPI_ZOOM: f32 = 1.35;
+
+/// Temporary resolution fix: high-DPI Windows screens still look small after
+/// Rune's OS scaling, so add a modest boost that still fits the minimum layout.
+pub(crate) fn ui_zoom_for_window(content: (f32, f32), window_scale: f64) -> f32 {
+    if !(window_scale.is_finite() && window_scale > 1.0) {
+        return 1.0;
+    }
+    let fit = ((content.0 - 1.0) / MIN_LAYOUT_SIZE.0)
+        .min((content.1 - 1.0) / MIN_LAYOUT_SIZE.1);
+    let fit = if fit.is_finite() { fit } else { 1.0 };
+    HIGH_DPI_ZOOM.min(fit).max(1.0)
+}
+
+fn on_placement(state: &mut State, placement: WindowPlacement, tx: &mut Tx) -> bool {
+    let zoom = ui_zoom_for_window(placement.logical_content_size(), placement.scale);
+    if (state.ui_zoom - zoom).abs() < 0.0005 {
+        return false;
+    }
+    state.ui_zoom = zoom;
+    tx.set_window_size_limits(
+        Some((MIN_LAYOUT_SIZE.0 * zoom, MIN_LAYOUT_SIZE.1 * zoom)),
+        None,
+    );
+    true
+}
+
 pub fn build() -> App<State> {
     let spec = AppSpec::<State> {
-        min_size: Some((1100.0, 720.0)),
+        min_size: Some(MIN_LAYOUT_SIZE),
         scenes: fixtures::SCENES,
         poll: Some(crate::model::poll),
         ..AppSpec::new("autodj", (1280.0, 800.0), State::default, view::view)
     };
-    let app = App::new(spec).srgb_blend(true);
+    let app = App::new(spec).srgb_blend(true).maximized(true).on_placement(on_placement);
     let handle = app.handle();
     let ready_handle = handle.clone();
     app.on_ready(move |_| {
@@ -41,6 +70,15 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn ui_zoom_boosts_high_dpi_only_and_stays_inside_min_layout() {
+        assert_eq!(ui_zoom_for_window((1920.0, 1000.0), 1.0), 1.0);
+        let laptop = ui_zoom_for_window((1646.0, 960.0), 1.75);
+        assert!(laptop > 1.3 && laptop <= HIGH_DPI_ZOOM, "zoom {laptop}");
+        assert_eq!(ui_zoom_for_window((1920.0, 1000.0), 2.0), HIGH_DPI_ZOOM);
+        assert_eq!(ui_zoom_for_window((1280.0, 720.0), 1.75), 1.0);
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let unique = format!(
@@ -488,12 +526,14 @@ mod tests {
         )
         .to_json_line();
         let mut library_snapshot = fixtures::library_snapshot();
-        let track = library_snapshot
-            .tracks
-            .iter_mut()
-            .find(|track| track.track_id == 1_000_004)
-            .expect("track 1000004");
-        track.analysis_status = AnalysisStatus::Analysed;
+        for track_id in [1_000_002, 1_000_004] {
+            let track = library_snapshot
+                .tracks
+                .iter_mut()
+                .find(|track| track.track_id == track_id)
+                .expect("fixture track");
+            track.analysis_status = AnalysisStatus::Analysed;
+        }
         let library = Message::event(
             LIBRARY_SNAPSHOT_EVENT,
             serde_json::to_value(library_snapshot).expect("library JSON"),
@@ -543,6 +583,19 @@ mod tests {
         };
         click_at(&mut rt, "queue-track-1000000");
         click_at(&mut rt, "queue-remove-0");
+        let (track_x, track_y) = rt.find("track-row-1000002").expect("track row");
+        let (queue_x, queue_y) = rt.find("queue-panel").expect("queue panel");
+        rt.pointer_move(track_x, track_y);
+        rt.pointer_down(track_x, track_y);
+        rt.pointer_move(track_x + 12.0, track_y + 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.is_app_dragging(), "track drag should start");
+        rt.pointer_move(queue_x, queue_y);
+        rt.frame(2.0 / 60.0);
+        assert_eq!(rt.app_drag_hovered().as_deref(), Some("queue-panel"));
+        assert!(rt.state.queue_drop_hover, "queue panel should highlight for a track drag");
+        rt.pointer_up(queue_x, queue_y);
+        rt.frame(3.0 / 60.0);
         click_at(&mut rt, "crate-row-7");
         rt.frame(1.0 / 60.0);
         click_at(&mut rt, "queue-crate");
@@ -563,7 +616,8 @@ mod tests {
         let mut captured = String::new();
         while Instant::now() < deadline {
             captured = fs::read_to_string(&intents_file).unwrap_or_default();
-            if captured.contains("queue_crate")
+            if captured.matches("\"method\":\"add_to_queue\"").count() >= 2
+                && captured.contains("queue_crate")
                 && captured.contains("remove_queue_entry")
                 && captured.contains("order_queue")
             {
@@ -581,10 +635,17 @@ mod tests {
                 .filter(|request| request["method"] == method)
                 .collect()
         };
-        assert_eq!(by_method("add_to_queue").len(), 1, "captured: {captured}");
+        assert_eq!(by_method("add_to_queue").len(), 2, "captured: {captured}");
+        let queued: Vec<&serde_json::Value> = by_method("add_to_queue")
+            .iter()
+            .map(|request| &request["params"])
+            .collect();
         assert_eq!(
-            by_method("add_to_queue")[0]["params"],
-            serde_json::json!({"track_id": 1_000_000})
+            queued,
+            vec![
+                &serde_json::json!({"track_id": 1_000_000}),
+                &serde_json::json!({"track_id": 1_000_002}),
+            ]
         );
         assert_eq!(by_method("queue_crate").len(), 2, "captured: {captured}");
         for request in by_method("queue_crate") {
@@ -2133,11 +2194,11 @@ mod tests {
         assert!(rt.state.pending_art.is_empty());
         assert!(rt.state.response_errors.is_empty());
         assert!(
-            rt.find("deck-current-art-image").is_some(),
+            rt.find("deck-left-art-image").is_some(),
             "deck current should render cover art"
         );
         assert!(
-            rt.find("deck-next-art-placeholder").is_some(),
+            rt.find("deck-right-art-placeholder").is_some(),
             "deck next should keep the placeholder without a cover"
         );
 
@@ -2198,7 +2259,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             rt.frame(1.0 / 60.0);
-            if rt.state.waveforms.len() == 2 && rt.find("deck-current-waveform").is_some() {
+            if rt.state.waveforms.len() == 2 && rt.find("deck-left-waveform").is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -2206,15 +2267,15 @@ mod tests {
         assert!(rt.state.waveforms.contains_key(&1_000_000));
         assert!(rt.state.waveforms.contains_key(&1_000_001));
         assert!(
-            rt.find("deck-current-waveform").is_some(),
+            rt.find("deck-left-waveform").is_some(),
             "cached current waveform should render"
         );
         assert!(
-            rt.find("deck-next-waveform").is_some(),
+            rt.find("deck-right-waveform").is_some(),
             "cached next waveform should render"
         );
         assert!(
-            rt.find("deck-current-pending").is_none(),
+            rt.find("deck-left-pending").is_none(),
             "deck placeholder should be replaced"
         );
         let captured = fs::read_to_string(&intents_file).unwrap_or_default();

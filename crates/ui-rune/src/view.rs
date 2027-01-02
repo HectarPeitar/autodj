@@ -41,7 +41,8 @@ const CROSSOVER_OUTGOING_MARKER_HEIGHT: f32 = 48.0 / 134.0;
 const CROSSOVER_INCOMING_MARKER_TOP: f32 = 88.0 / 134.0;
 const CROSSOVER_INCOMING_MARKER_HEIGHT: f32 = 44.0 / 134.0;
 
-pub fn view(state: &State, _: &mut Cx<State>) -> El {
+pub fn view(state: &State, cx: &mut Cx<State>) -> El {
+    cx.zoom(state.ui_zoom);
     let k = Kit::dark();
     if let ConnectionState::Failed { code, message } = &state.connection {
         return error_screen(&k, code, message, state.snapshot.log_directory.as_deref());
@@ -838,7 +839,11 @@ fn waveform_strip(
                 features,
                 is_current,
                 snapshot,
-                state.live.as_ref(),
+                if is_current {
+                    state.live.as_ref().map(|live| live.position)
+                } else {
+                    None
+                },
             ),
             None => waveform_pending(k, format!("{key}-pending"), 32.0),
         };
@@ -927,6 +932,37 @@ fn wave_window(k: Kit, is_current: bool, snapshot: &SessionSnapshot) -> Option<(
         (transition.in_point, transition.in_end)
     };
     Some((from, to, k.amber))
+}
+
+/// Incoming track position on its own timeline: parked at Mix in while armed,
+/// then advancing across the Mix in → overlap end window as the outgoing
+/// playback position crosses Mix point → Mix end.
+fn incoming_playhead_seconds(
+    snapshot: &SessionSnapshot,
+    live: Option<&SessionLiveEvent>,
+) -> Option<f64> {
+    let transition = transition_for_pair(snapshot)?;
+    if !(transition.in_point.is_finite() && transition.in_end.is_finite()) {
+        return None;
+    }
+    let progress = match transition.state {
+        TransitionState::Armed => 0.0,
+        TransitionState::InProgress => {
+            let span = transition.mix_end - transition.mix_point;
+            let from_live = live
+                .map(|live| live.position)
+                .filter(|position| {
+                    position.is_finite()
+                        && span.is_finite()
+                        && span > 0.0
+                        && *position >= transition.mix_point
+                        && *position <= transition.mix_end
+                })
+                .map(|position| ((position - transition.mix_point) / span).clamp(0.0, 1.0));
+            from_live.unwrap_or_else(|| transition.progress.clamp(0.0, 1.0))
+        }
+    };
+    Some(transition.in_point + progress * (transition.in_end - transition.in_point))
 }
 
 fn timeline_fraction(seconds: f64, duration: f64) -> Option<f32> {
@@ -1128,7 +1164,7 @@ fn waveform_panel(
     features: &TrackFeatures,
     is_current: bool,
     snapshot: &SessionSnapshot,
-    live: Option<&SessionLiveEvent>,
+    playhead: Option<f64>,
 ) -> El {
     let duration = features.duration;
     let phrases = Arc::new(phrases_from_features(&features.phrases));
@@ -1151,11 +1187,6 @@ fn waveform_panel(
             panel = panel.child(label);
         }
     }
-    let playhead = if is_current {
-        live.map(|live| live.position)
-    } else {
-        None
-    };
     for overlay in wave_overlays(k, key_prefix, duration, is_current, snapshot, playhead) {
         panel = panel.child(overlay);
     }
@@ -1175,18 +1206,24 @@ fn deck_cards(k: &Kit, state: &State) -> El {
         .gaps(0.0, 8.0);
     for (slot_index, track_id) in state.deck_slots().into_iter().enumerate() {
         let is_current = slot_is_current(snapshot, slot_index, track_id);
+        let playhead = if is_current {
+            state.live.as_ref().map(|live| live.position)
+        } else {
+            incoming_playhead_seconds(snapshot, state.live.as_ref())
+        };
         cards = cards.child(deck_card(
             &k,
-            if is_current {
-                "deck-current"
+            if slot_index == 0 {
+                "deck-left"
             } else {
-                "deck-next"
+                "deck-right"
             },
             if is_current { "Current" } else { "Next" },
             is_current,
             track_id,
             snapshot,
             if is_current { state.live.as_ref() } else { None },
+            playhead,
             track_id
                 .and_then(|id| state.art.get(&id))
                 .and_then(|art| art.as_ref()),
@@ -1204,6 +1241,7 @@ fn deck_card(
     track_id: Option<usize>,
     snapshot: &SessionSnapshot,
     live: Option<&SessionLiveEvent>,
+    playhead: Option<f64>,
     art_image: Option<&Pixels>,
     waveform: Option<&WaveformSummary>,
 ) -> El {
@@ -1302,7 +1340,7 @@ fn deck_card(
                 features,
                 is_current,
                 snapshot,
-                live,
+                playhead,
             ),
             None => waveform_pending(k, format!("{key}-pending"), 34.0),
         }
@@ -1485,7 +1523,7 @@ fn transport_row(k: &Kit, state: &State) -> El {
         .label("Transport")
         .w_full()
         .px(14.0)
-        .py(4.0)
+        .py(8.0)
         .child(main)
 }
 
@@ -2878,8 +2916,14 @@ fn track_row(
             Some(DragPayload::new(LibraryDrag { ids }))
         })
         .drag_preview_label("tracks")
-        .on_payload_drag_start(|state: &mut State, _, _| state.set_crate_hover(None))
-        .on_payload_drag_end(|state: &mut State, _, _| state.set_crate_hover(None))
+        .on_payload_drag_start(|state: &mut State, _, _| {
+            state.set_crate_hover(None);
+            state.set_queue_hover(false);
+        })
+        .on_payload_drag_end(|state: &mut State, _, _| {
+            state.set_crate_hover(None);
+            state.set_queue_hover(false);
+        })
         .child(
             text(track.title.clone())
                 .font(TextStyle::new(11.5, 500.0))
@@ -3097,7 +3141,7 @@ fn queue_panel(k: &Kit, state: &State) -> El {
                     .color(k.text_soft),
             )
             .child(
-                text("Press + Queue or double-click an analysed track, or drag a Crate here.")
+                text("Press + Queue or double-click an analysed track, or drag a track or Crate here.")
                     .font(TextStyle::new(10.5, 400.0))
                     .color(k.dim)
                     .wrap()
@@ -3163,7 +3207,9 @@ fn queue_panel(k: &Kit, state: &State) -> El {
                 k.border_soft
             },
         )
-        .accepts_payload(|_: &State, payload: &DragPayload| payload.is::<CrateDrag>())
+        .accepts_payload(|_: &State, payload: &DragPayload| {
+            payload.is::<CrateDrag>() || payload.is::<LibraryDrag>()
+        })
         .on_payload_hover(
             |state: &mut State, hover: &PayloadHover, _tx: &mut Tx| match hover.phase() {
                 PayloadHoverPhase::Enter | PayloadHoverPhase::Over => state.set_queue_hover(true),
@@ -3179,6 +3225,8 @@ fn queue_panel(k: &Kit, state: &State) -> El {
             |state: &mut State, payload: &DragPayload, _point: PointerEvent, _tx: &mut Tx| {
                 if let Some(drag) = payload.downcast_ref::<CrateDrag>() {
                     state.drop_crate_on_queue(drag.crate_id);
+                } else if let Some(drag) = payload.downcast_ref::<LibraryDrag>() {
+                    state.drop_tracks_on_queue(&drag.ids);
                 }
             },
         )
@@ -3995,6 +4043,16 @@ mod tests {
     use autodj_protocol::PreloadLock;
     use rune::{Env, Key, KeyEvent, Mods, PhysicalInput};
 
+    #[test]
+    fn view_applies_ui_zoom() {
+        let mut state = scene_state("playing");
+        state.ui_zoom = 1.3;
+        let mut rt =
+            rune::Runtime::new(state, view, (1646.0, 960.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        assert!((rt.zoom() - 1.3).abs() < 0.001);
+    }
+
     fn render(state: State) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), Env::new(true, 1.0));
         rt.frame(0.0);
@@ -4063,8 +4121,8 @@ mod tests {
         for key in [
             "top-bar",
             "waveform-area",
-            "deck-current",
-            "deck-next",
+            "deck-left",
+            "deck-right",
             "transport-row",
             "bottom-columns",
             "library-rail",
@@ -4354,17 +4412,17 @@ mod tests {
     #[test]
     fn playing_deck_cards_show_live_remaining_and_next_duration() {
         let rt = render(scene_state("playing"));
-        assert_eq!(deck_time(&rt, "deck-current-time"), "-0:28");
+        assert_eq!(deck_time(&rt, "deck-left-time"), "-0:28");
         assert_eq!(
-            deck_time(&rt, "deck-next-time"),
+            deck_time(&rt, "deck-right-time"),
             "-3:00",
             "an armed transition maps the next deck remaining time from Mix in"
         );
         let phrase = render(scene_state("phrase"));
-        assert_eq!(deck_time(&phrase, "deck-current-time"), "-0:28");
-        assert_eq!(deck_time(&phrase, "deck-next-time"), "-2:52");
+        assert_eq!(deck_time(&phrase, "deck-left-time"), "-0:28");
+        assert_eq!(deck_time(&phrase, "deck-right-time"), "-2:52");
         let overview = render(scene_state("overview"));
-        assert_eq!(deck_time(&overview, "deck-next-time"), "3:00");
+        assert_eq!(deck_time(&overview, "deck-right-time"), "3:00");
     }
 
     #[test]
@@ -4373,7 +4431,7 @@ mod tests {
         let time = rt
             .elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .find(|element| element.key.as_deref() == Some("deck-left-time"))
             .and_then(|element| element.text)
             .expect("deck current time");
         assert_eq!(time, "3:00", "the queued opener is previewed while stopped");
@@ -4383,7 +4441,7 @@ mod tests {
         let time = rt
             .elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .find(|element| element.key.as_deref() == Some("deck-left-time"))
             .and_then(|element| element.text)
             .expect("deck current time");
         assert_eq!(time, "0:40");
@@ -4393,17 +4451,17 @@ mod tests {
     fn stopped_queue_previews_the_first_two_tracks_in_the_deck_cards() {
         let rt = render(scene_state("ordered"));
         assert_eq!(
-            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            element_by_key(&rt, "deck-left-title").text.as_deref(),
             Some("Track 1000001")
         );
-        assert_eq!(deck_time(&rt, "deck-current-time"), "3:00");
+        assert_eq!(deck_time(&rt, "deck-left-time"), "3:00");
         assert_eq!(
-            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            element_by_key(&rt, "deck-right-title").text.as_deref(),
             Some("Track 1000000 — artist-a")
         );
-        assert_eq!(deck_time(&rt, "deck-next-time"), "0:40");
-        assert!(has_key(&rt, "deck-current-pending"));
-        assert!(has_key(&rt, "deck-next-pending"));
+        assert_eq!(deck_time(&rt, "deck-right-time"), "0:40");
+        assert!(has_key(&rt, "deck-left-pending"));
+        assert!(has_key(&rt, "deck-right-pending"));
     }
 
     #[test]
@@ -4415,8 +4473,8 @@ mod tests {
         for key in [
             "waveform-outgoing-pending",
             "waveform-incoming-pending",
-            "deck-current-pending",
-            "deck-next-pending",
+            "deck-left-pending",
+            "deck-right-pending",
         ] {
             assert!(
                 !has_key(&rt, key),
@@ -4425,8 +4483,8 @@ mod tests {
         }
         for key in [
             "waveform-crossover-waveform",
-            "deck-current-waveform",
-            "deck-next-waveform",
+            "deck-left-waveform",
+            "deck-right-waveform",
         ] {
             assert!(has_key(&rt, key), "missing rendered waveform {key}");
         }
@@ -4459,10 +4517,7 @@ mod tests {
         assert!(!has_key(&rt, "queue-art-placeholder-0"));
     }
 
-    fn lingering_after_transition_finish() -> State {
-        let mut state = scene_state("phrase");
-        state.snapshot.transition.as_mut().unwrap().state = TransitionState::InProgress;
-        let old = state.snapshot.clone();
+    fn finished_pair_snapshot(old: &SessionSnapshot) -> SessionSnapshot {
         let mut advanced = old.clone();
         advanced.current_track_id = Some(1_000_001);
         advanced.next_track_id = Some(1_000_002);
@@ -4485,6 +4540,13 @@ mod tests {
         next_transition.in_end = 12.0;
         next_transition.progress = 0.0;
         advanced.transition = Some(next_transition);
+        advanced
+    }
+
+    fn lingering_after_transition_finish() -> State {
+        let mut state = scene_state("phrase");
+        state.snapshot.transition.as_mut().unwrap().state = TransitionState::InProgress;
+        let advanced = finished_pair_snapshot(&state.snapshot);
         state.apply_event(BrainEvent::Snapshot(advanced));
         state
     }
@@ -4561,22 +4623,103 @@ mod tests {
                 > element_by_key(&rt, "waveform-incoming-mix-in").rect[1],
             "outgoing markers stay on the lower lane"
         );
-        let current_card = element_by_key(&rt, "deck-current").rect;
-        let next_card = element_by_key(&rt, "deck-next").rect;
+        let current_card = element_by_key(&rt, "deck-right").rect;
+        let next_card = element_by_key(&rt, "deck-left").rect;
         assert!(
             current_card[0] > next_card[0],
             "the incoming song should stay in the right card: {current_card:?} / {next_card:?}"
         );
         assert_eq!(
-            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            element_by_key(&rt, "deck-right-title").text.as_deref(),
             Some("Track 1000001")
         );
         assert_eq!(
-            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            element_by_key(&rt, "deck-left-title").text.as_deref(),
             Some("Track 1000002")
         );
-        assert!(has_key(&rt, "deck-current-badge"));
-        assert!(has_key(&rt, "deck-next-badge"));
+        assert!(has_key(&rt, "deck-right-badge"));
+        assert!(has_key(&rt, "deck-left-badge"));
+    }
+
+    #[test]
+    fn incoming_deck_playhead_starts_at_mix_in_and_tracks_the_crossover() {
+        let armed = render(scene_state("phrase"));
+        assert!(has_key(&armed, "deck-left-playhead"));
+        assert!(has_key(&armed, "deck-right-playhead"));
+        let mix_in = relative_x(&armed, "deck-right-wave", "deck-right-playhead");
+        let expected_mix_in = 8.0 / 180.0;
+        assert!(
+            (mix_in - expected_mix_in).abs() < 0.02,
+            "armed incoming playhead at {mix_in}, expected {expected_mix_in}"
+        );
+
+        let mut state = scene_state("phrase");
+        state.snapshot.transition.as_mut().unwrap().state = TransitionState::InProgress;
+        state.live.as_mut().unwrap().position = 26.0;
+        let rt = render(state);
+        assert!(has_key(&rt, "deck-right-playhead"));
+        let moved = relative_x(&rt, "deck-right-wave", "deck-right-playhead");
+        let expected_moved = 14.0 / 180.0;
+        assert!(
+            (moved - expected_moved).abs() < 0.02,
+            "moving incoming playhead at {moved}, expected {expected_moved}"
+        );
+        let outgoing = relative_x(&rt, "deck-left-wave", "deck-left-playhead");
+        let expected_outgoing = 26.0 / 40.0;
+        assert!(
+            (outgoing - expected_outgoing).abs() < 0.02,
+            "outgoing playhead at {outgoing}, expected {expected_outgoing}"
+        );
+    }
+
+    #[test]
+    fn transition_finish_keeps_the_incoming_deck_card_in_place() {
+        let mut state = scene_state("phrase");
+        state.snapshot.transition.as_mut().unwrap().state = TransitionState::InProgress;
+        state.live.as_mut().unwrap().position = 28.0;
+        let finished = finished_pair_snapshot(&state.snapshot);
+        let mut rt = render_with_poll(state);
+        let incoming_memo = element_by_key(&rt, "deck-right-waveform").memo.clone();
+        assert!(incoming_memo.is_some(), "incoming waveform should be memoized");
+        let playhead_before = relative_x(&rt, "deck-right-wave", "deck-right-playhead");
+        let expected = 16.0 / 180.0;
+        assert!(
+            (playhead_before - expected).abs() < 0.02,
+            "incoming playhead at crossover end: {playhead_before}, expected {expected}"
+        );
+
+        rt.update(|state, tx| {
+            assert!(state.apply_event(BrainEvent::Snapshot(finished)));
+            assert!(state.apply_event(BrainEvent::Live(SessionLiveEvent {
+                position: 16.0,
+                runout_seconds: 0.0,
+                planned_remaining_seconds: None,
+                master_left: 0.0,
+                master_right: 0.0,
+            })));
+            tx.instant();
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            element_by_key(&rt, "deck-right-waveform").memo,
+            incoming_memo,
+            "the incoming card waveform should not rebuild after the crossover"
+        );
+        let playhead_after = relative_x(&rt, "deck-right-wave", "deck-right-playhead");
+        assert!(
+            (playhead_after - playhead_before).abs() < 0.02,
+            "incoming playhead should continue: {playhead_before} -> {playhead_after}"
+        );
+        assert_eq!(
+            element_by_key(&rt, "deck-left-title").text.as_deref(),
+            Some("Track 1000002")
+        );
+        assert!(
+            has_key(&rt, "deck-left-pending"),
+            "the outgoing lane should refresh for the new next track"
+        );
+        assert!(has_key(&rt, "deck-right-waveform"));
+        assert!(!has_key(&rt, "deck-right-pending"));
     }
 
     #[test]
@@ -4597,15 +4740,15 @@ mod tests {
         state.apply_event(BrainEvent::Snapshot(advanced));
         let rt = render(state);
         assert_eq!(
-            element_by_key(&rt, "deck-current-title").text.as_deref(),
+            element_by_key(&rt, "deck-right-title").text.as_deref(),
             Some("Track 1000001")
         );
         assert_eq!(
-            element_by_key(&rt, "deck-next-title").text.as_deref(),
+            element_by_key(&rt, "deck-left-title").text.as_deref(),
             Some("Track 1000002")
         );
-        let current_card = element_by_key(&rt, "deck-current").rect;
-        let next_card = element_by_key(&rt, "deck-next").rect;
+        let current_card = element_by_key(&rt, "deck-right").rect;
+        let next_card = element_by_key(&rt, "deck-left").rect;
         assert!(current_card[0] > next_card[0]);
         let current_strip = element_by_key(&rt, "waveform-current").rect;
         let next_strip = element_by_key(&rt, "waveform-next").rect;
@@ -4621,10 +4764,10 @@ mod tests {
         for key in [
             "waveform-current-waveform",
             "waveform-next-waveform",
-            "deck-current-waveform",
-            "deck-next-waveform",
+            "deck-left-waveform",
+            "deck-right-waveform",
             "waveform-current-playhead",
-            "deck-current-playhead",
+            "deck-left-playhead",
             "waveform-current-phrase-0",
             "waveform-next-phrase-0",
         ] {
@@ -4635,19 +4778,19 @@ mod tests {
             "waveform-current-mix-end",
             "waveform-next-mix-in",
             "waveform-next-overlap-end",
-            "deck-current-mix-point",
-            "deck-current-mix-end",
-            "deck-next-mix-in",
-            "deck-next-overlap-end",
+            "deck-left-mix-point",
+            "deck-left-mix-end",
+            "deck-right-mix-in",
+            "deck-right-overlap-end",
             "waveform-current-mix-window",
             "waveform-next-mix-window",
-            "deck-current-mix-window",
-            "deck-next-mix-window",
+            "deck-left-mix-window",
+            "deck-right-mix-window",
         ] {
             assert!(!has_key(&rt, key), "unexpected transition overlay {key}");
         }
         assert!(!has_key(&rt, "waveform-next-playhead"));
-        assert!(!has_key(&rt, "deck-next-playhead"));
+        assert!(!has_key(&rt, "deck-right-playhead"));
         assert_eq!(
             all_text(&rt)
                 .lines()
@@ -4661,7 +4804,7 @@ mod tests {
             (overview - expected).abs() < 0.03,
             "overview playhead at {overview}, expected {expected}"
         );
-        let mini = relative_x(&rt, "deck-current-wave", "deck-current-playhead");
+        let mini = relative_x(&rt, "deck-left-wave", "deck-left-playhead");
         assert!(
             (mini - expected).abs() < 0.03,
             "mini playhead at {mini}, expected {expected}"
@@ -4703,14 +4846,14 @@ mod tests {
                 "waveform-current-mix-end",
                 "waveform-next-mix-in",
                 "waveform-next-overlap-end",
-                "deck-current-mix-point",
-                "deck-current-mix-end",
-                "deck-next-mix-in",
-                "deck-next-overlap-end",
+                "deck-left-mix-point",
+                "deck-left-mix-end",
+                "deck-right-mix-in",
+                "deck-right-overlap-end",
             ] {
                 assert!(!has_key(&rt, key), "stale transition marked {key}");
             }
-            assert_eq!(deck_time(&rt, "deck-next-time"), "3:00");
+            assert_eq!(deck_time(&rt, "deck-right-time"), "3:00");
         }
     }
 
@@ -4809,21 +4952,21 @@ mod tests {
 
         for (prefix, markers) in [
             (
-                "deck-current",
+                "deck-left",
                 [
                     ("mix-point", 20.0, kit.accent_strong),
                     ("mix-end", 28.0, kit.teal),
                 ],
             ),
             (
-                "deck-next",
+                "deck-right",
                 [
                     ("mix-in", 8.0, kit.accent_strong),
                     ("overlap-end", 16.0, kit.teal),
                 ],
             ),
         ] {
-            let duration = if prefix == "deck-current" { 40.0 } else { 180.0 };
+            let duration = if prefix == "deck-left" { 40.0 } else { 180.0 };
             for (suffix, seconds, color) in markers {
                 let key = format!("{prefix}-{suffix}");
                 let element = element_by_key(&rt, &key);
@@ -4878,27 +5021,27 @@ mod tests {
         );
 
         for suffix in ["mix-point", "mix-end"] {
-            let key = format!("deck-current-{suffix}");
+            let key = format!("deck-left-{suffix}");
             assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
         }
-        let window_key = "deck-current-mix-window";
+        let window_key = "deck-left-mix-window";
         let window = element_by_key(&rt, window_key);
         assert!((window.fill.a - 0.13).abs() < 0.001, "{window_key} alpha");
         assert!((window.fill.r - kit.amber.r).abs() < 0.001, "{window_key} hue");
-        let start = relative_x(&rt, "deck-current-wave", window_key);
-        let width = relative_width(&rt, "deck-current-wave", window_key);
+        let start = relative_x(&rt, "deck-left-wave", window_key);
+        let width = relative_width(&rt, "deck-left-wave", window_key);
         assert!((start - 0.75).abs() < 0.03, "{window_key} start {start}");
         assert!((width - 0.05).abs() < 0.01, "{window_key} width {width}");
 
         for suffix in ["mix-in", "overlap-end"] {
-            let key = format!("deck-next-{suffix}");
+            let key = format!("deck-right-{suffix}");
             assert_eq!(element_by_key(&rt, &key).fill, kit.amber, "{key}");
         }
-        let next_window_key = "deck-next-mix-window";
+        let next_window_key = "deck-right-mix-window";
         let next_window = element_by_key(&rt, next_window_key);
         assert!((next_window.fill.a - 0.13).abs() < 0.001, "{next_window_key} alpha");
-        let next_start = relative_x(&rt, "deck-next-wave", next_window_key);
-        let next_width = relative_width(&rt, "deck-next-wave", next_window_key);
+        let next_start = relative_x(&rt, "deck-right-wave", next_window_key);
+        let next_width = relative_width(&rt, "deck-right-wave", next_window_key);
         assert!(next_start.abs() < 0.01, "{next_window_key} start {next_start}");
         let expected_next_width = (2.0 / 180.0) as f32;
         assert!(
@@ -4913,8 +5056,8 @@ mod tests {
         let keys = [
             "waveform-current-waveform",
             "waveform-next-waveform",
-            "deck-current-waveform",
-            "deck-next-waveform",
+            "deck-left-waveform",
+            "deck-right-waveform",
         ];
         let before: Vec<_> = keys
             .iter()
@@ -4951,8 +5094,8 @@ mod tests {
         let mut rt = render(scene_state("phrase"));
         let keys = [
             "waveform-crossover-waveform",
-            "deck-current-waveform",
-            "deck-next-waveform",
+            "deck-left-waveform",
+            "deck-right-waveform",
         ];
         let before: Vec<_> = keys
             .iter()
@@ -5027,8 +5170,8 @@ mod tests {
                 rt.frame(0.0);
                 let mut keys = vec![
                     "waveform-area",
-                    "deck-current",
-                    "deck-next",
+                    "deck-left",
+                    "deck-right",
                     "transport-row",
                     "bottom-columns",
                 ];
@@ -5066,8 +5209,8 @@ mod tests {
         assert!(texts.contains("Next track waveform"), "texts: {texts}");
         assert!(!has_key(&rt, "waveform-current-waveform"));
         assert!(!has_key(&rt, "waveform-next-waveform"));
-        assert!(!has_key(&rt, "deck-current-waveform"));
-        assert!(!has_key(&rt, "deck-next-waveform"));
+        assert!(!has_key(&rt, "deck-left-waveform"));
+        assert!(!has_key(&rt, "deck-right-waveform"));
     }
 
     #[test]
@@ -5078,14 +5221,14 @@ mod tests {
         for key in [
             "waveform-outgoing-pending",
             "waveform-incoming-pending",
-            "deck-current-pending",
-            "deck-next-pending",
+            "deck-left-pending",
+            "deck-right-pending",
         ] {
             assert!(has_key(&rt, key), "missing pending waveform {key}");
         }
         assert!(!has_key(&rt, "waveform-crossover-waveform"));
-        assert!(!has_key(&rt, "deck-current-waveform"));
-        assert!(!has_key(&rt, "deck-next-waveform"));
+        assert!(!has_key(&rt, "deck-left-waveform"));
+        assert!(!has_key(&rt, "deck-right-waveform"));
         let pending = all_text(&rt)
             .lines()
             .filter(|line| *line == "Waveform pending")
@@ -5185,7 +5328,7 @@ mod tests {
         let current_time = rt
             .elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .find(|element| element.key.as_deref() == Some("deck-left-time"))
             .and_then(|element| element.text);
         assert_eq!(current_time.as_deref(), Some("0:40"));
 
@@ -5202,7 +5345,7 @@ mod tests {
         let current_time = rt
             .elements()
             .into_iter()
-            .find(|element| element.key.as_deref() == Some("deck-current-time"))
+            .find(|element| element.key.as_deref() == Some("deck-left-time"))
             .and_then(|element| element.text);
         assert_eq!(current_time.as_deref(), Some("-0:28"));
     }
@@ -5996,7 +6139,7 @@ mod tests {
             (top_pad - bottom_pad).abs() < 0.5,
             "automix button padding should be symmetric: {top_pad} above vs {bottom_pad} below"
         );
-        let deck_bottom = element_by_key(&stopped, "deck-current").rect;
+        let deck_bottom = element_by_key(&stopped, "deck-left").rect;
         let panel_top = element_by_key(&stopped, "library-rail").rect;
         let gap_above = stopped_button[1] - (deck_bottom[1] + deck_bottom[3]);
         let gap_below = panel_top[1] - (stopped_button[1] + stopped_button[3]);
@@ -6130,8 +6273,8 @@ mod tests {
     #[test]
     fn playing_fixture_renders_cover_art_and_full_deck_metadata() {
         let rt = render(scene_state("playing"));
-        assert!(has_key(&rt, "deck-current-art-image"));
-        assert!(has_key(&rt, "deck-next-art-placeholder"));
+        assert!(has_key(&rt, "deck-left-art-image"));
+        assert!(has_key(&rt, "deck-right-art-placeholder"));
         let elements = rt.elements();
         let text_for = |key: &str| {
             elements
@@ -6140,14 +6283,14 @@ mod tests {
                 .and_then(|element| element.text.clone())
                 .unwrap_or_else(|| panic!("{key} missing"))
         };
-        assert_eq!(text_for("deck-current-title"), "Track 1000000 — artist-a");
-        assert_eq!(text_for("deck-current-bpm"), "120");
-        assert_eq!(text_for("deck-current-key"), "8B");
-        assert_eq!(text_for("deck-current-time"), "-0:28");
-        assert_eq!(text_for("deck-next-title"), "Track 1000001");
-        assert_eq!(text_for("deck-next-bpm"), "126");
-        assert_eq!(text_for("deck-next-key"), "9A");
-        assert_eq!(text_for("deck-next-time"), "-3:00");
+        assert_eq!(text_for("deck-left-title"), "Track 1000000 — artist-a");
+        assert_eq!(text_for("deck-left-bpm"), "120");
+        assert_eq!(text_for("deck-left-key"), "8B");
+        assert_eq!(text_for("deck-left-time"), "-0:28");
+        assert_eq!(text_for("deck-right-title"), "Track 1000001");
+        assert_eq!(text_for("deck-right-bpm"), "126");
+        assert_eq!(text_for("deck-right-key"), "9A");
+        assert_eq!(text_for("deck-right-time"), "-3:00");
     }
 
     #[test]
@@ -6230,11 +6373,11 @@ mod tests {
             ("waveform-current", "Current track waveform"),
             ("waveform-next", "Next track waveform"),
             (
-                "deck-current-empty-wave",
+                "deck-left-empty-wave",
                 "Playback visuals appear when the Session starts",
             ),
             (
-                "deck-next-empty-wave",
+                "deck-right-empty-wave",
                 "Queue tracks or open a Crate to start",
             ),
         ] {
@@ -6256,9 +6399,9 @@ mod tests {
     #[test]
     fn deck_cards_without_cover_art_keep_placeholders() {
         let rt = render(scene_state("idle"));
-        assert!(has_key(&rt, "deck-current-art-placeholder"));
-        assert!(has_key(&rt, "deck-next-art-placeholder"));
-        assert!(!has_key(&rt, "deck-current-art-image"));
-        assert!(!has_key(&rt, "deck-next-art-image"));
+        assert!(has_key(&rt, "deck-left-art-placeholder"));
+        assert!(has_key(&rt, "deck-right-art-placeholder"));
+        assert!(!has_key(&rt, "deck-left-art-image"));
+        assert!(!has_key(&rt, "deck-right-art-image"));
     }
 }

@@ -21,8 +21,8 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
 - **Pool (Brain, Session)**: the Session's tracks: the Queue when Play starts,
   the current track, tracks already played and tracks later added to the Queue.
   Nothing enters the Pool from a Crate without an explicit operator action
-  (`+ Queue`, `Queue crate`, crate drag, or Play with an empty Queue and an open
-  Crate).
+  (`+ Queue`, `Queue crate`, track or crate drag, or Play with an empty Queue
+  and an open Crate).
 - **Session**: one run, no session file. The Library and Crates persist across
   launches; Queue, Pins and the current/next pair start fresh.
 - **Queue end behaviour**: setting, default **Repeat**; **Stop** ends the
@@ -33,7 +33,8 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
 ### Queue construction and ordering rules
 
 - **Adds**: `+ Queue` (single analysed track, also double-click), `Queue crate`
-  and dragging a Crate onto the Queue (its analysed tracks). Both insert
+  and dragging a track or selection, or a Crate, onto the Queue (analysed
+  tracks only). They insert
   directly below the latest Pin (highest pinned index), ahead of existing rows
   there; with no Pins they append at the end. New rows are **unpinned**;
   duplicate tracks are skipped; unanalysed/failed tracks are skipped with a
@@ -172,10 +173,13 @@ section titles. Built from a small `Kit` derived from that palette on top of
   placeholder until waveform summaries are wired. The planned mini waveform
   uses phrase colours and two mix markers: current shows Mix point and Mix end;
   next shows Mix in and the overlap end mapped onto the next track's timeline;
-  Default fade shows its window; no markers when no transition is armed. The
-  two cards are fixed slots (left and right): a track stays in its card across
-  a transition, the new next track takes the vacated card, and only the
-  Current/Next badges swap.
+  Default fade shows its window; no markers when no transition is armed. A
+  white playhead follows the current track; the next card's playhead starts on
+  its Mix in line and advances to the overlap end during the crossover, so
+  both deck cards show a moving playhead while mixing. The two cards are fixed
+  slots (left and right): a track stays in its card across a transition, the
+  new next track takes the vacated card, and only the Current/Next badges swap;
+  the incoming card carries on into its Current role without rebuilding.
 - **Transport row**: centered `[Pause/Resume] [Start Automix / Stop] [Next]`.
   Stop while playing asks "End the session? Music fades out."; confirming
   fades out and returns the window to the stopped state ready for another
@@ -208,8 +212,9 @@ section titles. Built from a small `Kit` derived from that palette on top of
   Automix-style layout: album art (placeholder tile until cover art is wired),
   title/artist, BPM, key, energy and duration, with position/drag handle, pin
   marker and lock icon for the Preload-locked next track; drag to reorder/pin,
-  ✕ to remove (locked row refuses). Drag crate from the rail onto the panel to
-  append. Empty state hint explains how to add tracks.
+  ✕ to remove (locked row refuses). Drag a track, selection, or Crate from the
+  Library or rail onto the panel to append. Empty state hint explains how to
+  add tracks.
 - **Ordering dialog** (modal, shown when Play is pressed with an unordered
   Queue): title "Ordering the queue…", message "Energy aware ordering needs to
   finish before playback can start.", indeterminate progress bar, Cancel

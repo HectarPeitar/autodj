@@ -225,6 +225,7 @@ pub struct State {
     pub(crate) stop_confirmation: bool,
     pub(crate) close_confirmation: bool,
     pub(crate) settings_open: bool,
+    pub(crate) ui_zoom: f32,
     pub(crate) planned_length_menu_open: bool,
     pub(crate) planned_length_dialog_open: bool,
     pub(crate) planned_length_input: TextEdit,
@@ -276,6 +277,7 @@ impl Default for State {
             stop_confirmation: false,
             close_confirmation: false,
             settings_open: false,
+            ui_zoom: 1.0,
             planned_length_menu_open: false,
             planned_length_dialog_open: false,
             planned_length_input: TextEdit::new(""),
@@ -1143,6 +1145,13 @@ impl State {
     pub(crate) fn drop_crate_on_queue(&mut self, crate_id: usize) {
         self.queue_drop_hover = false;
         self.queue_crate(crate_id);
+    }
+
+    pub(crate) fn drop_tracks_on_queue(&mut self, track_ids: &[usize]) {
+        self.queue_drop_hover = false;
+        for track_id in track_ids {
+            self.queue_track(*track_id);
+        }
     }
 
     pub fn add_tracks_to_crate(&mut self, crate_id: usize, track_ids: &[usize]) {
