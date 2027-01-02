@@ -14,7 +14,8 @@ pub struct MixPlanRequest {
     pub to_track_id: usize,
 }
 
-/// Where the mix start came from, mirroring openDJ's `automix_phrases::Start`.
+/// Where the mix start came from, mirroring openDJ's `automix_phrases::Start`
+/// plus Automix's length fallbacks when no phrase plan fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MixPlanStart {
@@ -22,6 +23,10 @@ pub enum MixPlanStart {
     Phrase,
     Imported,
     Paired,
+    /// 16-bar fallback used when openDJ has no phrase plan for the pair.
+    Bars,
+    /// 15-second fallback used when no phrase plan fits and tempos cannot beat-match.
+    Seconds,
 }
 
 /// A usable mix plan for a pair of tracks, in each track's own seconds.

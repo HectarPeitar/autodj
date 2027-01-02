@@ -634,6 +634,8 @@ fn mix_plan_start_name(start: MixPlanStart) -> &'static str {
         MixPlanStart::Phrase => "phrase",
         MixPlanStart::Imported => "imported",
         MixPlanStart::Paired => "paired",
+        MixPlanStart::Bars => "bars",
+        MixPlanStart::Seconds => "seconds",
     }
 }
 

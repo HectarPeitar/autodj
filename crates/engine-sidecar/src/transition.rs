@@ -9,15 +9,13 @@ use autodj_protocol::{
     ArmMode, MixPlan, MixPlanFallbackReason, MixPlanStart, PhraseFeatures, TrackFeatures,
 };
 
-use crate::mix_plan::phrase_at;
+use crate::mix_plan::{beat_matchable, phrase_at};
 
 /// Default fade used when no phrase plan is armed.
 pub const DEFAULT_FADE_SECONDS: f64 = 2.0;
 /// Minimum outgoing position change between progress events.
 pub const PROGRESS_EVENT_INTERVAL_SECONDS: f64 = 0.1;
 const PLAN_TOLERANCE_SECONDS: f64 = 1e-3;
-/// openDJ's default tempo fader range, the limit for beat-matching a pair.
-const MAX_BEATMATCH_TEMPO_DIFF: f64 = 0.08;
 
 /// A transition plan resolved to outgoing and incoming track seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -332,14 +330,6 @@ fn validate_phrase_plan(
         return Err("bass swap is outside the mix".into());
     }
     Ok(())
-}
-
-fn beat_matchable(outgoing_bpm: f64, incoming_bpm: f64) -> bool {
-    outgoing_bpm.is_finite()
-        && incoming_bpm.is_finite()
-        && outgoing_bpm > 0.0
-        && incoming_bpm > 0.0
-        && (outgoing_bpm / incoming_bpm - 1.0).abs() <= MAX_BEATMATCH_TEMPO_DIFF
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

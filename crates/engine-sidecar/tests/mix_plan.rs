@@ -196,18 +196,12 @@ fn mix_plan_falls_back_when_features_are_missing_or_no_plan_fits() {
         "message should name the unanalysed track: {message}"
     );
 
-    let no_plan: MixPlanResponse = ok_payload(engine.mix_plan(5, short, a));
-    let MixPlanResponse::Fallback {
-        reason, message, ..
-    } = &no_plan
-    else {
-        panic!("expected no usable plan fallback, got {no_plan:?}");
+    let fallback: MixPlanResponse = ok_payload(engine.mix_plan(5, short, a));
+    let MixPlanResponse::Planned { plan, .. } = &fallback else {
+        panic!("expected Automix bar fallback, got {fallback:?}");
     };
-    assert_eq!(*reason, MixPlanFallbackReason::NoUsablePlan);
-    assert!(
-        message.contains(&short.to_string()),
-        "message should name the outgoing track: {message}"
-    );
+    assert_eq!(plan.from, autodj_protocol::MixPlanStart::Bars);
+    assert!(plan.end > plan.start);
 
     let missing = engine.mix_plan(6, 999_999_999, a);
     let error = missing.error.expect("unknown track error");

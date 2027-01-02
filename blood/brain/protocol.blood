@@ -393,6 +393,8 @@ pub enum MixPlanStart {
     Phrase,
     Imported,
     Paired,
+    Bars,
+    Seconds,
 }
 
 @derive(std.Json, std.Eq)
