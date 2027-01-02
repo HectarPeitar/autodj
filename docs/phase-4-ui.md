@@ -43,9 +43,12 @@ for Phase 4 work; `GLOSSARY.md` holds the domain terms and
   - Before Play only a track dragged to position 0 is pinned: the opener and
     the starting point of the Energy-aware ordering calculation.
   - While playing, dragging a queued row to a new position pins it there.
+    Manual drags can cross or overwrite Pins; existing Pins shift with their
+    rows.
   - The latest Pin is the pinned row with the highest position. Rows up to and
-    including the latest Pin keep their slots; only the rows after the latest
-    Pin are reordered. With no Pins, the whole Queue is reorderable.
+    including the latest Pin keep their slots under ordering; only the rows
+    after the latest Pin are reordered. With no Pins, the whole Queue is
+    reorderable.
   - Removing a row shifts Pin positions; removing a pinned row unpins it.
 - **Ordered / unordered**:
   - While stopped, any `+ Queue`, `Queue crate`, crate drag, remove, move or

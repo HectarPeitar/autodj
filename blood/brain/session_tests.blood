@@ -1458,7 +1458,7 @@ test "playing reorder changes next coherently and clears the stale transition" {
     assert snapshot.pins.len() == 0u64
 }
 
-test "playing Queue moves pin the row and protect rows up to the latest Pin" {
+test "playing Queue moves pin the row and keep Pins through add and remove" {
     let session = start_session_with_tracks([10u64, 11u64, 12u64, 13u64, 14u64, 15u64])
     assert Session.snapshot(session).queue == [11u64, 12u64, 13u64, 14u64, 15u64]
 
@@ -1467,38 +1467,6 @@ test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let pinned = Session.snapshot(session)
     assert pinned.queue == [11u64, 12u64, 14u64, 13u64, 15u64]
     assert pinned.pins == [2u64]
-
-    let protected_source = try {
-        let _ = session.move_queue_entry(1u64, 4u64)?
-        ""
-    } catch {
-        QueueEditRejected { code, message } => {
-            assert code == "invalid_request"
-            message
-        },
-    }
-    assert protected_source.contains("latest Pin")
-    let protected_target = try {
-        let _ = session.move_queue_entry(4u64, 1u64)?
-        ""
-    } catch {
-        QueueEditRejected { code, message } => {
-            assert code == "invalid_request"
-            message
-        },
-    }
-    assert protected_target.contains("latest Pin")
-    let protected_pin = try {
-        let _ = session.move_queue_entry(2u64, 4u64)?
-        ""
-    } catch {
-        QueueEditRejected { code, message } => {
-            assert code == "invalid_request"
-            message
-        },
-    }
-    assert protected_pin.contains("latest Pin")
-    assert Session.snapshot(session).queue == [11u64, 12u64, 14u64, 13u64, 15u64]
 
     let second = session.move_queue_entry(4u64, 3u64)?
     assert !second.next_changed
@@ -1530,6 +1498,32 @@ test "playing Queue moves pin the row and protect rows up to the latest Pin" {
     let after_last = Session.snapshot(session)
     assert after_last.queue == [11u64, 13u64, 16u64]
     assert after_last.pins.len() == 0u64
+}
+
+test "playing Queue moves can overwrite a top Pin and move a pinned row" {
+    let session = Session.new()
+    for track_id in [11u64, 12u64, 13u64] {
+        session.finish_analysis(sample_features_with(track_id, 119.0 + track_id.to_f64(), "8A"))
+    }
+    session.current_track_id = .Some(10u64)
+    session.next_track_id = .Some(11u64)
+    session.playback_state = protocol.TransportState.Playing
+    session.queue = [11u64, 12u64, 13u64]
+    session.pins = [0u64]
+
+    let overwritten = session.move_queue_entry(2u64, 0u64)?
+    assert overwritten.next_changed
+    let after_overwrite = Session.snapshot(session)
+    assert after_overwrite.queue == [13u64, 11u64, 12u64]
+    assert after_overwrite.pins == [0u64, 1u64]
+    assert after_overwrite.next_track_id == .Some(13u64)
+
+    let moved_pin = session.move_queue_entry(0u64, 2u64)?
+    assert moved_pin.next_changed
+    let after_move = Session.snapshot(session)
+    assert after_move.queue == [11u64, 12u64, 13u64]
+    assert after_move.pins == [0u64, 2u64]
+    assert after_move.next_track_id == .Some(11u64)
 }
 
 test "latest Pin protects rows up to it during Energy aware re-planning" {

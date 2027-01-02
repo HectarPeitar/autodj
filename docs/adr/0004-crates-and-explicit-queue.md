@@ -13,9 +13,11 @@ decoupled: editing a Crate never changes the running Queue.
 Ordering (Energy aware) is a stopped-state action (`Order queue`, or automatic
 with the ordering dialog when Play is pressed unordered). Before Play only a
 track dragged to position 0 is pinned; while playing, moving a row pins it.
-Rows up to and including the latest Pin keep their slots and only rows after
-the latest Pin are reordered. Queue additions insert directly below the latest
-Pin. During playback, queue edits reorder that suffix immediately.
+Rows up to and including the latest Pin keep their slots under ordering and
+only rows after the latest Pin are reordered. Manual moves can cross or
+overwrite Pins, with existing Pins shifting with their rows. Queue additions
+insert directly below the latest Pin. During playback, queue edits reorder
+that suffix immediately.
 
 **Considered Options**
 - Auto-adding every analysed import to a Session Pool (the earlier Phase 2–3

@@ -1964,21 +1964,39 @@ fn song_list(k: &Kit, state: &State) -> El {
             .map(|crate_record| crate_record.name.clone())
             .unwrap_or_else(|| "Crate".to_string()),
     };
-    let search = text_input(&state.search, TextStyle::new(11.0, 400.0))
-        .key("library-search")
-        .role("searchbox")
-        .label("Search title or artist")
-        .single_line()
-        .h(26.0)
-        .w(174.0)
-        .px(8.0)
-        .align_y(Align::Center)
-        .radius(3.0)
-        .fill(k.panel_deep)
-        .border(1.0, k.border)
-        .color(k.text)
-        .placeholder("Search title or artist", k.dim)
-        .on_edit(|state: &mut State| &mut state.search);
+    let has_search = !state.search.text.is_empty();
+    let mut search = el().key("library-search-box").w(174.0).h(26.0).child(
+        text_input(&state.search, TextStyle::new(11.0, 400.0))
+            .key("library-search")
+            .role("searchbox")
+            .label("Search title or artist")
+            .single_line()
+            .h(26.0)
+            .w_full()
+            .pl(8.0)
+            .pr(if has_search { 24.0 } else { 8.0 })
+            .align_y(Align::Center)
+            .radius(3.0)
+            .fill(k.panel_deep)
+            .border(1.0, k.border)
+            .color(k.text)
+            .placeholder("Search title or artist", k.dim)
+            .on_edit(|state: &mut State| &mut state.search),
+    );
+    if has_search {
+        search = search.child(
+            el()
+                .key("library-search-clear")
+                .role("button")
+                .label("Clear search")
+                .absolute(152.0, 4.0)
+                .size(18.0, 18.0)
+                .center()
+                .radius(3.0)
+                .on_press(|state: &mut State| state.clear_search())
+                .child(text("×").font(TextStyle::new(12.0, 500.0)).color(k.muted)),
+        );
+    }
     let mut header = row()
         .key("song-list-header")
         .w_full()
@@ -5503,6 +5521,7 @@ mod tests {
         let mut rt = rune::Runtime::new(state, view, (1280.0, 800.0), Env::new(true, 1.0));
         rt.frame(0.0);
         assert!(has_key(&rt, "track-row-1000000"));
+        assert!(!has_key(&rt, "library-search-clear"));
         rt.update(|state, tx| {
             state.set_search("artist-b");
             tx.instant();
@@ -5510,6 +5529,20 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(!has_key(&rt, "track-row-1000000"));
         assert!(has_key(&rt, "track-row-1000002"));
+        assert!(has_key(&rt, "library-search-clear"));
+        let search_box = element_by_key(&rt, "library-search").rect;
+        let clear = element_by_key(&rt, "library-search-clear").rect;
+        assert!(
+            clear[0] >= search_box[0]
+                && clear[1] >= search_box[1]
+                && clear[0] + clear[2] <= search_box[0] + search_box[2]
+                && clear[1] + clear[3] <= search_box[1] + search_box[3],
+            "clear button should sit inside the search box: {clear:?} vs {search_box:?}"
+        );
+        click_key(&mut rt, "library-search-clear", Mods::NONE);
+        assert!(rt.state.search.text.is_empty());
+        assert!(!has_key(&rt, "library-search-clear"));
+        assert!(has_key(&rt, "track-row-1000000"));
         rt.update(|state, tx| {
             state.set_search("1000004");
             tx.instant();
@@ -5527,6 +5560,9 @@ mod tests {
             texts.contains("No tracks match the search"),
             "texts: {texts}"
         );
+        click_key(&mut rt, "library-search-clear", Mods::NONE);
+        assert!(rt.state.search.text.is_empty());
+        assert!(has_key(&rt, "track-row-1000000"));
         state = rt.state;
         assert_eq!(state.library.tracks.len(), 5);
     }

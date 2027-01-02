@@ -475,6 +475,7 @@ fn pins_after_move(pins: Vec<u64>, from_position: u64, to_position: u64) -> Vec<
     for pin in pins {
         mapped.push(map_pin_move(pin, from_position, to_position))
     }
+    mapped.sort()
     ordering.add_pin_sorted(mapped, to_position)
 }
 
@@ -811,19 +812,6 @@ pub fn Session.move_queue_entry(
         fail rejection
     }
     let active_session = s.current_track_id.is_some()
-    if active_session {
-        match ordering.latest_pin(s.pins) {
-            .Some(latest) => {
-                if from_position <= latest || to_position <= latest {
-                    fail QueueEditRejected {
-                        code: "invalid_request",
-                        message: "only Queue rows after the latest Pin can be reordered",
-                    }
-                }
-            },
-            .None => (),
-        }
-    }
     let track_id = s.queue[from_position]
     let removed: Option<u64> = std.Vec.try_remove(mut s.queue, from_position)
     if removed is .None {

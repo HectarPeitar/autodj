@@ -35,7 +35,7 @@ The **Track**s of the current **Session**: those in the **Queue** when it starts
 The **Brain**'s ordered list of **Track**s still to play in a **Session**, not including the current **Track**. The operator builds it explicitly from the **Library** or **Crate**s and edits it by adding, moving or removing entries, except where the **Preload lock** applies. **Energy aware** orders the part after the latest **Pin**.
 
 **Pin**:
-An operator-chosen placement in the **Queue** that survives ordering. Before Play only a **Track** dragged to position 0 is a **Pin** (the opener and the starting point of the ordering calculation); while playing, dragging a row to a new position pins it there. The rows up to and including the latest **Pin** keep their slots; only the rows after the latest **Pin** are reordered.
+An operator-chosen placement in the **Queue** that survives ordering. Before Play only a **Track** dragged to position 0 is a **Pin** (the opener and the starting point of the ordering calculation); while playing, dragging a row to a new position pins it there. The rows up to and including the latest **Pin** keep their slots under ordering; only the rows after the latest **Pin** are reordered. Manual moves can cross or overwrite **Pin**s; existing **Pin**s shift with their rows.
 
 **Pass**:
 One traversal of the **Pool** through the **Queue**. When the **Queue** runs out without a **Planned set length**, the **Queue end behaviour** either ends the **Session** or starts a fresh **Pass** over the **Track**s already played in the **Session**, in a new order with no **Pin**s.

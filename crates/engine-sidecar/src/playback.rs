@@ -16,10 +16,10 @@ use opendj_engine::{AudioEngine, AudioSetup, LoadedTracks, Track, deck_group, eq
 
 use crate::transition::{DriverPhase, DriverTick, ResolvedArm, TransitionDriver};
 
-/// Slight fade for pause and resume.
-pub const PAUSE_FADE_SECONDS: f64 = 0.08;
 /// Fade out when Stop ends the Session.
 pub const STOP_FADE_SECONDS: f64 = 1.5;
+/// Fade out on Pause and fade in on Resume, matching the Stop fade.
+pub const PAUSE_FADE_SECONDS: f64 = STOP_FADE_SECONDS;
 /// Quick fade when the link to Brain closes or breaks.
 pub const LINK_LOSS_FADE_SECONDS: f64 = 0.2;
 
@@ -1548,6 +1548,7 @@ mod tests {
 
     #[test]
     fn pause_fade_ramps_volume_through_the_production_path() {
+        assert_eq!(PAUSE_FADE_SECONDS, STOP_FADE_SECONDS);
         with_headless_playback(|playback| {
             playback.transport = Transport::Playing;
             playback.active = Some(ActiveTrack {

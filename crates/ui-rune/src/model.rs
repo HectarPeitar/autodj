@@ -498,6 +498,10 @@ impl State {
         self.search = TextEdit::new(query);
     }
 
+    pub fn clear_search(&mut self) {
+        self.search = TextEdit::new("");
+    }
+
     pub fn toggle_sort(&mut self, column: LibrarySortColumn) {
         if self.sort_column == column {
             self.sort_ascending = !self.sort_ascending;

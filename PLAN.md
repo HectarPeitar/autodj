@@ -124,7 +124,7 @@ The Rune app renders the latest Session and Library snapshots, shows the openDJ-
 ### Blood brain
 
 - Own Queue, Pins, ordering state, Pool (Session tracks), Queue-end behaviour and Preload lock. Crates and Library are Engine data, reached only over the protocol.
-- Ordering: Energy aware is the only UI Order mode (openDJ's six baselines stay Brain fixtures/tests), using the fixed 1–10 energy rating. Adds land below the latest Pin as unpinned rows; only rows after the latest Pin are reordered; a top-pinned opener seeds the calculation. Queue edits while stopped mark the Queue unordered; while playing they reorder the suffix after the latest Pin immediately.
+- Ordering: Energy aware is the only UI Order mode (openDJ's six baselines stay Brain fixtures/tests), using the fixed 1–10 energy rating. Adds land below the latest Pin as unpinned rows; only rows after the latest Pin are reordered; a top-pinned opener seeds the calculation. Manual moves can cross or overwrite Pins: the moved row is pinned at its new position and existing Pins shift with their rows. Queue edits while stopped mark the Queue unordered; while playing they reorder the suffix after the latest Pin immediately.
 - Next-track selection, including reactive picks when a track is skipped or the Queue changes, and fallback when optional analysis is missing. Unanalysed/failed tracks never enter the Queue.
 - Energy arc: warm-up, build, peak and cool-down across the Session, with smaller waves on long runs; optional planned set length, editable mid-Session; Queue-end behaviour Repeat (default: fresh Pass over tracks already played, Pins cleared) or Stop.
 - Artist rule: never schedule the same artist back-to-back while another artist is available in the Pool; treat recent repeats as a soft penalty; repeat only when the Pool leaves no choice.
@@ -140,7 +140,7 @@ The Rune app renders the latest Session and Library snapshots, shows the openDJ-
 - Crates: list, create, rename, delete and add/remove tracks using openDJ's crate API (`PlaylistKind::Crate`; unordered, each track once, a track may be in many Crates).
 - Serve the Library track list with analysis status, TrackFeatures (including title/artist), downsampled 3-band waveform summaries and cover art on demand; expose `[Master] gain` and stereo `VuMeterL/R` levels.
 - Play, pause/resume, seek, Next, preload the next track, and execute an armed transition plan with beat-matching and crossfades on openDJ's decks and mixer, using the Windows default output device. Use one-shot `beatsync` within ±8%, Keylock on for both decks, reset rate to 0% on every load, and apply `rate_reset` (0.5%/s) to the incoming deck after the transition finishes. Arm accepts a caller-supplied `MixPlan` override and validates it.
-- Start an armed plan automatically at its mix point and report progress; pause/resume with a slight fade; stop with a fade.
+- Start an armed plan automatically at its mix point and report progress; pause/resume and stop fade over the same duration.
 - Expose openDJ's phrase-aware Automix plan for a pair of tracks.
 - Emit events: track finished, transition progress, playback/position state, master levels, audio errors, analysis progress.
 - Provide a terminal driver for testing without Rune or Blood.
@@ -180,7 +180,7 @@ Ordering:
 
 - openDJ's six orders stay in the Brain as baseline tests; the UI exposes only **Energy aware** (no mode selector).
 - **Energy aware** is the default order mode: it shapes the Queue along the Energy arc using the fixed 1–10 energy rating, avoids large energy jumps unless requested, balances energy direction with key steps and tempo jumps, keeps artist variety, and explains every choice in the log. Harmonic mixing uses the Camelot rule: same key, ±1 on the same ring, or the same number on the other ring.
-- The operator builds the Queue explicitly. `+ Queue`, `Queue crate` and crate drags insert below the latest Pin (at the end with no Pins) as unpinned rows; duplicates are refused and unanalysed/failed tracks are skipped. Before Play only a song dragged to position 0 is pinned (the opener and starting point of the calculation); while playing, dragging a row pins it at its new position. Rows up to and including the latest Pin keep their slots; only rows after the latest Pin are reordered.
+- The operator builds the Queue explicitly. `+ Queue`, `Queue crate` and crate drags insert below the latest Pin (at the end with no Pins) as unpinned rows; duplicates are refused and unanalysed/failed tracks are skipped. Before Play only a song dragged to position 0 is pinned (the opener and starting point of the calculation); while playing, dragging a row pins it at its new position. Rows up to and including the latest Pin keep their slots under ordering; only rows after the latest Pin are reordered. Manual moves can cross or overwrite Pins; existing Pins shift with their rows.
 - Stopped-state edits (adds, removes, moves, crate fills, planned-length changes) mark the Queue unordered; `Order queue` orders it immediately, and Play while unordered shows the ordering dialog, orders, then starts. While playing, queue edits reorder the suffix after the latest Pin immediately. Crates never change a running Queue.
 - Long runs rise and fall in waves rather than following one monotone ramp.
 
@@ -193,7 +193,7 @@ Transitions:
 - Beatmatching is one-shot `beatsync` within ±8% at the mix point, with **Keylock** on for both decks. After the transition finishes, the incoming deck's tempo creeps back to its own BPM at 0.5%/s through `rate_reset`; `rate_reset` is cleared before the next beat-match and every track load resets the deck's rate to 0%.
 - Next triggers a fresh transition at the nearest usable phrase boundary at or after the current playback position, with a mix length that fits before the track ends, falling back to the Default fade if no boundary fits.
 - Tracks missing optional analysis still play with the Default fade and a warning; unanalysed or failed tracks never enter the Queue and are skipped with a visible status/count when a Crate is queued. In v1 the Default fade is not manually adjustable; free, non-snapping adjustment lands in Phase 5.5.
-- Pause/resume uses a slight fade; Stop fades out and ends the Session.
+- Pause/resume and Stop fade over the same duration; Stop then ends the Session.
 
 Every transition log records the outgoing and incoming track, the chosen points, phrase kinds, energy/key/BPM, rule or fallback used, actual mix length, whether the DJ skipped it, any manual override (automatic plan, adjusted points, reset) and any audio error.
 
